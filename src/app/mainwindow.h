@@ -254,7 +254,7 @@ private:
     // Exports in the format the options name (ExportSettings::format): to the file this document's
     // last export in that format went to, else (and with `ask`) to the one the user picks.
     void Export(bool ask);
-    void StartExport(const std::string& path, bool epub);
+    void StartExport(const std::string& path, ExportFormat format);
     void ChooseThemeFile();
     void ChooseVaultFolder();
     // Where `[[` finds note names: the vault, else the document's folder; empty for neither.

@@ -26,27 +26,34 @@ double MsSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
-// `3 pages`, or an EPUB's `3 chapters`.
-std::string Pages(uint32_t pages, bool epub) {
-    const char* unit = epub ? (pages == 1 ? " chapter" : " chapters") : (pages == 1 ? " page" : " pages");
+// `3 pages, `, an EPUB's `3 chapters, `; nothing for a DOCX, whose pages Word decides.
+std::string Pages(uint32_t pages, ExportFormat format) {
+    if (format == ExportFormat::Docx) return {};
+    const bool epub = format == ExportFormat::Epub;
+    const char* unit = epub ? (pages == 1 ? " chapter, " : " chapters, ") : (pages == 1 ? " page, " : " pages, ");
     return std::to_string(pages) + unit;
 }
 
-// What a failed export says after `Export failed: `: an EPUB's source limit is the engine's
-// 128 MiB of Markdown, not the embedded source's.
-const char* ExportErrorText(TinyPdf::BuildError error, bool epub) {
-    if (epub && error == TinyPdf::BuildError::SourceTooLarge) return "the document is larger than 128 MiB";
+// What a failed export says after `Export failed: `: an EPUB's or a DOCX's source limit is the
+// engine's 128 MiB of Markdown, not the embedded source's, and only they can pass 1 GiB.
+const char* ExportErrorText(TinyPdf::BuildError error, ExportFormat format) {
+    if (format != ExportFormat::Pdf && error == TinyPdf::BuildError::SourceTooLarge) {
+        return "the document is larger than 128 MiB";
+    }
+    if (format == ExportFormat::Docx && error == TinyPdf::BuildError::OutputTooLarge) {
+        return "the DOCX would pass 1 GiB";
+    }
     return BuildErrorText(error);
 }
 
 // An export with linked notes (rare, kept off the hot path's code): the book of the note at
 // `sourcePath` and the notes it links to, `depth` links deep, its first chapter the editor's
-// `utf8`. Sets `finished`'s counts; `error` when the note cannot be read. With `epub`, the book
-// is an EPUB (BuildBookEpub).
+// `utf8`. Sets `finished`'s counts; `error` when the note cannot be read. The book is the
+// format's: BuildBookPdf, BuildBookEpub or BuildBookDocx.
 [[gnu::cold, gnu::noinline]] TinyPdf::BuildResult BuildLinkedBook(const std::string& utf8,
                                                                   const std::string& sourcePath,
                                                                   const TinyPdf::PdfOptions& options, int depth,
-                                                                  bool epub, ExportFinished& finished,
+                                                                  ExportFormat format, ExportFinished& finished,
                                                                   std::string& bytes, std::string& error) {
     TinyPdf::Book book;
     size_t leftOut = 0;
@@ -58,7 +65,12 @@ const char* ExportErrorText(TinyPdf::BuildError error, bool epub) {
     book.chapters[0].markdown = utf8;
     finished.linkedNotes = book.chapters.size() - 1;
     finished.leftOut = leftOut;
-    return epub ? TinyPdf::BuildBookEpub(book, options, bytes) : TinyPdf::BuildBookPdf(book, options, bytes);
+    switch (format) {
+    case ExportFormat::Epub: return TinyPdf::BuildBookEpub(book, options, bytes);
+    case ExportFormat::Docx: return TinyPdf::BuildBookDocx(book, options, bytes);
+    case ExportFormat::Pdf: break;
+    }
+    return TinyPdf::BuildBookPdf(book, options, bytes);
 }
 
 } // namespace
@@ -132,7 +144,7 @@ void BuildWorker::RequestPreview(std::string utf8, std::string sourcePath, TinyP
 
 void BuildWorker::RequestExport(std::string utf8, std::string sourcePath, TinyPdf::PdfOptions options,
                                 std::string outputPath, bool openAfter, std::string themeFile, int linkDepth,
-                                bool epub) {
+                                ExportFormat format) {
     Job job;
     job.utf8 = std::move(utf8);
     job.sourcePath = std::move(sourcePath);
@@ -141,7 +153,7 @@ void BuildWorker::RequestExport(std::string utf8, std::string sourcePath, TinyPd
     job.openAfter = openAfter;
     job.themeFile = std::move(themeFile);
     job.linkDepth = linkDepth;
-    job.epub = epub;
+    job.format = format;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         exports_.push_back(std::move(job));
@@ -436,10 +448,12 @@ void BuildWorker::RunExport(Job& job) {
     TinyPdf::BuildResult result;
     std::string bookError;
     if (job.linkDepth > 0 && !job.sourcePath.empty()) {
-        result = BuildLinkedBook(job.utf8, job.sourcePath, job.options, job.linkDepth, job.epub, finished, bytes,
+        result = BuildLinkedBook(job.utf8, job.sourcePath, job.options, job.linkDepth, job.format, finished, bytes,
                                  bookError);
-    } else if (job.epub) {
+    } else if (job.format == ExportFormat::Epub) {
         result = TinyPdf::BuildEpub(job.utf8, job.options, bytes);
+    } else if (job.format == ExportFormat::Docx) {
+        result = TinyPdf::BuildDocx(job.utf8, job.options, bytes);
     } else {
         result = build_(job.utf8, job.options, bytes);
     }
@@ -451,7 +465,7 @@ void BuildWorker::RunExport(Job& job) {
     if (!bookError.empty()) {
         finished.message = "Export failed: " + bookError;
     } else if (!result.Ok()) {
-        finished.message = std::string("Export failed: ") + ExportErrorText(result.error, job.epub);
+        finished.message = std::string("Export failed: ") + ExportErrorText(result.error, job.format);
     } else {
         if (!WriteFileAtomically(output, bytes, WriteMode::Output, nullptr)) {
             finished.message = "Export failed: cannot write " + job.outputPath;
@@ -461,8 +475,8 @@ void BuildWorker::RunExport(Job& job) {
     }
     finished.ms = MsSince(start);
     if (finished.ok) {
-        finished.message = "Exported " + output.filename().u8string() + " (" + Pages(result.pages, job.epub) +
-                           ", " + FormatMs(finished.ms) + ")";
+        finished.message = "Exported " + output.filename().u8string() + " (" + Pages(result.pages, job.format) +
+                           FormatMs(finished.ms) + ")";
         if (job.linkDepth > 0 && !job.sourcePath.empty()) {
             finished.message += finished.linkedNotes == 0 ? std::string(" with no linked notes")
                                 : " with " + std::to_string(finished.linkedNotes) +

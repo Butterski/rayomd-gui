@@ -26,9 +26,10 @@ struct ExportSettings {
     enum Embeds : int { kEmbedContent, kEmbedLink, kEmbedsCount };
     // Export: the note alone, or a book of it and the notes it links to, this many links deep.
     enum LinkedNotes : int { kLinkedOff, kLinked1, kLinked2, kLinked3, kLinkedNotesCount };
-    // What Export writes: the PDF, or an EPUB 3 of the same document (TinyPdf::BuildEpub), which
-    // e-readers reflow. The preview shows the PDF either way.
-    enum Format : int { kPdf, kEpub, kFormatCount };
+    // What Export writes: the PDF, an EPUB 3 of the same document (TinyPdf::BuildEpub), which
+    // e-readers reflow, or a Word document (TinyPdf::BuildDocx) to edit further. The preview shows
+    // the PDF either way.
+    enum Format : int { kPdf, kEpub, kDocx, kFormatCount };
     static const char* const kStyleNames[kStyleCount];        // Elegant, Modern, Tech
     static const char* const kMarginNames[kMarginCount];      // Compact, Normal, Wide, Custom
     static const char* const kPageSizeNames[kPageSizeCount];  // A4, A3, A5, Letter, Legal, Custom
@@ -37,7 +38,7 @@ struct ExportSettings {
     static const char* const kFootnotesNames[kFootnotesCount];  // End of document, Foot of page
     static const char* const kEmbedsNames[kEmbedsCount];        // Content, Link
     static const char* const kLinkedNotesNames[kLinkedNotesCount];  // Off, 1, 2, 3
-    static const char* const kFormatNames[kFormatCount];            // PDF, EPUB
+    static const char* const kFormatNames[kFormatCount];            // PDF, EPUB, DOCX
 
     static constexpr double kMinMarginInches = 0.25;
     static constexpr double kMaxMarginInches = 2.0;
@@ -87,8 +88,8 @@ struct ExportSettings {
     std::string themeFile;   // UTF-8 path of a PDF theme file; empty for none
     bool openAfterExport = true;
     int format = kPdf;
-    // EPUB with a theme: its font files embedded whole (PdfOptions::embedFonts; font licences
-    // often forbid it, hence off).
+    // EPUB or DOCX with a theme: its font files embedded (PdfOptions::embedFonts: an EPUB's whole,
+    // a DOCX's TrueType faces as Word embeds them; font licences often forbid it, hence off).
     bool embedFonts = false;
 
     // Not stored.
@@ -117,8 +118,8 @@ struct ExportSettings {
     TinyPdf::PdfOptions ToPdfOptions(const std::string& sourcePath, bool forPreview) const;
     // How many links deep an export follows (ReadLinkedBook); 0 exports the note alone.
     int LinkDepth() const { return linkedNotes; }
-    // The extension of what Export writes: ".pdf" or ".epub".
-    const char* Extension() const { return format == kEpub ? ".epub" : ".pdf"; }
+    // The extension of what Export writes: ".pdf", ".epub" or ".docx".
+    const char* Extension() const { return format == kEpub ? ".epub" : format == kDocx ? ".docx" : ".pdf"; }
 };
 
 } // namespace rgui

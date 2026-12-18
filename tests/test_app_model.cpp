@@ -209,6 +209,8 @@ RGUI_TEST("app.exportsettings.mapping") {
     CHECK_EQ(settings.ToPdfOptions("/doc/a.md", true).embedFonts, false);  // never in a preview
     settings.format = ExportSettings::kEpub;
     CHECK_EQ(std::string(settings.Extension()), std::string(".epub"));
+    settings.format = ExportSettings::kDocx;
+    CHECK_EQ(std::string(settings.Extension()), std::string(".docx"));
 
     // Auto height: the custom width, a nominal height of width x sqrt(2), no landscape swap.
     settings.pageSize = ExportSettings::kCustomPage;
@@ -292,7 +294,7 @@ RGUI_TEST("app.exportsettings.persist") {
     settings.urlImages = true;
     settings.themeFile = Utf8(dir / "zażółć.theme");
     settings.openAfterExport = false;
-    settings.format = ExportSettings::kEpub;
+    settings.format = ExportSettings::kDocx;
     settings.embedFonts = true;
 
     rgui::ui::SettingsFile file;
@@ -335,7 +337,7 @@ RGUI_TEST("app.exportsettings.persist") {
     CHECK_EQ(loaded.urlImages, true);
     CHECK_EQ(loaded.themeFile, settings.themeFile);
     CHECK_EQ(loaded.openAfterExport, false);
-    CHECK_EQ(loaded.format, static_cast<int>(ExportSettings::kEpub));
+    CHECK_EQ(loaded.format, static_cast<int>(ExportSettings::kDocx));
     CHECK_EQ(loaded.embedFonts, true);
     // Loading read the (missing) theme file.
     CHECK_EQ(loaded.themeError, "cannot read " + settings.themeFile);
@@ -754,7 +756,7 @@ RGUI_TEST("app.buildworker.export_epub") {
                 return TinyPdf::BuildResult();
             });
         worker.RequestExport("# One\n\nText.\n\n\\pagebreak\n\n# Two\n", "", TinyPdf::PdfOptions(),
-                             Utf8(dir / "book.epub"), false, {}, 0, true);
+                             Utf8(dir / "book.epub"), false, {}, 0, rgui::ExportFormat::Epub);
         CHECK(platform.PumpUntil([&] { return exports.size() == 1; }, 20000));
     }
     CHECK_EQ(exports.size(), size_t(1));
@@ -766,6 +768,38 @@ RGUI_TEST("app.buildworker.export_epub") {
         // A ZIP whose first entry is the mimetype, stored (the EPUB container's rule).
         CHECK(StartsWith(bytes, std::string("PK\x03\x04", 4)));
         CHECK(bytes.size() > 58 && bytes.compare(30, 28, "mimetypeapplication/epub+zip") == 0);
+    }
+}
+
+// A DOCX export is the engine's BuildDocx, never the BuildFunction given; Word decides its pages,
+// so the message counts none.
+RGUI_TEST("app.buildworker.export_docx") {
+    const fs::path dir = TempDir("export_docx");
+    rgui::test::HeadlessPlatform platform;
+    std::vector<rgui::ExportFinished> exports;
+    {
+        rgui::BuildWorker worker(
+            platform, [](rgui::PreviewReady) {},
+            [&](rgui::ExportFinished finished) { exports.push_back(std::move(finished)); },
+            [](const std::string&, const TinyPdf::PdfOptions&, std::string& out) {
+                out = "not a DOCX";  // what a PDF export would write
+                return TinyPdf::BuildResult();
+            });
+        worker.RequestExport("# One\n\nText and $x^2$.\n", "", TinyPdf::PdfOptions(), Utf8(dir / "note.docx"), false,
+                             {}, 0, rgui::ExportFormat::Docx);
+        CHECK(platform.PumpUntil([&] { return exports.size() == 1; }, 20000));
+    }
+    CHECK_EQ(exports.size(), size_t(1));
+    if (exports.size() == 1) {
+        CHECK(exports[0].ok);
+        CHECK_EQ(exports[0].pages, 0u);
+        CHECK(StartsWith(exports[0].message, "Exported note.docx ("));
+        CHECK(exports[0].message.find("page") == std::string::npos);
+        const std::string bytes = ReadFile(dir / "note.docx");
+        // A ZIP whose first entry is [Content_Types].xml, as Word writes it.
+        CHECK(StartsWith(bytes, std::string("PK\x03\x04", 4)));
+        CHECK(bytes.size() > 49 && bytes.compare(30, 19, "[Content_Types].xml") == 0);
+        CHECK(bytes.find("word/document.xml") != std::string::npos);
     }
 }
 
