@@ -82,6 +82,9 @@ RGUI_TEST("app.exportsettings.defaults") {
     CHECK(options.imageCacheDirectory.empty());
     CHECK(options.theme.fontPath.empty());
     CHECK_EQ(settings.openAfterExport, true);
+    CHECK_EQ(settings.format, static_cast<int>(ExportSettings::kPdf));
+    CHECK_EQ(std::string(settings.Extension()), std::string(".pdf"));
+    CHECK_EQ(options.embedFonts, false);
 }
 
 RGUI_TEST("app.exportsettings.mapping") {
@@ -201,6 +204,11 @@ RGUI_TEST("app.exportsettings.mapping") {
     CHECK_EQ(settings.LinkDepth(), 2);
     CHECK_EQ(settings.ToPdfOptions("/doc/a.md", false).backlinks, true);
     CHECK_EQ(settings.ToPdfOptions("/doc/a.md", true).backlinks, false);   // never in a preview
+    settings.embedFonts = true;
+    CHECK_EQ(settings.ToPdfOptions("/doc/a.md", false).embedFonts, true);
+    CHECK_EQ(settings.ToPdfOptions("/doc/a.md", true).embedFonts, false);  // never in a preview
+    settings.format = ExportSettings::kEpub;
+    CHECK_EQ(std::string(settings.Extension()), std::string(".epub"));
 
     // Auto height: the custom width, a nominal height of width x sqrt(2), no landscape swap.
     settings.pageSize = ExportSettings::kCustomPage;
@@ -284,6 +292,8 @@ RGUI_TEST("app.exportsettings.persist") {
     settings.urlImages = true;
     settings.themeFile = Utf8(dir / "zażółć.theme");
     settings.openAfterExport = false;
+    settings.format = ExportSettings::kEpub;
+    settings.embedFonts = true;
 
     rgui::ui::SettingsFile file;
     settings.Store(file);
@@ -325,6 +335,8 @@ RGUI_TEST("app.exportsettings.persist") {
     CHECK_EQ(loaded.urlImages, true);
     CHECK_EQ(loaded.themeFile, settings.themeFile);
     CHECK_EQ(loaded.openAfterExport, false);
+    CHECK_EQ(loaded.format, static_cast<int>(ExportSettings::kEpub));
+    CHECK_EQ(loaded.embedFonts, true);
     // Loading read the (missing) theme file.
     CHECK_EQ(loaded.themeError, "cannot read " + settings.themeFile);
 
@@ -726,6 +738,35 @@ RGUI_TEST("app.buildworker.order") {
     // Only the export that asked for it is opened.
     CHECK_EQ(platform.openedExternally.size(), size_t(1));
     if (platform.openedExternally.size() == 1) CHECK_EQ(platform.openedExternally[0], Utf8(dir / "e2.pdf"));
+}
+
+// An EPUB export is the engine's BuildEpub, never the BuildFunction given, and counts chapters.
+RGUI_TEST("app.buildworker.export_epub") {
+    const fs::path dir = TempDir("export_epub");
+    rgui::test::HeadlessPlatform platform;
+    std::vector<rgui::ExportFinished> exports;
+    {
+        rgui::BuildWorker worker(
+            platform, [](rgui::PreviewReady) {},
+            [&](rgui::ExportFinished finished) { exports.push_back(std::move(finished)); },
+            [](const std::string&, const TinyPdf::PdfOptions&, std::string& out) {
+                out = "not an EPUB";  // what a PDF export would write
+                return TinyPdf::BuildResult();
+            });
+        worker.RequestExport("# One\n\nText.\n\n\\pagebreak\n\n# Two\n", "", TinyPdf::PdfOptions(),
+                             Utf8(dir / "book.epub"), false, {}, 0, true);
+        CHECK(platform.PumpUntil([&] { return exports.size() == 1; }, 20000));
+    }
+    CHECK_EQ(exports.size(), size_t(1));
+    if (exports.size() == 1) {
+        CHECK(exports[0].ok);
+        CHECK_EQ(exports[0].pages, 2u);
+        CHECK(StartsWith(exports[0].message, "Exported book.epub (2 chapters, "));
+        const std::string bytes = ReadFile(dir / "book.epub");
+        // A ZIP whose first entry is the mimetype, stored (the EPUB container's rule).
+        CHECK(StartsWith(bytes, std::string("PK\x03\x04", 4)));
+        CHECK(bytes.size() > 58 && bytes.compare(30, 28, "mimetypeapplication/epub+zip") == 0);
+    }
 }
 
 RGUI_TEST("app.buildworker.errors") {

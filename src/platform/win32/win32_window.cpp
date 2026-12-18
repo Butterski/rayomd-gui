@@ -224,6 +224,8 @@ DialogSpec DialogFor(FileDialog kind) {
         return {L"Save Markdown", L"Markdown (*.md)\0*.md\0", L"md", true};
     case FileDialog::ExportPdf:
         return {L"Export PDF", L"PDF (*.pdf)\0*.pdf\0", L"pdf", true};
+    case FileDialog::ExportEpub:
+        return {L"Export EPUB", L"EPUB (*.epub)\0*.epub\0", L"epub", true};
     case FileDialog::ChooseTheme:
         return {L"Choose PDF theme file", L"Theme files (*.theme;*.txt)\0*.theme;*.txt\0All files (*.*)\0*.*\0",
                 nullptr, false};

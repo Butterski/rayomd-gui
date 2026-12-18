@@ -31,6 +31,12 @@ constexpr const char* kEmbedTooltip =
 constexpr const char* kPageNumbersTooltip =
     "The page number at the foot of every page. A PDF theme with footer-center = {page} / {pages} "
     "shows \"3 / 12\" instead.";
+constexpr const char* kFormatTooltip =
+    "EPUB: chapters at page breaks, which e-readers reflow. Page size, margins, style, page numbers, "
+    "PDF/A, PDF/UA, compression and the embedded source apply to PDFs only; the preview shows the PDF.";
+constexpr const char* kEmbedFontsTooltip =
+    "Puts the PDF theme's font files into the EPUB whole, which many font licences forbid. A PDF "
+    "embeds only the glyphs it uses.";
 
 const ui::Rgba kWhite{255, 255, 255, 255};
 
@@ -47,6 +53,7 @@ const char* DialogTitle(FileDialog kind) {
     case FileDialog::OpenDocument: return "Open Markdown or RayoMD PDF";
     case FileDialog::SaveMarkdown: return "Save Markdown";
     case FileDialog::ExportPdf: return "Export PDF";
+    case FileDialog::ExportEpub: return "Export EPUB";
     case FileDialog::ChooseTheme: return "Choose PDF theme file";
     case FileDialog::ChooseVault: return "Choose vault folder";
     }
@@ -77,9 +84,9 @@ std::string LowerExtension(const std::string& path) {
     return ext;
 }
 
-// `path` with the extension `.pdf` (any case) it has, else with `.pdf` appended.
-std::string WithPdfExtension(std::string path) {
-    if (LowerExtension(path) != ".pdf") path += ".pdf";
+// `path` when it ends in `extension` (".pdf" or ".epub", any case), else with it appended.
+std::string WithExtension(std::string path, const char* extension) {
+    if (LowerExtension(path) != extension) path += extension;
     return path;
 }
 
@@ -414,9 +421,8 @@ void MainWindow::Footer(ui::Context& ctx, RectF rect) {
     };
     if (ui::IconButton(ctx, "##open", ui::Icon::Open, next(), "Open (Ctrl+O)")) Guarded(Action::OpenDialog);
     if (ui::IconButton(ctx, "##save", ui::Icon::Save, next(), "Save (Ctrl+S)")) Save(false);
-    if (ui::IconButton(ctx, "##export", ui::Icon::Export, next(), "Export PDF (Ctrl+E)", ui::IconStyle::Accent)) {
-        ExportPdf(false);
-    }
+    const char* exportTip = export_.format == ExportSettings::kEpub ? "Export EPUB (Ctrl+E)" : "Export PDF (Ctrl+E)";
+    if (ui::IconButton(ctx, "##export", ui::Icon::Export, next(), exportTip, ui::IconStyle::Accent)) Export(false);
     if (ui::IconButton(ctx, "##insert", ui::Icon::Insert, next(), "Insert (Ctrl+I)")) {
         popup_.OpenInsert();
         focusEditor_ = true;
@@ -488,6 +494,7 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
     static const std::vector<std::string> embeds = Names(ExportSettings::kEmbedsNames, ExportSettings::kEmbedsCount);
     static const std::vector<std::string> linked =
         Names(ExportSettings::kLinkedNotesNames, ExportSettings::kLinkedNotesCount);
+    static const std::vector<std::string> formats = Names(ExportSettings::kFormatNames, ExportSettings::kFormatCount);
     bool exportOnly = false;  // an option the preview does not use changed
     const bool obsidian = export_.dialect == ExportSettings::kObsidian;
 
@@ -600,16 +607,34 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
 
     // Output.
     ui::SectionHeader(ctx, "Output", column);
+    {
+        const RectF r = labeled("Format");
+        exportOnly |= ui::Dropdown(ctx, "##format", export_.format, formats, r);
+        ui::Tooltip(ctx, ctx.MakeId("##format"), r, kFormatTooltip);
+    }
+    const bool epub = export_.format == ExportSettings::kEpub;
+    // What only a PDF file has.
+    ctx.BeginDisabled(epub);
     check("PDF/A-3b", export_.pdfa);
     check("PDF/UA-1", export_.pdfua);
     check("Compress", export_.compress);
     check("Fast images", export_.fastImages);
+    ctx.EndDisabled();
     check("Black text for printing", export_.blackText);
+    ctx.BeginDisabled(epub);
     {
         const RectF r = row();
         changed |= ui::Checkbox(ctx, "Embed Markdown source", export_.embedSource, r);
         ui::Tooltip(ctx, ctx.MakeId("Embed Markdown source"), r, kEmbedTooltip);
     }
+    ctx.EndDisabled();
+    ctx.BeginDisabled(!epub || export_.themeFile.empty());
+    {
+        const RectF r = row();
+        exportOnly |= ui::Checkbox(ctx, "Embed theme fonts", export_.embedFonts, r);
+        ui::Tooltip(ctx, ctx.MakeId("Embed theme fonts"), r, kEmbedFontsTooltip);
+    }
+    ctx.EndDisabled();
 #ifdef _WIN32
     check("URL images", export_.urlImages);
 #endif
@@ -899,8 +924,8 @@ void MainWindow::Shortcuts(ui::Context& ctx) {
     if (ctx.ConsumeKey(Key::N, ctrl)) Guarded(Action::New);
     if (ctx.ConsumeKey(Key::S, ctrl)) Save(false);
     if (ctx.ConsumeKey(Key::S, ctrlShift)) Save(true);
-    if (ctx.ConsumeKey(Key::E, ctrl)) ExportPdf(false);
-    if (ctx.ConsumeKey(Key::E, ctrlShift)) ExportPdf(true);
+    if (ctx.ConsumeKey(Key::E, ctrl)) Export(false);
+    if (ctx.ConsumeKey(Key::E, ctrlShift)) Export(true);
     if (ctx.ConsumeKey(Key::Comma, ctrl)) {
         optionsVisible_ = !optionsVisible_;
         hooks_.settingsChanged();
@@ -1186,28 +1211,32 @@ bool MainWindow::SaveTo(const std::string& path) {
     return ok;
 }
 
-void MainWindow::ExportPdf(bool ask) {
-    const std::string key = doc_.filePath;
+void MainWindow::Export(bool ask) {
+    const bool epub = export_.format == ExportSettings::kEpub;
+    const char* extension = export_.Extension();
+    // A target for each document and format: an EPUB export never goes to the PDF's file.
+    const std::string key = doc_.filePath + extension;
     const auto found = exportTargets_.find(key);
     if (!ask && found != exportTargets_.end()) {
-        StartExport(found->second);
+        StartExport(found->second, epub);
         return;
     }
-    AskPath(FileDialog::ExportPdf, found != exportTargets_.end() ? found->second : SuggestedExportPath(),
-            [this, key](std::string path) {
-                path = WithPdfExtension(std::move(path));
+    AskPath(epub ? FileDialog::ExportEpub : FileDialog::ExportPdf,
+            found != exportTargets_.end() ? found->second : SuggestedExportPath(),
+            [this, key, extension, epub](std::string path) {
+                path = WithExtension(std::move(path), extension);
                 exportTargets_[key] = path;
-                StartExport(path);
+                StartExport(path, epub);
             });
 }
 
-void MainWindow::StartExport(const std::string& path) {
+void MainWindow::StartExport(const std::string& path, bool epub) {
     SyncText();
     TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.filePath, false);
     if (export_.themeFile.empty()) options.theme = TinyPdf::PdfTheme();
     // The worker reads the theme file; the preview build in flight, if any, waits for this.
-    worker_->RequestExport(doc_.text, doc_.filePath, std::move(options), WithPdfExtension(path),
-                           export_.openAfterExport, export_.themeFile, export_.LinkDepth());
+    worker_->RequestExport(doc_.text, doc_.filePath, std::move(options), WithExtension(path, epub ? ".epub" : ".pdf"),
+                           export_.openAfterExport, export_.themeFile, export_.LinkDepth(), epub);
 }
 
 void MainWindow::ChooseThemeFile() {
@@ -1374,9 +1403,9 @@ std::string MainWindow::SuggestedSavePath() const {
 std::string MainWindow::SuggestedExportPath() const {
     if (!doc_.filePath.empty()) {
         const fs::path source = fs::u8path(doc_.filePath);
-        return (source.parent_path() / source.stem()).u8string() + ".pdf";
+        return (source.parent_path() / source.stem()).u8string() + export_.Extension();
     }
-    return (platform_.DocumentsDir() / fs::u8path(doc_.displayName).stem()).u8string() + ".pdf";
+    return (platform_.DocumentsDir() / fs::u8path(doc_.displayName).stem()).u8string() + export_.Extension();
 }
 
 // ---- Results ----

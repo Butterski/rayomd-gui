@@ -25,7 +25,7 @@ enum class Cursor : uint8_t { Arrow, IBeam, Hand, ResizeH, ResizeV, ResizeNWSE, 
 enum class Edge : uint8_t { Top, Bottom, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight };
 
 // ChooseVault picks a folder (the vault of Obsidian notes), the others a file.
-enum class FileDialog : uint8_t { OpenDocument, SaveMarkdown, ExportPdf, ChooseTheme, ChooseVault };
+enum class FileDialog : uint8_t { OpenDocument, SaveMarkdown, ExportPdf, ExportEpub, ChooseTheme, ChooseVault };
 
 struct FileDialogResult {
     // Unavailable: no portal, or the system dialog could not be shown; the app then asks for the

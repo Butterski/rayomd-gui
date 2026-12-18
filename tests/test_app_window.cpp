@@ -434,6 +434,35 @@ RGUI_TEST("app.unsaved_prompt") {
     CHECK_EQ(h.platform.dialogs.size(), size_t(2));
 }
 
+// With the EPUB format, Export asks through the EPUB dialog, suggests the document's name with
+// .epub, appends it to a name without it, and writes an EPUB.
+RGUI_TEST("app.export_epub") {
+    if (!HaveFonts()) {
+        std::printf("skip app.export_epub: DejaVu Sans Mono not installed\n");
+        return;
+    }
+    Harness h("export_epub");
+    h.Start("ui.theme=tokyo-night\nexport.format=1\n");
+    h.Frame();
+    rgui::MainWindow& w = h.Window();
+    h.Type("# Book");
+    const fs::path md = h.dir / "book.md";
+    h.platform.ScriptDialog({rgui::FileDialogResult::Chosen, md.u8string()});
+    h.KeyDown(Key::S, rgui::kModCtrl);
+    h.platform.Pump();
+
+    h.platform.ScriptDialog({rgui::FileDialogResult::Chosen, (h.dir / "out").u8string()});
+    h.KeyDown(Key::E, rgui::kModCtrl);
+    CHECK_EQ(h.platform.dialogs.size(), size_t(2));
+    if (h.platform.dialogs.size() == 2) {
+        CHECK(h.platform.dialogs[1].kind == rgui::FileDialog::ExportEpub);
+        CHECK_EQ(h.platform.dialogs[1].suggestedPath, (h.dir / "book.epub").u8string());
+    }
+    CHECK(h.RunUntil([&] { return StartsWith(w.ShownStatus(), "Exported out.epub (1 chapter, "); }));
+    CHECK(StartsWith(ReadFile(h.dir / "out.epub"), std::string("PK\x03\x04", 4)));
+    CHECK(!fs::exists(h.dir / "out"));
+}
+
 RGUI_TEST("app.save_and_export") {
     if (!HaveFonts()) {
         std::printf("skip app.save_and_export: DejaVu Sans Mono not installed\n");

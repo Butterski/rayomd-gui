@@ -35,10 +35,10 @@ A native desktop app for Omarchy, Wayland desktops and Windows. No browser. No Q
 > [release](https://github.com/Butterski/rayomd-gui/releases/latest).
 
 RayoMD GUI is the desktop app of [RayoMD](https://github.com/Butterski/rayomd): write Markdown,
-see the PDF as you type, export it. It runs on its own small toolkit, drawn by its own software
-renderer: on Linux the program needs only the C library, on Windows only system DLLs. The preview
-is not an imitation of the PDF but the PDF itself, the bytes the engine just built in memory,
-drawn by the app's own PDF renderer.
+see the PDF as you type, export it as that PDF or as an EPUB e-book. It runs on its own small
+toolkit, drawn by its own software renderer: on Linux the program needs only the C library, on
+Windows only system DLLs. The preview is not an imitation of the PDF but the PDF itself, the
+bytes the engine just built in memory, drawn by the app's own PDF renderer.
 
 ## Highlights
 
@@ -78,7 +78,7 @@ to install.
 
 ### Every export option
 Styles, margins, page sizes, PDF themes, tables of contents, page numbers, code colours,
-**PDF/A-3b** and **PDF/UA-1**.
+**PDF/A-3b**, **PDF/UA-1** and **EPUB 3** e-books.
 
 </td>
 <td valign="top">
@@ -203,7 +203,7 @@ never over an existing file, and linked at the caret.
 |---|---|
 | `Ctrl+O` / `Ctrl+N` | Open / new document |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
-| `Ctrl+E` / `Ctrl+Shift+E` | Export the PDF / export to another file |
+| `Ctrl+E` / `Ctrl+Shift+E` | Export (PDF or EPUB, as the options say) / export to another file |
 | `Ctrl+,` | Show or hide the options |
 | `Ctrl+I` | Insert a page break, table, callout, diagram, math, code, front matter… at the caret |
 | `Enter` / `Shift+Enter` | New line, continuing a list or quote / plain new line |
@@ -244,9 +244,13 @@ The engine's export options, in the panel on the right (`Ctrl+,`):
 - **Footnotes:** at the end of the document, or at the foot of the page of their reference.
 - **Contents:** a table of contents with its depth, headings numbered 1, 1.1, 1.1.1 to a depth,
   a new page before each heading of the top levels, page numbers, code coloured as on GitHub, and
-  ` ```mermaid ` blocks drawn as diagrams (flowcharts, sequence diagrams, pie charts).
-- **Output:** PDF/A-3b, PDF/UA-1, compression, faster image encoding, the Markdown source
-  embedded, URL images (Windows), opening the PDF after export.
+  ` ```mermaid ` blocks drawn as diagrams (fifteen of Mermaid's types, from flowcharts to git
+  graphs).
+- **Output:** the format, PDF or EPUB: an EPUB is the same document as chapters, split at page
+  breaks, that e-readers reflow (the preview shows the PDF; page size, margins, style and page
+  numbers apply to PDFs only). PDF/A-3b, PDF/UA-1, compression, faster image encoding and the
+  Markdown source embedded (PDF only), a PDF theme's font files embedded whole (EPUB, which many
+  font licences forbid), URL images (Windows), opening the file after export.
 - **Black text for printing:** text, links and code in black, fills and diagrams in light greys,
   for a black-and-white printer; images keep their colours.
 - **Linked notes:** the export is a book of the note and the notes it links to, 1 to 3 links

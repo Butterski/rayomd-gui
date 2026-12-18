@@ -54,6 +54,7 @@ const char* const ExportSettings::kFootnotesNames[kFootnotesCount] = {"End of do
 const char* const ExportSettings::kEmbedsNames[kEmbedsCount] = {"Content", "Link"};
 const char* const ExportSettings::kLinkedNotesNames[kLinkedNotesCount] = {"Off", "1 link deep", "2 links deep",
                                                                           "3 links deep"};
+const char* const ExportSettings::kFormatNames[kFormatCount] = {"PDF", "EPUB"};
 
 void ExportSettings::Load(const ui::SettingsFile& file) {
     const ExportSettings defaults;
@@ -90,6 +91,8 @@ void ExportSettings::Load(const ui::SettingsFile& file) {
     urlImages = Bool(file, "urlImages", defaults.urlImages);
     themeFile = file.GetString(Key("themeFile"));
     openAfterExport = Bool(file, "openAfterExport", defaults.openAfterExport);
+    format = Index(file, "format", defaults.format, kFormatCount);
+    embedFonts = Bool(file, "embedFonts", defaults.embedFonts);
     ReloadTheme();
 }
 
@@ -126,6 +129,8 @@ void ExportSettings::Store(ui::SettingsFile& file) const {
     file.SetBool(Key("urlImages"), urlImages);
     file.SetString(Key("themeFile"), themeFile);
     file.SetBool(Key("openAfterExport"), openAfterExport);
+    file.SetInt(Key("format"), format);
+    file.SetBool(Key("embedFonts"), embedFonts);
 }
 
 bool ExportSettings::ReloadTheme() {
@@ -202,6 +207,7 @@ TinyPdf::PdfOptions ExportSettings::ToPdfOptions(const std::string& sourcePath, 
     options.blackText = blackText;
     options.hideTags = hideTags;   // the engine reads it under Obsidian's dialect only
     options.theme = theme;
+    options.embedFonts = !forPreview && embedFonts;   // EPUB only; the PDF embeds subsets anyway
     return options;
 }
 
