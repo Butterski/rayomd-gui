@@ -26,18 +26,28 @@ double MsSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
-std::string Pages(uint32_t pages) {
-    return std::to_string(pages) + (pages == 1 ? " page" : " pages");
+// `3 pages`, or an EPUB's `3 chapters`.
+std::string Pages(uint32_t pages, bool epub) {
+    const char* unit = epub ? (pages == 1 ? " chapter" : " chapters") : (pages == 1 ? " page" : " pages");
+    return std::to_string(pages) + unit;
+}
+
+// What a failed export says after `Export failed: `: an EPUB's source limit is the engine's
+// 128 MiB of Markdown, not the embedded source's.
+const char* ExportErrorText(TinyPdf::BuildError error, bool epub) {
+    if (epub && error == TinyPdf::BuildError::SourceTooLarge) return "the document is larger than 128 MiB";
+    return BuildErrorText(error);
 }
 
 // An export with linked notes (rare, kept off the hot path's code): the book of the note at
 // `sourcePath` and the notes it links to, `depth` links deep, its first chapter the editor's
-// `utf8`. Sets `finished`'s counts; `error` when the note cannot be read.
+// `utf8`. Sets `finished`'s counts; `error` when the note cannot be read. With `epub`, the book
+// is an EPUB (BuildBookEpub).
 [[gnu::cold, gnu::noinline]] TinyPdf::BuildResult BuildLinkedBook(const std::string& utf8,
                                                                   const std::string& sourcePath,
                                                                   const TinyPdf::PdfOptions& options, int depth,
-                                                                  ExportFinished& finished, std::string& bytes,
-                                                                  std::string& error) {
+                                                                  bool epub, ExportFinished& finished,
+                                                                  std::string& bytes, std::string& error) {
     TinyPdf::Book book;
     size_t leftOut = 0;
     if (!RayoMd::Book::ReadLinkedBook(RayoMd::File::PathFromUtf8(sourcePath), options, depth, book, leftOut, error) ||
@@ -48,7 +58,7 @@ std::string Pages(uint32_t pages) {
     book.chapters[0].markdown = utf8;
     finished.linkedNotes = book.chapters.size() - 1;
     finished.leftOut = leftOut;
-    return TinyPdf::BuildBookPdf(book, options, bytes);
+    return epub ? TinyPdf::BuildBookEpub(book, options, bytes) : TinyPdf::BuildBookPdf(book, options, bytes);
 }
 
 } // namespace
@@ -64,6 +74,7 @@ const char* BuildErrorText(TinyPdf::BuildError error) {
     case TinyPdf::BuildError::PdfaFontUnavailable:
         return "PDF/A and PDF/UA need a TrueType or OpenType font; none was found";
     case TinyPdf::BuildError::Cancelled: return "the build was cancelled";
+    case TinyPdf::BuildError::OutputTooLarge: return "the EPUB would pass 1 GiB";
     }
     return "the engine reported an unknown error";
 }
@@ -120,7 +131,8 @@ void BuildWorker::RequestPreview(std::string utf8, std::string sourcePath, TinyP
 }
 
 void BuildWorker::RequestExport(std::string utf8, std::string sourcePath, TinyPdf::PdfOptions options,
-                                std::string outputPath, bool openAfter, std::string themeFile, int linkDepth) {
+                                std::string outputPath, bool openAfter, std::string themeFile, int linkDepth,
+                                bool epub) {
     Job job;
     job.utf8 = std::move(utf8);
     job.sourcePath = std::move(sourcePath);
@@ -129,6 +141,7 @@ void BuildWorker::RequestExport(std::string utf8, std::string sourcePath, TinyPd
     job.openAfter = openAfter;
     job.themeFile = std::move(themeFile);
     job.linkDepth = linkDepth;
+    job.epub = epub;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         exports_.push_back(std::move(job));
@@ -423,7 +436,10 @@ void BuildWorker::RunExport(Job& job) {
     TinyPdf::BuildResult result;
     std::string bookError;
     if (job.linkDepth > 0 && !job.sourcePath.empty()) {
-        result = BuildLinkedBook(job.utf8, job.sourcePath, job.options, job.linkDepth, finished, bytes, bookError);
+        result = BuildLinkedBook(job.utf8, job.sourcePath, job.options, job.linkDepth, job.epub, finished, bytes,
+                                 bookError);
+    } else if (job.epub) {
+        result = TinyPdf::BuildEpub(job.utf8, job.options, bytes);
     } else {
         result = build_(job.utf8, job.options, bytes);
     }
@@ -435,7 +451,7 @@ void BuildWorker::RunExport(Job& job) {
     if (!bookError.empty()) {
         finished.message = "Export failed: " + bookError;
     } else if (!result.Ok()) {
-        finished.message = std::string("Export failed: ") + BuildErrorText(result.error);
+        finished.message = std::string("Export failed: ") + ExportErrorText(result.error, job.epub);
     } else {
         if (!WriteFileAtomically(output, bytes, WriteMode::Output, nullptr)) {
             finished.message = "Export failed: cannot write " + job.outputPath;
@@ -445,8 +461,8 @@ void BuildWorker::RunExport(Job& job) {
     }
     finished.ms = MsSince(start);
     if (finished.ok) {
-        finished.message = "Exported " + output.filename().u8string() + " (" + Pages(result.pages) + ", " +
-                           FormatMs(finished.ms) + ")";
+        finished.message = "Exported " + output.filename().u8string() + " (" + Pages(result.pages, job.epub) +
+                           ", " + FormatMs(finished.ms) + ")";
         if (job.linkDepth > 0 && !job.sourcePath.empty()) {
             finished.message += finished.linkedNotes == 0 ? std::string(" with no linked notes")
                                 : " with " + std::to_string(finished.linkedNotes) +

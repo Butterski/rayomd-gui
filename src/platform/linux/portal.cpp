@@ -82,6 +82,8 @@ std::vector<Filter> FiltersFor(FileDialog kind) {
         return {{"Markdown", {"*.md"}}};
     case FileDialog::ExportPdf:
         return {{"PDF", {"*.pdf"}}};
+    case FileDialog::ExportEpub:
+        return {{"EPUB", {"*.epub"}}};
     case FileDialog::ChooseTheme:
         return {{"Theme files", {"*.theme", "*.txt"}}, {"All files", {"*"}}};
     case FileDialog::ChooseVault:
@@ -95,6 +97,7 @@ const char* TitleFor(FileDialog kind) {
     case FileDialog::OpenDocument: return "Open Markdown or RayoMD PDF";
     case FileDialog::SaveMarkdown: return "Save Markdown";
     case FileDialog::ExportPdf: return "Export PDF";
+    case FileDialog::ExportEpub: return "Export EPUB";
     case FileDialog::ChooseTheme: return "Choose PDF theme file";
     case FileDialog::ChooseVault: return "Choose vault folder";
     }
@@ -502,7 +505,8 @@ void Portal::ShowFileDialog(FileDialog kind, const std::string& suggestedPath,
         return;
     }
 
-    const bool save = kind == FileDialog::SaveMarkdown || kind == FileDialog::ExportPdf;
+    const bool save =
+        kind == FileDialog::SaveMarkdown || kind == FileDialog::ExportPdf || kind == FileDialog::ExportEpub;
     const bool pickFolder = kind == FileDialog::ChooseVault;
     rgui_dbus_buf body{};
     rgui_dbus_put_string(&body, "");  // no parent window

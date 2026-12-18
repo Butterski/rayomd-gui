@@ -5,8 +5,9 @@ Read this file before changing the project.
 ## Product Goal
 
 RayoMD GUI is the desktop app of RayoMD: write Markdown, see the PDF the engine makes as you
-type, export it. It looks and feels like Omarchy's own apps (Omawrite, Hype) and follows the
-current Omarchy theme live, on Omarchy first, then on any Linux with Wayland and on Windows.
+type, export it as that PDF or as an EPUB (`ExportSettings::format`). It looks and feels like
+Omarchy's own apps (Omawrite, Hype) and follows the current Omarchy theme live, on Omarchy
+first, then on any Linux with Wayland and on Windows.
 
 It runs on its own toolkit: a software renderer, a font rasterizer, widgets and a text editor
 of its own over thin platform layers, Wayland on Linux and Win32 on Windows. No Qt, no GTK, no
@@ -138,8 +139,8 @@ memory, so it is the PDF, not an approximation of it.
   its rename, so the app's own save is no change; and it builds the book of an export with linked
   notes; its previews go through one
   `TinyPdf::BuildSession`, which lays out only the top-level blocks an edit changed or moved, the
-  same bytes and source map as `BuildPdf`; exports call `BuildPdf`); a preview
-  pool of `clamp(hardware_concurrency / 2, 1, 3)` threads; one document loader that opens
+  same bytes and source map as `BuildPdf`; exports call `BuildPdf`, EPUB exports `BuildEpub`); a
+  preview pool of `clamp(hardware_concurrency / 2, 1, 3)` threads; one document loader that opens
   files, reloads the document when its file changed and the buffer is unmodified, copies dropped
   images (`CopyImageBeside`) and lists the note names `[[` completes
   (`ListNoteNames`, bounded). Workers hand results to the UI thread only
@@ -171,7 +172,7 @@ memory, so it is the PDF, not an approximation of it.
   `FontIndex::OnScanned` makes the app shape and draw again. On Linux the interface font comes
   from the index before the first frame. Snapshot mode (`--snapshot`) prints where startup's
   time went.
-- Reuse the engine's APIs instead of duplicating them: `TinyPdf::BuildPdf`,
+- Reuse the engine's APIs instead of duplicating them: `TinyPdf::BuildPdf`, `TinyPdf::BuildEpub`,
   `TinyPdf::Internal::ParseTheme`, `RayoMd::PdfSource::Inspect`, `RayoMd::Inflate::ZlibReader`,
   `TinyPdf::Internal::UnfilterPngRow`, `TinyPdf::Internal::Cff`, `StandardTextWidth`,
   `RayoMd::Text::WinAnsiToUtf8` and `DecodeUtf8`, `RayoMd::Flate::ZlibCompress`,

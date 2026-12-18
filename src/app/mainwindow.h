@@ -251,8 +251,10 @@ private:
     // Saves to the document's path, else asks; `then` runs after a successful save.
     void Save(bool ask, std::function<void()> then = {});
     bool SaveTo(const std::string& path);
-    void ExportPdf(bool ask);
-    void StartExport(const std::string& path);
+    // Exports in the format the options name (ExportSettings::format): to the file this document's
+    // last export in that format went to, else (and with `ask`) to the one the user picks.
+    void Export(bool ask);
+    void StartExport(const std::string& path, bool epub);
     void ChooseThemeFile();
     void ChooseVaultFolder();
     // Where `[[` finds note names: the vault, else the document's folder; empty for neither.
@@ -329,7 +331,8 @@ private:
     // Prompts and exports.
     UnsavedPrompt prompt_;
     PathPrompt pathPrompt_;
-    std::map<std::string, std::string> exportTargets_;   // document path -> PDF, this session
+    // Document path and format extension -> the file its export goes to, this session.
+    std::map<std::string, std::string> exportTargets_;
 
     // Preview.
     std::unique_ptr<BuildWorker> worker_;
