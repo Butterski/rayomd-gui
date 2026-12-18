@@ -64,6 +64,7 @@ const char* BuildErrorText(TinyPdf::BuildError error) {
     case TinyPdf::BuildError::PdfaFontUnavailable:
         return "PDF/A and PDF/UA need a TrueType or OpenType font; none was found";
     case TinyPdf::BuildError::Cancelled: return "the build was cancelled";
+    case TinyPdf::BuildError::OutputTooLarge: return "the EPUB would pass 1 GiB";
     }
     return "the engine reported an unknown error";
 }

@@ -741,6 +741,7 @@ RGUI_TEST("app.buildworker.errors") {
         {TinyPdf::BuildError::ThemeFontUnavailable, "the PDF theme's font cannot be read"},
         {TinyPdf::BuildError::PdfaFontUnavailable, "PDF/A and PDF/UA need a TrueType or OpenType font; none was found"},
         {TinyPdf::BuildError::FontUnavailable, "no font is available"},
+        {TinyPdf::BuildError::OutputTooLarge, "the EPUB would pass 1 GiB"},
     };
     rgui::test::HeadlessPlatform platform;
     TinyPdf::BuildError next = TinyPdf::BuildError::None;
