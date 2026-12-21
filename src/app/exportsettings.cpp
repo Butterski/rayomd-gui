@@ -54,7 +54,7 @@ const char* const ExportSettings::kFootnotesNames[kFootnotesCount] = {"End of do
 const char* const ExportSettings::kEmbedsNames[kEmbedsCount] = {"Content", "Link"};
 const char* const ExportSettings::kLinkedNotesNames[kLinkedNotesCount] = {"Off", "1 link deep", "2 links deep",
                                                                           "3 links deep"};
-const char* const ExportSettings::kFormatNames[kFormatCount] = {"PDF", "EPUB"};
+const char* const ExportSettings::kFormatNames[kFormatCount] = {"PDF", "EPUB", "DOCX"};
 
 void ExportSettings::Load(const ui::SettingsFile& file) {
     const ExportSettings defaults;
@@ -207,7 +207,7 @@ TinyPdf::PdfOptions ExportSettings::ToPdfOptions(const std::string& sourcePath, 
     options.blackText = blackText;
     options.hideTags = hideTags;   // the engine reads it under Obsidian's dialect only
     options.theme = theme;
-    options.embedFonts = !forPreview && embedFonts;   // EPUB only; the PDF embeds subsets anyway
+    options.embedFonts = !forPreview && embedFonts;   // EPUB and DOCX; the PDF embeds subsets anyway
     return options;
 }
 

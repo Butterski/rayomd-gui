@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // The build worker: one thread runs every TinyPdf::BuildPdf, for the live preview and for
-// exports, and TinyPdf::BuildEpub for EPUB exports. Requests come from the UI thread; results go
-// back to it through Platform::PostToUi. Besides the build, the worker does the request's other
-// O(n) and I/O work the UI thread must not: the text's word and line counts, and reading and
-// parsing the PDF theme file, and, when asked, the document's headings for the editor's `[[`
-// completion. It watches the notes a preview embeds (EmbedWatch) and the open document's own
-// file (WatchDocument), and says when one changed on disk; and it builds the book of a note and
-// the notes it links to for an export with linked notes.
+// exports, and TinyPdf::BuildEpub or BuildDocx for EPUB and DOCX exports. Requests come from the
+// UI thread; results go back to it through Platform::PostToUi. Besides the build, the worker does
+// the request's other O(n) and I/O work the UI thread must not: the text's word and line counts,
+// and reading and parsing the PDF theme file, and, when asked, the document's headings for the
+// editor's `[[` completion. It watches the notes a preview embeds (EmbedWatch) and the open
+// document's own file (WatchDocument), and says when one changed on disk; and it builds the book
+// of a note and the notes it links to for an export with linked notes.
 #pragma once
 
 #include "app/document.h"
@@ -60,12 +60,16 @@ struct PreviewReady {
     std::string text;
 };
 
+// What an export writes.
+enum class ExportFormat : uint8_t { Pdf, Epub, Docx };
+
 struct ExportFinished {
     bool ok = false;
-    // `Exported <file> (<pages> pages, <ms> ms)` (an EPUB: chapters) or `Export failed: <why>`.
+    // `Exported <file> (<pages> pages, <ms> ms)` (an EPUB: chapters; a DOCX: no count, as Word
+    // decides its pages) or `Export failed: <why>`.
     std::string message;
     std::string path;  // the output path (UTF-8) as requested
-    uint32_t pages = 0;  // an EPUB's: its chapters
+    uint32_t pages = 0;  // an EPUB's: its chapters; a DOCX's: 0
     uint32_t missingCharacters = 0;
     uint32_t failedImages = 0;
     double ms = 0;  // build and write
@@ -135,11 +139,12 @@ public:
     // With `linkDepth` (1 to 6) and a `sourcePath`, the export is the book of the note and the
     // notes it links to, that many links deep (RayoMd::Book::ReadLinkedBook, then
     // TinyPdf::BuildBookPdf with the engine itself), the note's text `utf8`; the links are those
-    // of the note as saved. With `epub` the export is an EPUB: TinyPdf::BuildEpub (BuildBookEpub
-    // with linked notes), always the engine's own, never the BuildFunction given.
+    // of the note as saved. With `format` Epub or Docx the export is an EPUB or a DOCX:
+    // TinyPdf::BuildEpub or BuildDocx (BuildBookEpub, BuildBookDocx with linked notes), always the
+    // engine's own, never the BuildFunction given.
     void RequestExport(std::string utf8, std::string sourcePath, TinyPdf::PdfOptions options,
                        std::string outputPath, bool openAfter, std::string themeFile = {}, int linkDepth = 0,
-                       bool epub = false);
+                       ExportFormat format = ExportFormat::Pdf);
     // Drops the pending preview and cancels the preview being built; the PreviewReady of each
     // comes with BuildError::Cancelled (unless the build finished first). Exports go on.
     void CancelPreview();
@@ -182,7 +187,7 @@ private:
         std::string themeFile;
         bool headings = false;
         int linkDepth = 0;
-        bool epub = false;   // an export: BuildEpub instead of build_
+        ExportFormat format = ExportFormat::Pdf;   // an export: BuildEpub or BuildDocx instead of build_
     };
     // Shared with the tasks posted to the UI thread, which may run after the worker is gone.
     struct Callbacks {
