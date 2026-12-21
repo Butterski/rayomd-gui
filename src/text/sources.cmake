@@ -9,3 +9,7 @@ list(APPEND RGUI_CORE_SOURCES
     text/sfnt.cpp
     text/textlayout.cpp
     text/unicode.cpp)
+
+# The choice of the interface font, once.
+list(APPEND RGUI_SMALL_SOURCES
+    text/fontchoice.cpp)
