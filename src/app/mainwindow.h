@@ -97,6 +97,7 @@ class MainWindow {
 public:
     // A preview build running longer is cancelled.
     static constexpr int kPreviewBudgetMs = 10000;
+    static constexpr int kStatusHoldMs = 4000;
     static constexpr float kHeaderHeight = 36;
     static constexpr float kFooterHeight = 32;
     static constexpr float kOptionsWidth = 300;
@@ -139,7 +140,8 @@ public:
     // .svg on a saved document are copied into its `images` folder (CopyImageBeside, on the
     // loader's thread) and linked at the caret; an unsaved document gets a status message.
     void DropFile(const std::string& path);
-    // The status line; a preview's status gives way to the PDF theme's error and to the notice.
+    // The status line; a preview's status gives way to the PDF theme's error and to the notice, and waits
+    // kStatusHoldMs behind what the user's own action said.
     void SetStatus(std::string text, StatusKind kind, bool fromPreview = false);
     // A lasting warning (the interface font, an unreadable Omarchy theme) shown instead of a
     // preview's status; empty clears it.
@@ -354,6 +356,8 @@ private:
     std::string status_;
     StatusKind statusKind_ = StatusKind::Info;
     bool statusFromPreview_ = false;
+    double statusHeldUntil_ = 0;    // the clock of Platform::NowMs
+    std::string laterStatus_;       // a preview's, shown from then on
     std::string notice_;
 
     // Prompts and exports.

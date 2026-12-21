@@ -354,6 +354,11 @@ RGUI_TEST("app.docx.opens_files") {
         if (!w.Doc().media) continue;
         const fs::path media = w.Doc().media->Path();
         CHECK_EQ(FilesIn(media / "images"), size_t(1));
+        // What opening it means stays to be read; then the preview's word.
+        CHECK_EQ(w.ShownStatus().compare(0, 16, "Opened My report"), 0);
+        h.platform.Advance(rgui::MainWindow::kStatusHoldMs);
+        h.Frame();
+        CHECK_EQ(w.ShownStatus().compare(0, 9, "Preview: "), 0);
         CHECK(w.ShownStatus().find("failed") == std::string::npos);
 
         // Saved for the first time beside a picture of another document of the same name.
@@ -374,6 +379,9 @@ RGUI_TEST("app.docx.opens_files") {
         CHECK_EQ(FilesIn(target.parent_path() / "images"), size_t(2));
         CHECK(w.Doc().media == nullptr);
         CHECK(h.Settle());
+        h.platform.Advance(rgui::MainWindow::kStatusHoldMs);
+        h.Frame();
+        CHECK_EQ(w.ShownStatus().compare(0, 9, "Preview: "), 0);
         CHECK(w.ShownStatus().find("failed") == std::string::npos);
         CHECK(!fs::exists(media));
 

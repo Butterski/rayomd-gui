@@ -275,10 +275,19 @@ void MainWindow::SetSyncScroll(bool on) {
 // ---- Status ----
 
 void MainWindow::SetStatus(std::string text, StatusKind kind, bool fromPreview) {
+    Dirty();
+    const double now = platform_.NowMs();
+    if (fromPreview && kind == StatusKind::Info && !status_.empty() && now < statusHeldUntil_) {
+        laterStatus_ = std::move(text);
+        return;
+    }
+    laterStatus_.clear();
+    // What is only on its way ("Opening ...") says nothing once it is done.
+    const bool passing = text.size() >= 3 && text.compare(text.size() - 3, 3, "\xE2\x80\xA6") == 0;
+    statusHeldUntil_ = fromPreview || passing ? 0 : now + kStatusHoldMs;
     status_ = std::move(text);
     statusKind_ = kind;
     statusFromPreview_ = fromPreview;
-    Dirty();
 }
 
 void MainWindow::SetNotice(std::string text) {
@@ -493,6 +502,10 @@ void MainWindow::Footer(ui::Context& ctx, RectF rect) {
     const float countsX = rect.Right() - kFooterMargin - countsWidth;
     ctx.DrawTextInRect(counts, {countsX, rect.y, countsWidth, rect.h}, small, t.colors.mutedText);
 
+    if (!laterStatus_.empty()) {
+        if (ctx.NowMs() >= statusHeldUntil_) SetStatus(std::move(laterStatus_), StatusKind::Info, true);
+        else ctx.WakeAt(statusHeldUntil_);
+    }
     StatusKind kind = StatusKind::Info;
     const std::string status = ShownStatus(&kind);
     if (!status.empty()) {
@@ -1638,6 +1651,7 @@ void MainWindow::MaybeStartPreview() {
         // Not built again before the next change.
         window.worker_->CancelPreview();
         window.SetStatus("Preview stopped: the document takes too long to build", StatusKind::Warning);
+        window.statusHeldUntil_ = 0;   // the next preview's word is the last on it
         if (window.hooks_.requestFrame) window.hooks_.requestFrame();
     });
 }
