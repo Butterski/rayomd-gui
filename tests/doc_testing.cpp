@@ -176,6 +176,7 @@ struct Dumper {
     std::string out;
     size_t paragraphs = 0;   // before the chunk
     uint32_t counters = 0;
+    std::unordered_map<uint32_t, uint32_t> numbers;   // counters in the sheet's order: a chunk's own, or the flow's
     std::string anchors;     // the sheet's, put after its blocks: they do not tell where chunks end
 
     __attribute__((format(printf, 2, 3))) void Add(const char* format, ...) {
@@ -209,14 +210,16 @@ struct Dumper {
         out += ']';
     }
 
-    void AddChunk(const Chunk& chunk, size_t markup) {
-        std::unordered_map<uint32_t, uint32_t> numbers;   // the chunk's counters in the sheet's order
+    // `joined`: the first box goes on from the chunk before.
+    void AddChunk(const Chunk& chunk, size_t markup, bool joined = false) {
+        if (!chunk.lists.empty()) numbers.clear();
         std::vector<uint32_t> open;
         for (uint32_t i = 0; i < chunk.nodes.size(); i++) {
             const Node& node = chunk.nodes[i];
             while (!open.empty() && chunk.nodes[open.back()].end <= i) open.pop_back();
-            out.append(open.size(), ' ');
             if (node.end > i + 1) open.push_back(i);
+            if (joined && i == 0 && node.kind == Node::Kind::Box) continue;
+            out.append(open.size() - (node.end > i + 1 ? 1 : 0), ' ');
             switch (node.kind) {
             case Node::Kind::PageBreak: out += "break"; break;
             case Node::Kind::Box: {
@@ -245,7 +248,7 @@ struct Dumper {
                 AddBorders(c.borders);
                 break;
             }
-            case Node::Kind::Paragraph: AddParagraph(chunk, chunk.paragraphs[node.index], markup, numbers); break;
+            case Node::Kind::Paragraph: AddParagraph(chunk, chunk.paragraphs[node.index], markup); break;
             }
             out += '\n';
         }
@@ -261,9 +264,10 @@ struct Dumper {
         anchors.clear();
         paragraphs = 0;
         counters = 0;
+        numbers.clear();
     }
 
-    void AddParagraph(const Chunk& chunk, const Paragraph& p, size_t markup, std::unordered_map<uint32_t, uint32_t>& numbers) {
+    void AddParagraph(const Chunk& chunk, const Paragraph& p, size_t markup) {
         Add("p @%zu ", markup + p.markup);
         AddParagraphStyle(p.style);
         if (p.list != kNone) {
@@ -347,7 +351,7 @@ std::string CheckFlow(const Flow& flow) {
 }
 
 std::string DumpFlow(const Flow& flow) {
-    Dumper dumper{flow, {}, 0, 0, {}};
+    Dumper dumper{flow, {}, 0, 0, {}, {}};
     dumper.AddText(flow.title);
     dumper.Add(" paged%d %08x tab%g\n", flow.paged, flow.background, flow.styles->defaultTab);
     size_t sheet = 0;
@@ -356,7 +360,7 @@ std::string DumpFlow(const Flow& flow) {
             dumper.EndSheet();
             dumper.Add("sheet %zu\n", sheet++);
         }
-        dumper.AddChunk(*flow.chunks[i], flow.chunkMarkup[i]);
+        dumper.AddChunk(*flow.chunks[i], flow.chunkMarkup[i], i > 0 && flow.chunks[i - 1]->joins);
     }
     dumper.EndSheet();
     std::vector<uint32_t> ids;
