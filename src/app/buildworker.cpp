@@ -102,11 +102,12 @@ std::string FormatMs(double ms) {
     return text;
 }
 
-BuildWorker::BuildWorker(Platform& platform, PreviewCallback onPreview, ExportCallback onExport,
+BuildWorker::BuildWorker(Platform& platform, doc::FontLibrary& fonts, PreviewCallback onPreview, ExportCallback onExport,
                          BuildFunction build)
     : platform_(platform),
       engineBuilds_(!build),
       build_(build ? std::move(build) : BuildFunction(&TinyPdf::BuildPdf)),
+      flows_(fonts),
       callbacks_(std::make_shared<Callbacks>()) {
     callbacks_->onPreview = std::move(onPreview);
     callbacks_->onExport = std::move(onExport);
@@ -127,7 +128,8 @@ BuildWorker::~BuildWorker() {
 }
 
 void BuildWorker::RequestPreview(std::string utf8, std::string sourcePath, TinyPdf::PdfOptions options,
-                                 int generation, std::string themeFile, bool headings) {
+                                 int generation, std::string themeFile, bool headings, ExportFormat format,
+                                 float sheetWidth) {
     Job job;
     job.utf8 = std::move(utf8);
     job.sourcePath = std::move(sourcePath);
@@ -135,6 +137,21 @@ void BuildWorker::RequestPreview(std::string utf8, std::string sourcePath, TinyP
     job.generation = generation;
     job.themeFile = std::move(themeFile);
     job.headings = headings;
+    job.format = format;
+    job.sheetWidth = sheetWidth;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        preview_ = std::move(job);
+    }
+    wake_.notify_one();
+}
+
+void BuildWorker::RequestLayout(int generation, float sheetWidth) {
+    Job job;
+    job.generation = generation;
+    job.format = ExportFormat::Epub;
+    job.sheetWidth = sheetWidth;
+    job.layoutOnly = true;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         preview_ = std::move(job);
@@ -354,29 +371,53 @@ std::string BuildWorker::ApplyTheme(Job& job) {
     return cache.error;
 }
 
+TinyPdf::BuildResult BuildWorker::BuildPreviewPdf(Job& job, PreviewReady& ready, std::string& bytes) {
+    // Where each top-level block is laid out, for the source sync; fake builds leave it empty.
+    sourceBlocks_.clear();
+    job.options.sourceMap = &sourceBlocks_;
+    const TinyPdf::BuildResult result =
+        engineBuilds_ ? previewSession_.Build(job.utf8, job.options, bytes) : build_(job.utf8, job.options, bytes);
+    job.options.sourceMap = nullptr;
+    ready.pages = result.pages;
+    return result;
+}
+
+TinyPdf::BuildResult BuildWorker::BuildPreviewFlow(Job& job, PreviewReady& ready) {
+    FlowBuilder::Result result = job.layoutOnly ? flows_.LayOut(job.sheetWidth, job.options.cancel)
+                                                : flows_.Build(job.utf8, job.options, job.format, job.sheetWidth);
+    if (result.layout) {
+        ready.pages = static_cast<uint32_t>(result.layout->pages.size());
+        ready.sourceMap = std::move(result.sourceMap);
+    } else if (result.build.Ok()) {
+        ready.error = "the preview cannot be read (" + result.error + ")";
+    }
+    ready.layout = std::move(result.layout);
+    return result.build;
+}
+
 void BuildWorker::RunPreview(Job& job) {
     const auto start = std::chrono::steady_clock::now();
     job.options.sourcePath = job.sourcePath;
     PreviewReady ready;
+    ready.format = job.format;
+    ready.layoutOnly = job.layoutOnly;
     ready.themeFile = job.themeFile;
-    ready.themeError = ApplyTheme(job);
-    // The notes it embeds, stamped before the build reads them: a later edit shows as a change.
-    // Only Obsidian's dialect embeds notes.
-    if (job.options.dialect == TinyPdf::MarkdownDialect::Obsidian || !embeds_.Empty()) {
-        embeds_.Update(job.utf8, job.options);
+    std::string bytes;
+    if (!job.layoutOnly) {
+        ready.themeError = ApplyTheme(job);
+        // The notes it embeds, stamped before the build reads them: a later edit shows as a change.
+        // Only Obsidian's dialect embeds notes.
+        if (job.options.dialect == TinyPdf::MarkdownDialect::Obsidian || !embeds_.Empty()) {
+            embeds_.Update(job.utf8, job.options);
+        }
+        embedsReported_ = false;
+        // Their next look comes a period after these stamps.
+        embedsDue_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(kEmbedCheckMs);
+        // Into the storage of an earlier preview's PDF that is gone, when one is kept.
+        if (job.format == ExportFormat::Pdf) bytes = pdf::RecycledBytes();
     }
-    embedsReported_ = false;
-    // Their next look comes a period after these stamps.
-    embedsDue_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(kEmbedCheckMs);
-    // Into the storage of an earlier preview's PDF that is gone, when one is kept.
-    std::string bytes = pdf::RecycledBytes();
-    // Where each top-level block is laid out, for the source sync; fake builds leave it empty.
-    std::vector<TinyPdf::SourceBlock>& blocks = sourceBlocks_;
-    blocks.clear();
-    job.options.sourceMap = &blocks;
     const TinyPdf::BuildResult result =
-        engineBuilds_ ? previewSession_.Build(job.utf8, job.options, bytes) : build_(job.utf8, job.options, bytes);
-    job.options.sourceMap = nullptr;
+        job.format == ExportFormat::Pdf ? BuildPreviewPdf(job, ready, bytes) : BuildPreviewFlow(job, ready);
     ready.generation = job.generation;
     bool abandoned = result.error == TinyPdf::BuildError::Cancelled;
     if (!abandoned && cancel_.load()) {
@@ -403,13 +444,12 @@ void BuildWorker::RunPreview(Job& job) {
         });
         return;
     }
-    ready.pages = result.pages;
     ready.missingCharacters = result.missingCharacters;
     ready.failedImages = result.failedImages;
     ready.buildError = result.error;
     if (!result.Ok()) {
         ready.error = BuildErrorText(result.error);
-    } else {
+    } else if (job.format == ExportFormat::Pdf) {
         std::string parseError;
         // The pages the edit did not change are copied from the last preview's parse.
         ready.pdf = pdf::PdfFile::Parse(std::move(bytes), &parseError, lastPreview_.get());
@@ -426,11 +466,13 @@ void BuildWorker::RunPreview(Job& job) {
                 const pdf::PdfRect box = ready.pdf->PageMediaBox(static_cast<int>(i));
                 heights[i] = box.y1 - box.y0;
             }
-            ready.sourceMap = SourceMap::FromEngine(blocks, job.utf8, heights);
+            ready.sourceMap = SourceMap::FromEngine(sourceBlocks_, job.utf8, heights);
         }
     }
-    ready.stats = Document::ComputeStats(job.utf8);
-    if (job.headings) ready.headings = ui::markdown::DocumentHeadings(job.utf8);
+    if (!job.layoutOnly) {
+        ready.stats = Document::ComputeStats(job.utf8);
+        if (job.headings) ready.headings = ui::markdown::DocumentHeadings(job.utf8);
+    }
     ready.ms = MsSince(start);
     ready.text = std::move(job.utf8);
     platform_.PostToUi([callbacks = callbacks_, ready = std::move(ready)]() mutable {

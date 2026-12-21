@@ -73,15 +73,14 @@ void FlowPainter::Page(size_t page, float x, float y) {
     Flush();
 }
 
-void FlowPainter::Band(const doc::ChunkLayout& band, size_t page, float top, float x, float y) {
-    const doc::Page& p = layout_.pages[page];
-    const float left = x + p.left * scale_;
-    float at = top;
+void FlowPainter::Band(float x, float y) {
+    const doc::ChunkLayout& band = *layout_.parts[0];
+    float at = 0;
     for (const doc::Item& item : band.items) {
         if (item.kind != doc::Item::Kind::Paragraph && item.kind != doc::Item::Kind::Row) continue;
         at += item.before;
-        Rects(band.rects, item.rectBegin, item.closeEnd, left, y + at * scale_, 0, item.height);
-        Lines(band, doc::kNone, item.lineBegin, item.lineEnd, left, y + at * scale_, -1e6f, 1e6f);
+        Rects(band.rects, item.rectBegin, item.closeEnd, x, y + at * scale_, 0, item.height);
+        Lines(band, 0, item.lineBegin, item.lineEnd, x, y + at * scale_, -1e6f, 1e6f);
         at += item.height + item.after;
     }
     Flush();

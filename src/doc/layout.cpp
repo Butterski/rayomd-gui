@@ -52,6 +52,7 @@ struct Layouter::Impl {
     std::vector<Kept> kept;                 // the last flow's chunks
     std::unordered_map<const Chunk*, Kept> keptNotes;
 
+    void TakeStyles(const Flow& flow, Layout& layout);
     static Kept Facts(const std::shared_ptr<const Chunk>& chunk);
     void Number(const Flow& flow, const std::vector<Kept>& parts, size_t chunks, Layout& layout, std::vector<std::vector<float>>& pushes);
     float MarkerPush(const Flow& flow, const Chunk& chunk, const Paragraph& paragraph, const Layout& layout, uint32_t label);
@@ -626,6 +627,13 @@ void Paginator::Sheets(const LayoutParams& params) {
 
 // ---- numbers ----------------------------------------------------------------------------------------------
 
+void Layouter::Impl::TakeStyles(const Flow& flow, Layout& layout) {
+    styles.Take(flow);
+    layout.faces = styles.Faces();
+    layout.styleFaces.reserve(flow.styles->chars.size());
+    for (size_t style = 0; style < flow.styles->chars.size(); style++) layout.styleFaces.push_back(styles.Of(static_cast<uint16_t>(style)).index);
+}
+
 Layouter::Impl::Kept Layouter::Impl::Facts(const std::shared_ptr<const Chunk>& chunk) {
     Kept kept;
     kept.chunk = chunk;
@@ -778,10 +786,7 @@ std::shared_ptr<const Layout> Layouter::LayOut(const std::shared_ptr<const Flow>
     std::shared_ptr<Layout> layout = std::make_shared<Layout>();
     layout->flow = flow;
     layout->chunks = static_cast<uint32_t>(flow->chunks.size());
-    r.styles.Take(*flow);
-    layout->faces = r.styles.Faces();
-    layout->styleFaces.reserve(flow->styles->chars.size());
-    for (uint16_t style = 0; style < flow->styles->chars.size(); style++) layout->styleFaces.push_back(r.styles.Of(style).index);
+    r.TakeStyles(*flow, *layout);
 
     // The chunks of the flow, with what is kept of them from the last one: the same ones at its start, then
     // the same ones at its end.
@@ -875,12 +880,17 @@ std::shared_ptr<const Layout> Layouter::LayOut(const std::shared_ptr<const Flow>
     return layout;
 }
 
-std::shared_ptr<const ChunkLayout> Layouter::LayOutBand(const Layout& layout, const std::shared_ptr<const Chunk>& band, float width, int page, int pages) {
+std::shared_ptr<const Layout> Layouter::LayOutBand(const std::shared_ptr<const Flow>& flow, uint32_t band, float width, int page, int pages) {
+    std::shared_ptr<Layout> layout = std::make_shared<Layout>();
+    layout->flow = flow;
+    impl_->TakeStyles(*flow, *layout);
     ChunkNumbers numbers;
-    numbers.notes = &layout.noteNumbers;
     numbers.page = page;
     numbers.pages = pages;
-    return impl_->composer.Compose(*layout.flow, band, width, 1e6f, numbers);
+    layout->parts.push_back(impl_->composer.Compose(*flow, flow->bands[band], width, 1e6f, numbers));
+    layout->chunks = 1;
+    layout->partLabels = {0, 0};
+    return layout;
 }
 
 // ---- inside a line ---------------------------------------------------------------------------------------------

@@ -7,9 +7,12 @@ list(APPEND RGUI_CORE_SOURCES
     app/documentloader.cpp
     app/editorpopup.cpp
     app/exportsettings.cpp
+    app/flowbuild.cpp
     app/flowpaint.cpp
+    app/flowview.cpp
     app/mainwindow.cpp
     app/notes.cpp
+    app/picturestore.cpp
     app/previewpages.cpp
     app/safefile.cpp
     app/sourcemap.cpp

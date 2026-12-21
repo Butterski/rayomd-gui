@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The build worker: one thread runs every TinyPdf::BuildPdf, for the live preview and for
-// exports, and TinyPdf::BuildEpub or BuildDocx for EPUB and DOCX exports. Requests come from the
+// exports, TinyPdf::BuildEpub or BuildDocx for EPUB and DOCX exports, and the EPUB and DOCX
+// previews (FlowBuilder). Requests come from the
 // UI thread; results go back to it through Platform::PostToUi. Besides the build, the worker does
 // the request's other O(n) and I/O work the UI thread must not: the text's word and line counts,
 // and reading and parsing the PDF theme file, and, when asked, the document's headings for the
@@ -10,6 +11,7 @@
 #pragma once
 
 #include "app/document.h"
+#include "app/flowbuild.h"
 #include "app/notes.h"
 #include "app/sourcemap.h"
 #include "common/file_io.h"
@@ -36,8 +38,14 @@ class Platform;
 
 struct PreviewReady {
     int generation = 0;
-    // The PDF parsed for the preview renderer; nullptr when the build or the parse failed.
+    ExportFormat format = ExportFormat::Pdf;
+    // The PDF parsed for the preview renderer; nullptr when the build or the parse failed, and for
+    // another format.
     std::shared_ptr<const pdf::PdfFile> pdf;
+    // An EPUB's or DOCX's layout; nullptr when it could not be made, and for a PDF.
+    std::shared_ptr<const doc::Layout> layout;
+    // Only laid out in another width (RequestLayout): the text's stats, headings and errors are not set.
+    bool layoutOnly = false;
     // Keys of its pages computed on the worker (BuildWorker::SetPrefetch), for
     // PreviewPages::SetDocument.
     std::vector<pdf::PdfPageKey> pageKeys;
@@ -59,9 +67,6 @@ struct PreviewReady {
     // long document's text is MBs the system would otherwise map afresh for every build).
     std::string text;
 };
-
-// What an export writes.
-enum class ExportFormat : uint8_t { Pdf, Epub, Docx };
 
 struct ExportFinished {
     bool ok = false;
@@ -115,7 +120,8 @@ public:
 
     // Starts the thread. The callbacks run on the UI thread, and never after the worker is
     // destroyed. `platform` must outlive the worker.
-    BuildWorker(Platform& platform, PreviewCallback onPreview, ExportCallback onExport,
+    // `fonts`, outliving it, are those of EPUB and DOCX previews.
+    BuildWorker(Platform& platform, doc::FontLibrary& fonts, PreviewCallback onPreview, ExportCallback onExport,
                 BuildFunction build = nullptr);
     // Drops the pending requests, cancels the build it runs (preview or export: through
     // PdfOptions::cancel, so a slow build, a URL image fetch among them, ends within the
@@ -128,9 +134,14 @@ public:
     // a `themeFile` (UTF-8), the worker reads and parses it into options.theme before the
     // build, again only when the file's size or modification time changed since it last did;
     // its error comes back in PreviewReady::themeError. Without one, options.theme is used as
-    // given. With `headings`, PreviewReady::headings lists the text's headings.
+    // given. With `headings`, PreviewReady::headings lists the text's headings. `format` is the
+    // preview's; an EPUB's sheets are `sheetWidth` points wide.
     void RequestPreview(std::string utf8, std::string sourcePath, TinyPdf::PdfOptions options, int generation,
-                        std::string themeFile = {}, bool headings = false);
+                        std::string themeFile = {}, bool headings = false, ExportFormat format = ExportFormat::Pdf,
+                        float sheetWidth = 0);
+    // The last EPUB preview laid out in another width, without a build; replaces a preview pending as
+    // RequestPreview does.
+    void RequestLayout(int generation, float sheetWidth);
     // An export to `outputPath` (UTF-8): written to a temporary file, then renamed over it
     // (WriteFileAtomically, WriteMode::Output).
     // Exports run in request order, each before any pending preview; a preview being built is
@@ -187,7 +198,9 @@ private:
         std::string themeFile;
         bool headings = false;
         int linkDepth = 0;
-        ExportFormat format = ExportFormat::Pdf;   // an export: BuildEpub or BuildDocx instead of build_
+        ExportFormat format = ExportFormat::Pdf;
+        float sheetWidth = 0;
+        bool layoutOnly = false;
     };
     // Shared with the tasks posted to the UI thread, which may run after the worker is gone.
     struct Callbacks {
@@ -215,6 +228,9 @@ private:
 
     void Run();
     void RunPreview(Job& job);
+    // Its build into `ready`: a PDF parsed, or an EPUB or DOCX laid out.
+    TinyPdf::BuildResult BuildPreviewPdf(Job& job, PreviewReady& ready, std::string& bytes);
+    TinyPdf::BuildResult BuildPreviewFlow(Job& job, PreviewReady& ready);
     void RunExport(Job& job);
     // Sets job.options.theme from job.themeFile (when it has one); the theme's error.
     std::string ApplyTheme(Job& job);
@@ -231,6 +247,7 @@ private:
     bool engineBuilds_ = false;
     BuildFunction build_;
     TinyPdf::BuildSession previewSession_;
+    FlowBuilder flows_;           // worker thread only: EPUB and DOCX previews
     PrefetchFunction prefetch_;
     std::shared_ptr<Callbacks> callbacks_;
     std::mutex mutex_;

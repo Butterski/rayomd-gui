@@ -197,8 +197,9 @@ public:
     // Nullptr when `cancel` was set.
     std::shared_ptr<const Layout> LayOut(const std::shared_ptr<const Flow>& flow, const LayoutParams& params,
                                          const std::atomic<bool>* cancel = nullptr);
-    // A header or footer of `width` with its page's numbers.
-    std::shared_ptr<const ChunkLayout> LayOutBand(const Layout& layout, const std::shared_ptr<const Chunk>& band, float width, int page, int pages);
+    // Band `band` (Flow::bands) of `flow` in `width`, with its page's numbers: a Layout of that one part,
+    // without pages.
+    std::shared_ptr<const Layout> LayOutBand(const std::shared_ptr<const Flow>& flow, uint32_t band, float width, int page, int pages);
 
 private:
     struct Impl;

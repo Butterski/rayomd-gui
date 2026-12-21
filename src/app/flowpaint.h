@@ -33,8 +33,8 @@ public:
 
     // Draws page `page`, its top left corner at (x, y) device pixels, without its background.
     void Page(size_t page, float x, float y);
-    // Draws a header or footer whose top is `top` points down the page drawn at (x, y).
-    void Band(const doc::ChunkLayout& band, size_t page, float top, float x, float y);
+    // Draws a band's layout (Layouter::LayOutBand), the top left of its text at (x, y) device pixels.
+    void Band(float x, float y);
 
 private:
     void Rects(const std::vector<doc::Rect>& rects, uint32_t begin, uint32_t end, float x, float y, float top, float bottom);
