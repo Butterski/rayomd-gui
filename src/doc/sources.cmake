@@ -16,4 +16,5 @@ list(APPEND RGUI_CORE_SOURCES
     doc/package.cpp
     doc/pagemap.cpp
     doc/pictures.cpp
+    doc/tex_writer.cpp
     doc/xml.cpp)

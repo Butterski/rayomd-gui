@@ -5,14 +5,17 @@
 // data and the JPEGs inside the PDFs, the bundled Omarchy themes and the theme fixtures,
 // an EPUB and a DOCX the engine builds, EPUB chapters and style sheets, pictures of every type,
 // fontconfig files, a settings file, Markdown for the editor's helpers, the XKB keymaps and Compose
-// fixture, D-Bus messages built with our encoder, and Wayland event streams for every event of every
-// object FuzzWlWire makes.
+// fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder, and Wayland event
+// streams for every event of every object FuzzWlWire makes.
 #include "harness.h"
 
 #include "common/crc32.h"
 #include "common/file_io.h"
-#include "core/flate.h"
 #include "core/epub.h"
+#include "core/flate.h"
+#include "core/math_parser.h"
+#include "core/omml.h"
+||||||| a179140
 #include "pdf/reader.h"
 #include "platform/linux/dbus_wire.h"
 #include "platform/linux/wl_wire.h"
@@ -241,6 +244,49 @@ void Dbus() {
     Write("dbus", "credentials", message(RGUI_DBUS_METHOD_RETURN, nullptr, nullptr, nullptr, "a{sv}", Take(b), 4));
 }
 
+// Office Math as the engine and Word write it, and MathML, each after the byte that picks the reader.
+void Formulas() {
+    const char* const tex[] = {
+        "x=\\frac{-b\\pm\\sqrt[3]{b^2-4ac}}{2a}",
+        "\\sum_{i=1}^n\\int_0^1 f'(x)\\,dx\\ne\\lim_{x\\to 0}\\sin^2 x",
+        "\\left(\\hat{a}\\middle|\\overline{bc}\\right]\\binom{n}{k}\\underbrace{a+b}_{n}\\xrightarrow[a]{b}",
+        "\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}=\\begin{cases}1&\\text{if }x\\\\0&\\boxed{y}\\end{cases}",
+        "\\begin{aligned}a&=\\mathbf{b}\\tag{1}\\\\&=\\mathbb{R}\\phantom{x}\\cancel{y}\\end{aligned}",
+    };
+    int number = 0;
+    for (const char* formula : tex) {
+        std::string omml(1, '\0');
+        TinyPdf::Internal::MathParseResult parsed;
+        TinyPdf::Internal::AppendOmml(omml, formula, true, parsed);
+        Write("formula", "engine-" + std::to_string(number++), omml);
+    }
+    Write("formula", "word", std::string(1, '\0') +
+          "<m:oMath><m:eqArr><m:eqArrPr><m:maxDist m:val=\"1\"/><m:ctrlPr/></m:eqArrPr><m:e><m:r><m:rPr>"
+          "<m:scr m:val=\"fraktur\"/>"
+          "</m:rPr><w:rPr><w:i/></w:rPr><m:t>a&amp;=b</m:t></m:r><m:sPre><m:sub/><m:sup><m:r><m:t>2</m:t></m:r>"
+          "</m:sup><m:e>"
+          "<m:groupChr><m:e><m:r><m:t>\xF0\x9D\x91\xA5</m:t></m:r></m:e></m:groupChr></m:e></m:sPre><m:r><m:t>"
+          "#1</m:t></m:r></m:e>"
+          "</m:eqArr></m:oMath>");
+    Write("formula", "mathjax", "\1<math display=\"block\"><munderover><mo movablelimits=\"true\">&#x2211;</mo>"
+          "<mi>i</mi><mn>9</mn>"
+          "</munderover><mrow><mo stretchy=\"true\" form=\"prefix\">{</mo>"
+          "<mtable columnalign=\"right left\" displaystyle=\"true\">"
+          "<mlabeledtr><mtd><mtext>(1)</mtext></mtd><mtd><mfrac linethickness=\"0\"><mi>a</mi><mi>b</mi>"
+          "</mfrac></mtd></mlabeledtr>"
+          "</mtable></mrow><mspace width=\"1em\"/></math>");
+    Write("formula", "katex", "\1<math><semantics><mrow><mover accent=\"true\"><mi>x</mi><mo>^</mo></mover><mi>"
+          "sin</mi><mo>&#x2061;</mo>"
+          "<mo fence=\"true\">(</mo><mroot><mi mathvariant=\"bold\">y</mi><mn>1,2</mn></mroot>"
+          "<mo fence=\"true\">)</mo></mrow>"
+          "<annotation encoding=\"application/x-tex\">\\hat x</annotation></semantics></math>");
+    Write("formula", "mathml", "\1<math><mfenced open=\"[\" separators=\";,\"><mi>a</mi><mi>b</mi></mfenced>"
+          "<mmultiscripts><mi>X</mi>"
+          "<mi>c</mi><none/><mprescripts/><mi>d</mi><mi>e</mi></mmultiscripts><menclose notation=\"box top\">"
+          "<mphantom><mi>z</mi>"
+          "</mphantom></menclose></math>");
+}
+
 // One event with plausible arguments for its signature.
 void PutEvent(std::string& out, uint32_t id, const rgui_wl_message& m, int& fds) {
     std::string args;
@@ -454,6 +500,8 @@ int main(int argc, char** argv) {
     Write("compose", "Compose", Read(source / "tests/data/xkb/compose/Compose"));
     Write("compose", "self.Compose", Read(source / "tests/data/xkb/compose/locale/self.Compose"));
     Epubs(source);
+||||||| a179140
+    Formulas();
     Dbus();
     Wayland();
     std::printf("rgui-fuzz-seeds: %d files in %s\n", g_written, g_out.string().c_str());
