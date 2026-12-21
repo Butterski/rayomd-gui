@@ -144,8 +144,12 @@ public:
         float top = 0;
     };
     void Enter(const Box& box, Open open, float before);
-    // Ends the innermost box; its bottom is `y` then.
+    // Ends the innermost box; its bottom is `y` then, until Pop takes it off `boxes`.
     void Leave(const Box& box);
+    void Pop() {
+        boxes.pop_back();
+        if (opened_ > boxes.size()) opened_ = boxes.size();
+    }
     // The space the first block of a box is to have above it: none where Enter took it already.
     float Before(float before) {
         const float left = taken_ ? 0 : before;

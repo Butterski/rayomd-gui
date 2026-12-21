@@ -540,6 +540,54 @@ bool IconButton(Context& ctx, std::string_view idLabel, Icon icon, RectF rect, s
     return in.clicked;
 }
 
+bool IconToggle(Context& ctx, std::string_view idLabel, Icon icon, RectF rect, std::string_view tooltip, bool on) {
+    const Tokens& t = T(ctx);
+    const Id id = ctx.MakeId(idLabel);
+    const Interaction in = ctx.Interact(id, rect);
+    const bool hot = in.hovered || in.held;
+    const float radius = static_cast<float>(t.controlRadius);
+    if (hot) ctx.SetCursor(Cursor::Hand);
+    if (in.held && in.hovered) ctx.FillRoundRect(rect, radius, t.pressedFill);
+    else if (on) ctx.FillRoundRect(rect, radius, t.selected.Fill());
+    else if (hot) ctx.FillRoundRect(rect, radius, t.hoverCursor.Fill());
+    ctx.DrawIcon(icon, Centered(rect, 16, 16), on ? t.colors.text : t.colors.mutedText);
+    Tooltip(ctx, id, rect, tooltip);
+    return in.clicked;
+}
+
+// ---- Segmented ----
+
+bool Segmented(Context& ctx, std::string_view idLabel, int& selected, const char* const* labels, int count, RectF rect) {
+    const Tokens& t = T(ctx);
+    const Id id = ctx.MakeId(idLabel);
+    const int before = selected;
+    const bool focused = ctx.FocusBehavior(id);
+    if (focused) {
+        ForEachKey(ctx, [&](const InputEvent& ev) {
+            if (ev.mods != 0 || (ev.key != Key::Left && ev.key != Key::Right)) return false;
+            selected = std::min(std::max(selected + (ev.key == Key::Left ? -1 : 1), 0), count - 1);
+            return true;
+        });
+    }
+    DrawControl(ctx, rect, focused ? t.focus : t.normal, t.normal.Fill());
+    const float width = rect.w / static_cast<float>(count);
+    const float radius = static_cast<float>(t.controlRadius);
+    ctx.PushId(id);
+    for (int i = 0; i < count; i++) {
+        const float x0 = ctx.SnapToDevice(rect.x + static_cast<float>(i) * width), x1 = ctx.SnapToDevice(rect.x + static_cast<float>(i + 1) * width);
+        const RectF part{x0, rect.y, x1 - x0, rect.h};
+        const Interaction in = ctx.Interact(ctx.MakeId(static_cast<uint64_t>(i)), part);
+        if (in.hovered || in.held) ctx.SetCursor(Cursor::Hand);
+        if (in.clicked) selected = i;
+        const RectF inner = Inset(part, 2);
+        if (i == selected) ctx.FillRoundRect(inner, radius, t.selected.Fill());
+        else if (in.hovered) ctx.FillRoundRect(inner, radius, t.hoverCursor.Fill());
+        ctx.DrawTextInRect(labels[i], part, BodySize(ctx), i == selected ? t.colors.text : t.colors.mutedText, Align::Center);
+    }
+    ctx.PopId();
+    return selected != before;
+}
+
 // ---- Button ----
 
 float ButtonWidth(Context& ctx, std::string_view label) {

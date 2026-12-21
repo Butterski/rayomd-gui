@@ -4,6 +4,7 @@ list(APPEND RGUI_CORE_SOURCES
     doc/css.cpp
     doc/docx_reader.cpp
     doc/docx_styles.cpp
+    doc/epub_blocks.cpp
     doc/epub_reader.cpp
     doc/fonts.cpp
     doc/gif.cpp

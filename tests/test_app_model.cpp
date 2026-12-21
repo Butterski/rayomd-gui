@@ -696,7 +696,7 @@ RGUI_TEST("app.buildworker.order") {
     std::vector<rgui::ExportFinished> exports;
     {
         rgui::BuildWorker worker(
-            platform, [&](rgui::PreviewReady ready) { previews.push_back(std::move(ready)); },
+            platform, rgui::test::DocFonts(), [&](rgui::PreviewReady ready) { previews.push_back(std::move(ready)); },
             [&](rgui::ExportFinished finished) { exports.push_back(std::move(finished)); }, gate.Function());
         gate.Close();
         worker.RequestPreview("# p1\n", "", TinyPdf::PdfOptions(), 1);
@@ -749,7 +749,7 @@ RGUI_TEST("app.buildworker.export_epub") {
     std::vector<rgui::ExportFinished> exports;
     {
         rgui::BuildWorker worker(
-            platform, [](rgui::PreviewReady) {},
+            platform, rgui::test::DocFonts(), [](rgui::PreviewReady) {},
             [&](rgui::ExportFinished finished) { exports.push_back(std::move(finished)); },
             [](const std::string&, const TinyPdf::PdfOptions&, std::string& out) {
                 out = "not an EPUB";  // what a PDF export would write
@@ -779,7 +779,7 @@ RGUI_TEST("app.buildworker.export_docx") {
     std::vector<rgui::ExportFinished> exports;
     {
         rgui::BuildWorker worker(
-            platform, [](rgui::PreviewReady) {},
+            platform, rgui::test::DocFonts(), [](rgui::PreviewReady) {},
             [&](rgui::ExportFinished finished) { exports.push_back(std::move(finished)); },
             [](const std::string&, const TinyPdf::PdfOptions&, std::string& out) {
                 out = "not a DOCX";  // what a PDF export would write
@@ -823,7 +823,7 @@ RGUI_TEST("app.buildworker.errors") {
     std::vector<rgui::PreviewReady> previews;
     std::vector<rgui::ExportFinished> exports;
     rgui::BuildWorker worker(
-        platform, [&](rgui::PreviewReady ready) { previews.push_back(std::move(ready)); },
+        platform, rgui::test::DocFonts(), [&](rgui::PreviewReady ready) { previews.push_back(std::move(ready)); },
         [&](rgui::ExportFinished finished) { exports.push_back(std::move(finished)); },
         [&next](const std::string&, const TinyPdf::PdfOptions&, std::string& out) {
             TinyPdf::BuildResult result;
@@ -867,7 +867,7 @@ RGUI_TEST("app.buildworker.engine_errors") {
     const fs::path dir = TempDir("engine-errors");
     rgui::test::HeadlessPlatform platform;
     std::vector<rgui::ExportFinished> exports;
-    rgui::BuildWorker worker(platform, nullptr,
+    rgui::BuildWorker worker(platform, rgui::test::DocFonts(), nullptr,
                              [&](rgui::ExportFinished finished) { exports.push_back(std::move(finished)); });
 
     // The real engine: an embedded source must be UTF-8; a theme font must exist; the output
@@ -897,7 +897,7 @@ RGUI_TEST("app.buildworker.shutdown") {
     std::thread opener;
     {
         rgui::BuildWorker worker(
-            platform, [&](rgui::PreviewReady) { callbacks++; }, [&](rgui::ExportFinished) { callbacks++; },
+            platform, rgui::test::DocFonts(), [&](rgui::PreviewReady) { callbacks++; }, [&](rgui::ExportFinished) { callbacks++; },
             gate.Function());
         gate.Close();
         worker.RequestPreview("# p1\n", "", TinyPdf::PdfOptions(), 1);
@@ -927,7 +927,7 @@ RGUI_TEST("app.buildworker.cancel") {
     std::vector<rgui::ExportFinished> exports;
     std::string order;
     auto worker = std::make_unique<rgui::BuildWorker>(
-        platform,
+        platform, rgui::test::DocFonts(),
         [&](rgui::PreviewReady ready) {
             order += "p" + std::to_string(ready.generation);
             previews.push_back(std::move(ready));
@@ -994,7 +994,7 @@ RGUI_TEST("app.buildworker.theme") {
     std::vector<rgui::PreviewReady> previews;
     std::vector<rgui::ExportFinished> exports;
     rgui::BuildWorker worker(
-        platform, [&](rgui::PreviewReady ready) { previews.push_back(std::move(ready)); },
+        platform, rgui::test::DocFonts(), [&](rgui::PreviewReady ready) { previews.push_back(std::move(ready)); },
         [&](rgui::ExportFinished finished) { exports.push_back(std::move(finished)); },
         [&](const std::string& md, const TinyPdf::PdfOptions& options, std::string& out) {
             {
@@ -1073,7 +1073,7 @@ RGUI_TEST("app.export_bytes") {
     const std::string output = Utf8(fs::u8path(rgui::test::BuildDir()) / "gui.pdf");
 
     std::vector<rgui::ExportFinished> exports;
-    rgui::BuildWorker worker(platform, nullptr,
+    rgui::BuildWorker worker(platform, rgui::test::DocFonts(), nullptr,
                              [&](rgui::ExportFinished finished) { exports.push_back(std::move(finished)); });
     worker.RequestExport(doc.text, doc.filePath, settings.ToPdfOptions(doc.filePath, false), output,
                          settings.openAfterExport);
@@ -1112,7 +1112,7 @@ RGUI_TEST("app.notes.linked_export") {
     CHECK(WriteNote(dir / "c.md", "# Gamma\n\nThe end.\n"));
     rgui::test::HeadlessPlatform platform;
     std::vector<rgui::ExportFinished> exports;
-    rgui::BuildWorker worker(platform, nullptr,
+    rgui::BuildWorker worker(platform, rgui::test::DocFonts(), nullptr,
                              [&](rgui::ExportFinished finished) { exports.push_back(std::move(finished)); });
     ExportSettings settings;
     settings.dialect = ExportSettings::kObsidian;
@@ -1207,7 +1207,7 @@ RGUI_TEST("app.notes.embed_staleness") {
     rgui::test::HeadlessPlatform platform;
     std::vector<rgui::PreviewReady> previews;
     int changed = 0;
-    rgui::BuildWorker worker(platform, [&](rgui::PreviewReady ready) { previews.push_back(std::move(ready)); }, nullptr);
+    rgui::BuildWorker worker(platform, rgui::test::DocFonts(), [&](rgui::PreviewReady ready) { previews.push_back(std::move(ready)); }, nullptr);
     worker.SetOnEmbedsChanged([&changed] { changed++; });
     worker.SetFocused(false);
     ExportSettings settings;
@@ -1308,7 +1308,7 @@ RGUI_TEST("app.buildworker.document_watch") {
     CHECK(WriteNote(doc, "# Doc\n"));
     rgui::test::HeadlessPlatform platform;
     std::vector<rgui::DocumentChange> changes;
-    rgui::BuildWorker worker(platform, nullptr, nullptr);
+    rgui::BuildWorker worker(platform, rgui::test::DocFonts(), nullptr, nullptr);
     worker.SetOnDocumentChanged([&changes](rgui::DocumentChange change) { changes.push_back(change); });
     worker.SetFocused(false);
     constexpr int kPeriod = rgui::BuildWorker::kDocumentCheckMs;

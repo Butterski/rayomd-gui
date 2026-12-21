@@ -69,6 +69,8 @@ struct CssElement {
     std::string_view id;
     std::string_view classes;        // the class attribute
     std::string_view type;           // the epub:type attribute, for [epub|type~="..."]
+    std::string_view hints;          // what its presentational attributes (align, bgcolor) say, as declarations;
+                                     // they count over the browser's rules and under every sheet's
     const CssElement* parent = nullptr;
 };
 
@@ -90,14 +92,15 @@ public:
     void Add(std::string_view css);
     // The style of `element`: `parent`'s inherited properties, then the rules that match by origin,
     // specificity and order, then `inlineStyle` (a style attribute's declarations, decoded).
-    // `rootSize` is 1rem in points, `width` the container's, for percentages.
+    // `rootSize` is 1rem in points, `width` the container's, for percentages. `work`, when given, gets
+    // the tests of selectors and the declarations it took added, a bound on its time.
     CssStyle Resolve(const CssElement& element, const CssStyle& parent, std::string_view inlineStyle, float rootSize,
-                     float width) const;
+                     float width, size_t* work = nullptr) const;
+    // Whether an element's style may depend on its having the id `id`.
+    bool NamesId(std::string_view id) const;
     const std::vector<FontFace>& Fonts() const { return fonts_; }
 
 private:
-    struct Compound;
-    struct Rule;
     struct Impl;
     std::shared_ptr<Impl> impl_;
     std::vector<FontFace> fonts_;

@@ -3,14 +3,16 @@
 // <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few
 // export variants), the font programs embedded in them plus two system fonts, the JPEG test
 // data and the JPEGs inside the PDFs, the bundled Omarchy themes and the theme fixtures,
-// an EPUB and a DOCX the engine builds, pictures of every type, fontconfig files, a settings file,
-// Markdown for the editor's helpers, the XKB keymaps and Compose fixture, D-Bus messages built with
-// our encoder, and Wayland event streams for every event of every object FuzzWlWire makes.
+// an EPUB and a DOCX the engine builds, EPUB chapters and style sheets, pictures of every type,
+// fontconfig files, a settings file, Markdown for the editor's helpers, the XKB keymaps and Compose
+// fixture, D-Bus messages built with our encoder, and Wayland event streams for every event of every
+// object FuzzWlWire makes.
 #include "harness.h"
 
 #include "common/crc32.h"
 #include "common/file_io.h"
 #include "core/flate.h"
+#include "core/epub.h"
 #include "pdf/reader.h"
 #include "platform/linux/dbus_wire.h"
 #include "platform/linux/wl_wire.h"
@@ -372,6 +374,40 @@ void Packages(const fs::path& source) {
     Write("picture", "plain.gif", Gif(false, false));
     Write("picture", "interlaced.gif", Gif(true, true));
     Write("picture", "drawing.svg", "<?xml version=\"1.0\"?><!-- a --><!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+// Style sheets, and what FuzzEpub takes: a byte (even: Markdown, odd: a chapter), then the text, a chapter's
+// style sheet after a NUL.
+void Epubs(const fs::path& source) {
+    const std::string tester = Read(source / "external/rayomd/tester.md");
+    Write("epub", "tester.md", ' ' + tester);
+    Write("epub", "blocks.md",
+          "\"# A\n\ntext[^1] **b** `c` <u>u</u>\n\n- a\n  1. b\n- [x] c\n\n> [!NOTE]\n> q\n\n```diff\n+a\n-b\n```\n\n"
+          "| a | b |\n|:-:|--:|\n| $x$ | y |\n\n$$\nx^2\n$$\n\n\\pagebreak\n\n[to](#a)\n\n[^1]: note\n");
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    TinyPdf::Internal::BuildEpubEntries(tester, TinyPdf::PdfOptions(), entries);
+    std::string css;
+    for (const auto& entry : entries) {
+        if (entry.name == "OEBPS/style.css") css = entry.Bytes();
+    }
+    Write("css", "engine.css", css);
+    for (const auto& entry : entries) {
+        const std::string& text = entry.Bytes();
+        const size_t body = text.find("<body>");
+        if (entry.name.compare(0, 7, "OEBPS/c") != 0 || body == std::string::npos) continue;
+        const size_t end = text.find("</body>", body);
+        Write("epub", entry.name.substr(6), '!' + text.substr(body + 6, end - body - 6) + '\0' + css);
+    }
+    const std::string foreign =
+        "@media screen{p.a,#i>td{margin:1em auto 2% -3px!important;font:italic bold 12px/1.4 \"A B\",serif}}@font-face{font-family:F;"
+        "src:url(f.ttf)}table{border-collapse:collapse;border:2px solid rgb(1,2,3)}td~td,b:hover{color:red}"
+        "div.m{margin:1em;width:50%}[epub|type~=note]{display:block;background:#abc8;white-space:pre-wrap}li{list-style:square}";
+    Write("css", "foreign.css", foreign);
+    Write("epub", "foreign.xhtml",
+          "#<div class=\"m\">a<p class=\"a\" id=\"i\">b&nbsp;<a href=\"#n\" epub:type=\"noteref\">1</a><br/></p>c</div><font size=\"+1\" color=\"red\">d</font>"
+          "<table border=\"1\" cellpadding=\"2\"><caption>t</caption><tr><td rowspan=\"3\">e</td><td colspan=\"2\">f</td></tr><tr><td>g</td></tr></table>"
+          "<ol start=\"3\" type=\"i\"><li>h<ul><li value=\"2\"><p>i</p></li></ul></li></ol><pre>j\n\tk</pre><hr width=\"30%\"/>"
+          "<img src=\"x.png\" width=\"50%\"/><svg><image xlink:href=\"y.png\"/></svg><math><mi>z</mi></math><ruby>l<rt>m</rt></ruby>"
+          "<aside id=\"n\" epub:type=\"footnote\"><p><a href=\"#i\">1</a>. note</p></aside>" +
+              std::string(1, '\0') + foreign);
 }
 
 } // namespace
@@ -417,6 +453,7 @@ int main(int argc, char** argv) {
     CopyDir("xkb", source / "tests/data/xkb", ".xkb");
     Write("compose", "Compose", Read(source / "tests/data/xkb/compose/Compose"));
     Write("compose", "self.Compose", Read(source / "tests/data/xkb/compose/locale/self.Compose"));
+    Epubs(source);
     Dbus();
     Wayland();
     std::printf("rgui-fuzz-seeds: %d files in %s\n", g_written, g_out.string().c_str());

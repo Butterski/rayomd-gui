@@ -486,7 +486,7 @@ void Paginator::PlaceItem(uint32_t part, const std::vector<Item>& items, size_t 
         stacker_.Leave(box);
         const Stacker::Open open = stacker_.boxes.back();
         AppendBox(l_.rects, box, layout.boxes[open.box], top_ + open.top, top_ + stacker_.y);
-        stacker_.boxes.pop_back();
+        stacker_.Pop();
         edges_ -= BottomEdge(box);
         return;
     }

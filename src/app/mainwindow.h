@@ -57,6 +57,7 @@
 #include "app/documentloader.h"
 #include "app/editorpopup.h"
 #include "app/exportsettings.h"
+#include "app/flowview.h"
 #include "app/platform.h"
 #include "app/previewpages.h"
 #include "app/sourcemap.h"
@@ -86,6 +87,10 @@ constexpr float kPreviewZoomLadder[] = {0.5f, 0.67f, 0.75f, 0.9f, 1.0f, 1.1f, 1.
 constexpr int kPreviewZoomCount = 10;
 constexpr int kPreviewZoomDefault = 4;
 
+// An EPUB's sheets: pixels a point at zoom 1 (CSS's), and their widest, some 75 characters of text.
+constexpr float kSheetPixels = 4.0f / 3.0f;
+constexpr float kSheetWidthPt = 552;
+
 enum class StatusKind : uint8_t { Info, Warning, Error };
 
 class MainWindow {
@@ -95,6 +100,7 @@ public:
     static constexpr float kHeaderHeight = 36;
     static constexpr float kFooterHeight = 32;
     static constexpr float kOptionsWidth = 300;
+    static constexpr float kPreviewBarHeight = 40;
     static constexpr float kResizeEdge = 6;
 
     struct Hooks {
@@ -196,6 +202,11 @@ public:
     EditorPopup& Popup() { return popup_; }
     ExportSettings& Export() { return export_; }
     PreviewPages& Preview() { return *preview_; }
+    FlowView& Flow() { return *flow_; }
+    // The format of the preview shown: that of the options once its first build has come.
+    ExportFormat ShownFormat() const { return shownFormat_; }
+    // Previews, and exports, `format` (ExportSettings::Format) from now on.
+    void SetFormat(int format);
 
 private:
     enum class Action : uint8_t { Close, OpenDialog, OpenPath, New };
@@ -214,6 +225,7 @@ private:
     struct Anchor {
         int page = 0;
         float fraction = 0;
+        double line = -1;   // the editor's line shown there, which goes before the page where pages reflow
     };
     // Shared with platform callbacks, which may come after the window is gone.
     struct Link {
@@ -237,7 +249,15 @@ private:
     void Footer(ui::Context& ctx, ui::RectF rect);
     void Options(ui::Context& ctx, ui::RectF rect);
     void OptionsContent(ui::Context& ctx, ui::RectF column, float& height);
+    void PreviewBar(ui::Context& ctx, ui::RectF rect);
     void PreviewPane(ui::Context& ctx, ui::RectF rect);
+    // Asks preview_ for the PDF's `visible` pages and their neighbours; whether those visible show their
+    // current images.
+    bool RequestPages(ui::Context& ctx, ui::RectF rect, const std::vector<int>& visible, float pageX, float offset, int widthPx);
+    // The pages of the preview shown, whatever its format.
+    int PageCount() const;
+    double PageWidthPt(int page) const;
+    double PageHeightPt(int page) const;
     // Draws strips_, the strips of the page at `page` (`device` on the device), those in `view`.
     void DrawStrips(ui::Context& ctx, ui::RectF page, const gfx::RectI& device, const gfx::RectI& view);
     void Prompts(ui::Context& ctx);
@@ -291,8 +311,9 @@ private:
     // A reload's result (reloadId_): into the editor when the document is still unmodified.
     void OnReloaded(DocumentLoaded loaded);
 
-    // The page at the top of the preview and how far into it the view is, by the last frame.
-    std::optional<Anchor> ViewAnchor() const;
+    // The page at the top of the preview and how far into it the view is, by the last frame, with its
+    // line for `byLine`.
+    std::optional<Anchor> ViewAnchor(bool byLine) const;
     // The scroll sync's mapping, on the last frame's layout: the preview's offset that shows the
     // editor's top line where line 0 shows at the preview's top, and the editor's scroll for a
     // preview offset. The last screenful of either brings the other to its end.
@@ -335,8 +356,14 @@ private:
     std::map<std::string, std::string> exportTargets_;
 
     // Preview.
+    std::unique_ptr<text::FontIndex> ownIndex_;   // when the window was given none
+    std::unique_ptr<doc::FontLibrary> fonts_;     // of EPUB and DOCX pages: outlives the worker and the view
     std::unique_ptr<BuildWorker> worker_;
-    std::unique_ptr<PreviewPages> preview_;
+    std::unique_ptr<PreviewPages> preview_;       // a PDF's pages
+    std::unique_ptr<FlowView> flow_;              // an EPUB's or DOCX's
+    ExportFormat shownFormat_ = ExportFormat::Pdf;
+    float sheetWidth_ = kSheetWidthPt;            // an EPUB's, for the pane as it is
+    bool sheetChanged_ = false;                   // since the last build or layout started
     std::unique_ptr<DocumentLoader> loader_;
     bool previewDirty_ = false;     // changed since the last build started
     bool previewInFlight_ = false;  // a build was started and its result has not come back

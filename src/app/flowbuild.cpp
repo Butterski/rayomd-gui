@@ -28,6 +28,32 @@ std::vector<doc::Source> SourcesOf(const std::vector<TinyPdf::Internal::DocxBloc
     return sources;
 }
 
+// An EPUB's: lines become bytes of `text`, entries sheets.
+std::vector<doc::Source> SourcesOf(const std::vector<TinyPdf::Internal::EpubBlock>& blocks,
+                                   const std::vector<TinyPdf::Internal::PackageEntry>& entries, std::string_view text, const doc::Flow& flow) {
+    std::vector<doc::Source> sources;
+    sources.reserve(blocks.size());
+    uint32_t line = 0, sheet = 0;
+    size_t at = 0;
+    const auto offsetOf = [&](uint32_t target) {
+        for (; line < target && at < text.size(); line++) {
+            const size_t end = text.find('\n', at);
+            at = end == std::string_view::npos ? text.size() : end + 1;
+        }
+        return at;
+    };
+    for (const TinyPdf::Internal::EpubBlock& block : blocks) {
+        const std::string& part = entries[block.entry].name;
+        for (size_t tried = 0; tried < flow.sheetParts.size() && flow.sheetParts[sheet] != part; tried++) {
+            sheet = static_cast<uint32_t>((sheet + 1) % flow.sheetParts.size());
+        }
+        if (sheet >= flow.sheetParts.size() || flow.sheetParts[sheet] != part || block.line < line) continue;
+        const size_t begin = offsetOf(block.line);
+        sources.push_back({sheet, begin, offsetOf(block.line + block.lines), block.begin, block.end});
+    }
+    return sources;
+}
+
 } // namespace
 
 // A format's reader and layouter, whose chunks and layouts the next build shares.
@@ -37,6 +63,7 @@ struct FlowBuilder::Document {
     doc::EpubReader epub;
     doc::Layouter layouter;
     std::shared_ptr<const doc::Flow> flow;
+    std::vector<doc::Source> sources;   // of an EPUB
 };
 
 FlowBuilder::FlowBuilder(doc::FontLibrary& fonts) : fonts_(fonts) {}
@@ -60,6 +87,7 @@ FlowBuilder::Result FlowBuilder::Build(const std::string& text, const TinyPdf::P
         if (!result.build.Ok()) return result;
         doc::Package package = PackageOf(entries);
         flow = document->epub.Read(package, false, &result.error, options.cancel);
+        document->sources = flow ? SourcesOf(blocks, entries, text, *flow) : std::vector<doc::Source>();
     }
     if (flow) {
         document->flow = flow;
@@ -67,7 +95,7 @@ FlowBuilder::Result FlowBuilder::Build(const std::string& text, const TinyPdf::P
         params.sheetWidth = sheetWidth;
         result.layout = document->layouter.LayOut(flow, params, options.cancel);
     }
-    if (result.layout) result.sourceMap = SourceMapOf(*result.layout);
+    if (result.layout) result.sourceMap = SourceMapOf(*result.layout, format == ExportFormat::Docx ? flow->sources : document->sources);
     else if (options.cancel && options.cancel->load(std::memory_order_relaxed)) result.build.error = TinyPdf::BuildError::Cancelled;
     return result;
 }
@@ -78,13 +106,12 @@ FlowBuilder::Result FlowBuilder::LayOut(float sheetWidth, const std::atomic<bool
     doc::LayoutParams params;
     params.sheetWidth = sheetWidth;
     result.layout = epub_->layouter.LayOut(epub_->flow, params, cancel);
-    if (result.layout) result.sourceMap = SourceMapOf(*result.layout);
+    if (result.layout) result.sourceMap = SourceMapOf(*result.layout, epub_->sources);
     else result.build.error = TinyPdf::BuildError::Cancelled;
     return result;
 }
 
-SourceMap SourceMapOf(const doc::Layout& layout) {
-    const std::vector<doc::Source>& sources = layout.flow->sources;
+SourceMap SourceMapOf(const doc::Layout& layout, const std::vector<doc::Source>& sources) {
     std::vector<SourceSpan> spans;
     spans.reserve(sources.size());
     size_t at = 0, last = sources.size();

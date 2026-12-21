@@ -741,7 +741,7 @@ float Composer::ComposeCell(uint32_t node, float x, float width, uint32_t& lineB
             const PlacedBox& placed = out_->boxes[item.index];
             stacker.Leave(c_->boxes[placed.box]);
             AppendBox(boxes, c_->boxes[placed.box], placed, stacker.boxes.back().top, stacker.y);
-            stacker.boxes.pop_back();
+            stacker.Pop();
         } else if (item.kind != Item::Kind::Break) {
             const bool alike = previous && previous->name == item.name && previous->kind == Item::Kind::Paragraph && item.kind == Item::Kind::Paragraph;
             if (alike && previous->contextual) stacker.Owe(0);

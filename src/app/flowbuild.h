@@ -49,7 +49,7 @@ private:
     std::unique_ptr<Document> epub_;
 };
 
-// Where the blocks of the Markdown (Flow::sources) are on the pages.
-SourceMap SourceMapOf(const doc::Layout& layout);
+// Where the blocks of the Markdown, in the order of their markup, are on the pages.
+SourceMap SourceMapOf(const doc::Layout& layout, const std::vector<doc::Source>& sources);
 
 } // namespace rgui

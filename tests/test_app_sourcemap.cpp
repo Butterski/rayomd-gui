@@ -158,7 +158,8 @@ RGUI_TEST("app.source_sync") {
     if (w.Sources().Empty()) return;
     rgui::ui::TextEditor& editor = w.Editor();
     const rgui::ui::TextBuffer& buffer = editor.Buffer();
-    constexpr float kView = Harness::kHeight - rgui::MainWindow::kFooterHeight;   // the preview pane
+    constexpr float kBar = rgui::MainWindow::kPreviewBarHeight;                          // over the preview pane
+    constexpr float kView = Harness::kHeight - rgui::MainWindow::kFooterHeight - kBar;   // the preview pane
     constexpr uint32_t kAccent = 0xFF7AA2F7u;   // tokyo-night's
     // Where line 0 shows with the preview at its top.
     const float reference = w.PreviewYOfPage(w.Sources().PageOfLine(buffer, 0));
@@ -182,7 +183,7 @@ RGUI_TEST("app.source_sync") {
     const float y = w.PreviewYOfPage(w.Sources().PageOfLine(buffer, static_cast<double>(line)));
     CHECK(y >= w.PreviewScroll() && y <= w.PreviewScroll() + kView);
     const int markerX = static_cast<int>(w.PageX() + 7);
-    const int markerY = static_cast<int>(y - w.PreviewScroll() + 2);
+    const int markerY = static_cast<int>(kBar + y - w.PreviewScroll() + 2);
     CHECK_EQ(h.Pixel(markerX, markerY), kAccent);
     h.platform.Advance(1300);
     h.Frame();
@@ -198,8 +199,8 @@ RGUI_TEST("app.source_sync") {
         page = w.PageOfPreviewY(w.PreviewScroll() + py);
     }
     const size_t expected = static_cast<size_t>(w.Sources().LineOfPage(buffer, page));
-    h.Click(w.PageX() + 300, py);
-    h.Click(w.PageX() + 300, py);
+    h.Click(w.PageX() + 300, kBar + py);
+    h.Click(w.PageX() + 300, kBar + py);
     h.Frame();
     h.platform.Advance(250);
     h.Frame();

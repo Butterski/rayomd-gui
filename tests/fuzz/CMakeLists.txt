@@ -14,6 +14,7 @@ add_library(rgui_fuzz_harnesses STATIC
     fuzz_highlight.cpp
     fuzz_package.cpp
     fuzz_picture.cpp
+    ../doc_testing.cpp
     fuzz_css.cpp
     fuzz_epub.cpp
     fuzz_docx.cpp
@@ -23,6 +24,7 @@ add_library(rgui_fuzz_harnesses STATIC
     fuzz_dbus.cpp
     fuzz_wl_wire.cpp)
 target_link_libraries(rgui_fuzz_harnesses PUBLIC rayomd_gui_linux)
+target_include_directories(rgui_fuzz_harnesses PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 rgui_flags(rgui_fuzz_harnesses)
 
 foreach(entry pdf:FuzzPdf jpeg:FuzzJpeg font:FuzzFont theme:FuzzTheme fontconf:FuzzFontconf settings:FuzzSettings

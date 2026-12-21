@@ -48,6 +48,9 @@ public:
     bool ToStart();
     // After Start: passes over the element's content and end tag. False on an error.
     bool Skip();
+    // For a reader that starts inside elements (`at`): opens `tag` as its start tag would have. The view must
+    // last as long as the reader.
+    void Enter(std::string_view tag) { open_.push_back(tag); }
     // Elements open: 1 inside the root.
     size_t Depth() const { return open_.size(); }
     // Where the token just given starts, and where the next one does.

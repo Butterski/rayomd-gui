@@ -346,6 +346,7 @@ struct Flow {
     std::vector<Section> sections;             // at least one when paged
     std::vector<std::shared_ptr<const Chunk>> bands;   // headers and footers
     std::vector<uint32_t> sheets;              // the first chunk of each chapter
+    std::vector<std::string> sheetParts;       // its part's name
     // By id (Object::id): a DOCX's endnotes from kEndnotes on, set after the text, as an EPUB's; its
     // footnotes below, set at the foot of their reference's page.
     std::unordered_map<uint32_t, std::shared_ptr<const Chunk>> notes;
