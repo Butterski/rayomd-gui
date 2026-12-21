@@ -21,11 +21,11 @@ bool PictureSize(std::string_view bytes, int& width, int& height);
 inline constexpr uint64_t kMaxPicturePixels = uint64_t(1) << 26;
 
 // Decodes a PNG, JPEG or GIF into `image`, reduced by whole powers of two while it stays at least
-// `width` by `height` pixels (0: whole). False when it cannot be decoded.
+// `width` by `height` pixels (0: whole), to 1/64 at most. False when it cannot be decoded.
 bool DecodePicture(std::string_view bytes, int width, int height, gfx::Image& image);
 
-// A GIF's first frame on its background, transparent where it has none. False when it is not a GIF or
-// its data ends early or is malformed.
+// A GIF's first frame on its background, transparent where it has none. Of data that ends early or is
+// malformed the rows before that count. False when it is not a GIF or no row is whole.
 bool DecodeGif(std::string_view bytes, gfx::Image& image);
 
 } // namespace rgui::doc

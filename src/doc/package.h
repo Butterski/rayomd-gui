@@ -5,10 +5,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace rgui::doc {
@@ -51,12 +51,14 @@ private:
         uint16_t method = 0;
         bool failed = false;
     };
-    static std::string Key(std::string_view name);
+    static std::string Key(std::string_view name);   // in ASCII lower case
+    const char* ReadDirectory();   // nullptr, or why file_ is no ZIP this reads
+    std::shared_ptr<const std::string> Read(const Entry& entry);
 
     std::string file_;
     std::vector<std::string> names_;
-    std::unordered_map<std::string, Entry> entries_;
-    size_t total_ = 0;
+    std::map<std::string, Entry> entries_;   // by Key; ordered, as names that collide could make a hash slow
+    size_t total_ = 0;                       // bytes inflated or copied out of file_
 };
 
 // `path` against the folder of `part` ("word/document.xml" and "media/image1.png" give
