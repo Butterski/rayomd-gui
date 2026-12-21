@@ -130,6 +130,8 @@ struct Object {
     float height = 0;
     float percent = 0;         // over 0: the width is this share of the container's instead
     float drop = 0;            // how far below the baseline its bottom is
+    float left = 0;            // room on its sides in a line; below 0 it reaches over what is beside it
+    float right = 0;
 };
 
 struct Run {

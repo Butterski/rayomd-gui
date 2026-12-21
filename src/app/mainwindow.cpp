@@ -1495,8 +1495,8 @@ void MainWindow::StartExport(const std::string& path, ExportFormat format) {
     TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.SourcePath(), false);
     if (export_.themeFile.empty()) options.theme = TinyPdf::PdfTheme();
     // The worker reads the theme file; the preview build in flight, if any, waits for this.
-    worker_->RequestExport(doc_.text, doc_.filePath, std::move(options), WithExtension(path, FormatExtension(format)),
-                           export_.openAfterExport, export_.themeFile, export_.LinkDepth(), format);
+    worker_->RequestExport(doc_.text, doc_.SourcePath(), std::move(options), WithExtension(path, FormatExtension(format)),
+                           export_.openAfterExport, export_.themeFile, doc_.filePath.empty() ? 0 : export_.LinkDepth(), format);
 }
 
 void MainWindow::ChooseThemeFile() {
@@ -1627,7 +1627,7 @@ void MainWindow::MaybeStartPreview() {
     if (export_.themeFile.empty()) options.theme = TinyPdf::PdfTheme();
     const int generation = ++requestedGeneration_;
     requestedAt_ = std::chrono::steady_clock::now();
-    worker_->RequestPreview(std::move(text), doc_.filePath, std::move(options), generation, export_.themeFile,
+    worker_->RequestPreview(std::move(text), doc_.SourcePath(), std::move(options), generation, export_.themeFile,
                             popup_.WikiLinks(), format, sheetWidth_, ghost_);
     if (budgetTimer_ != 0) platform_.CancelTimer(budgetTimer_);
     budgetTimer_ = platform_.StartTimer(kPreviewBudgetMs, [link = link_, generation] {

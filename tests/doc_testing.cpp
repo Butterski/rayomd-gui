@@ -143,7 +143,7 @@ struct Checker {
             for (const float value : {object.width, object.height, object.percent}) {
                 if (!Finite(value) || value < 0) return "an object's size";
             }
-            if (!Finite(object.drop)) return "an object's drop";
+            if (!Finite(object.drop) || !Finite(object.left) || !Finite(object.right)) return "an object's place";
         }
         for (const Box& box : chunk.boxes) {
             if (!Finite(box.margin) || !Finite(box.padding) || !Finite(box.borders)) return "a box's numbers";

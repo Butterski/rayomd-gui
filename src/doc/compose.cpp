@@ -293,7 +293,7 @@ void Composer::MeasureObject(uint32_t run, const ComposeStyles::Font& font, floa
             }
         }
         const float scale = std::min({1.0f, width / w, maxHeight_ / h});
-        segment.width = w * scale;
+        segment.width = std::max(0.0f, w * scale + object.left + object.right);
         segment.ascent = h * scale - object.drop;
         segment.descent = object.drop;
         segment.breakAfter = true;

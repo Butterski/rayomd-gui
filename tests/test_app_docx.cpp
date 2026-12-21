@@ -6,6 +6,7 @@
 
 #include "app/app.h"
 #include "common/file_io.h"
+#include "gfx/png_write.h"
 #include "rayomd/tiny_pdf.h"
 
 #include <chrono>
@@ -212,6 +213,147 @@ RGUI_TEST("app.docx.follows_the_caret") {
     CHECK(at.y > 40 && at.y < Harness::kHeight - 32);
     h.KeySettled(Key::Home, kCtrl);
     CHECK_NEAR(w.PreviewScroll(), 0.0f, 60.0f);
+}
+
+
+// A picture of one colour as a PNG file.
+void WritePicture(const fs::path& path, uint32_t color) {
+    std::vector<uint32_t> pixels(40 * 20, color);
+    fs::create_directories(path.parent_path());
+    CHECK(rgui::gfx::WritePng(path, {pixels.data(), 40, 20, 40}));
+}
+
+std::string ReadFile(const fs::path& path) {
+    std::string content;
+    if (!RayoMd::File::ReadAll(path, 1u << 30, content)) return "<unreadable>";
+    return content;
+}
+
+size_t FilesIn(const fs::path& folder) {
+    std::error_code error;
+    size_t files = 0;
+    for (fs::directory_iterator it(folder, error); !error && it != fs::directory_iterator(); it.increment(error)) files++;
+    return files;
+}
+
+// A DOCX and an EPUB open as Markdown, shown as what they were; edited on either side; saved with their pictures.
+RGUI_TEST("app.docx.opens_files") {
+    if (!rgui::test::HaveFonts()) return;
+    const std::string markdown = "# Report\n\nSome **bold** text and $x^2$.\n\n![A box](box.png)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- one\n- two\n";
+    for (const bool epub : {false, true}) {
+        Harness h(epub ? "opens_epub" : "opens_docx", "test-app-docx");
+        WritePicture(h.dir / "source" / "box.png", 0xFF2060C0u);
+        TinyPdf::PdfOptions options;
+        options.sourcePath = (h.dir / "source" / "doc.md").u8string();
+        std::string bytes;
+        CHECK((epub ? TinyPdf::BuildEpub(markdown, options, bytes) : TinyPdf::BuildDocx(markdown, options, bytes)).Ok());
+        const fs::path file = h.dir / (epub ? "My report.epub" : "My report.docx");
+        RayoMd::File::WriteAll(file, bytes);
+        h.Start("ui.theme=tokyo-night\n");
+        rgui::MainWindow& w = h.Window();
+        h.app->OnDropFile(file.u8string());
+        CHECK(h.WaitLoaded());
+        CHECK(h.Settle());
+        CHECK_EQ(w.Doc().displayName, std::string("My report.md"));
+        CHECK(w.Doc().filePath.empty());
+        CHECK(!w.Doc().modified);
+        CHECK(w.ShownFormat() == (epub ? rgui::ExportFormat::Epub : rgui::ExportFormat::Docx));
+        const std::string text = w.Editor().CopyText();
+        for (const char* part : {"# Report\n", "Some **bold** text and $x^2$.", "](images/My-report-1.png)", "| 1 | 2 |", "- one\n- two"}) {
+            if (text.find(part) == std::string::npos) std::printf("not in %s: %s\n%s\n", file.filename().u8string().c_str(), part, text.c_str());
+            CHECK(text.find(part) != std::string::npos);
+        }
+        // Its picture is a file in the cache, and shows.
+        CHECK(w.Doc().media != nullptr);
+        if (!w.Doc().media) continue;
+        const fs::path media = w.Doc().media->Path();
+        CHECK_EQ(FilesIn(media / "images"), size_t(1));
+        CHECK(w.ShownStatus().find("failed") == std::string::npos);
+
+        // Saved for the first time beside a picture of another document of the same name.
+        w.Editor().Select(0, 0);
+        const fs::path target = h.dir / "saved" / "report.md";
+        WritePicture(target.parent_path() / "images" / "My-report-1.png", 0xFFC02020u);
+        const std::string other = ReadFile(target.parent_path() / "images" / "My-report-1.png");
+        h.Type("Intro\n\n");
+        h.platform.ScriptDialog({rgui::FileDialogResult::Chosen, target.u8string()});
+        h.KeyDown(Key::S, kCtrl);
+        CHECK(h.RunUntil([&] { return !w.Doc().modified && !w.Doc().filePath.empty(); }));
+        CHECK_EQ(h.platform.dialogs.back().suggestedPath, (h.dir / "My report.md").u8string());
+        const std::string saved = ReadFile(target);
+        CHECK_EQ(saved.compare(0, 7, "Intro\n\n"), 0);
+        CHECK(saved.find("](images/My-report-1-2.png)") != std::string::npos);
+        CHECK_EQ(w.Editor().CopyText(), saved);
+        CHECK_EQ(ReadFile(target.parent_path() / "images" / "My-report-1.png"), other);
+        CHECK_EQ(FilesIn(target.parent_path() / "images"), size_t(2));
+        CHECK(w.Doc().media == nullptr);
+        CHECK(h.Settle());
+        CHECK(w.ShownStatus().find("failed") == std::string::npos);
+        CHECK(!fs::exists(media));
+
+        // Exported again in its format, beside the Markdown.
+        const fs::path again = h.dir / "saved" / (epub ? "report.epub" : "report.docx");
+        h.platform.ScriptDialog({rgui::FileDialogResult::Chosen, again.u8string()});
+        h.KeyDown(Key::E, kCtrl);
+        CHECK_EQ(h.platform.dialogs.back().suggestedPath, again.u8string());
+        CHECK(h.RunUntil([&] { return fs::exists(again); }));
+    }
+}
+
+// Unsaved edits of an opened file: a copy for recovery has its pictures, and closing saves them before the window goes.
+RGUI_TEST("app.docx.opened_file_unsaved") {
+    if (!rgui::test::HaveFonts()) return;
+    Harness h("unsaved", "test-app-docx");
+    WritePicture(h.dir / "box.png", 0xFF2060C0u);
+    TinyPdf::PdfOptions options;
+    options.sourcePath = (h.dir / "doc.md").u8string();
+    std::string bytes;
+    CHECK(TinyPdf::BuildDocx("# Doc\n\n![](box.png)\n", options, bytes).Ok());
+    RayoMd::File::WriteAll(h.dir / "in.docx", bytes);
+    h.Start("ui.theme=tokyo-night\n", (h.dir / "in.docx").u8string());
+    CHECK(h.WaitLoaded());
+    CHECK(h.Settle());
+    rgui::MainWindow& w = h.Window();
+    w.Editor().Select(0, 0);
+    h.Type("X");
+    CHECK(h.app->SaveRecoveryCopy());
+    size_t copies = 0;
+    for (const fs::directory_entry& entry : fs::directory_iterator(h.dir / "recovery")) {
+        CHECK_EQ(ReadFile(entry.path() / "in.md").compare(0, 6, "X# Doc"), 0);
+        CHECK_EQ(FilesIn(entry.path() / "images"), size_t(1));
+        copies++;
+    }
+    CHECK_EQ(copies, size_t(1));
+
+    w.RequestClose();
+    h.Frame();
+    CHECK(w.UnsavedPromptOpen());
+    h.platform.ScriptDialog({rgui::FileDialogResult::Chosen, (h.dir / "out" / "in.md").u8string()});
+    fs::create_directories(h.dir / "out");
+    h.KeyDown(Key::S, rgui::kModAlt);
+    CHECK(h.RunUntil([&] { return h.platform.quit; }));
+    CHECK_EQ(ReadFile(h.dir / "out" / "in.md").compare(0, 6, "X# Doc"), 0);
+    CHECK_EQ(FilesIn(h.dir / "out" / "images"), size_t(1));
+}
+
+RGUI_TEST("app.docx.refuses_files") {
+    if (!rgui::test::HaveFonts()) return;
+    Harness h("refuses", "test-app-docx");
+    h.Start("ui.theme=tokyo-night\n");
+    h.Type("Kept");
+    CHECK(h.Settle());
+    rgui::MainWindow& w = h.Window();
+    for (const char* name : {"broken.docx", "text.epub", "missing.docx"}) {
+        const fs::path file = h.dir / name;
+        if (std::string(name) != "missing.docx") RayoMd::File::WriteAll(file, "PK\x03\x04 no package");
+        w.Open(file.u8string());
+        CHECK(h.WaitLoaded());
+        StatusKind kind = StatusKind::Info;
+        CHECK_EQ(w.ShownStatus(&kind).compare(0, 12, "Cannot open "), 0);
+        CHECK(kind == StatusKind::Error);
+        CHECK_EQ(w.Editor().CopyText(), std::string("Kept"));
+        CHECK(h.Settle());
+    }
 }
 
 } // namespace

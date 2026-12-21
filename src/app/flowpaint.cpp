@@ -166,7 +166,8 @@ void FlowPainter::DrawObject(const doc::ChunkLayout& part, const doc::Span& span
     const doc::CharStyle& style = layout_.flow->styles->chars[span.style];
     if (object.kind == doc::ObjectKind::Picture) {
         const float height = span.size;
-        const gfx::RectF rect{x + span.x * scale_, baseline - (height + span.rise) * scale_, span.width * scale_, height * scale_};
+        const gfx::RectF rect{x + (span.x + object.left) * scale_, baseline - (height + span.rise) * scale_,
+                              (span.width - object.left - object.right) * scale_, height * scale_};
         const gfx::RectI whole = Snap(rect.x, rect.y, rect.w, rect.h);
         if (whole.Intersect(list_.CurrentClip()).Empty()) return;
         bool failed = object.media >= layout_.flow->media.size();

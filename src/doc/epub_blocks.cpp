@@ -1767,6 +1767,10 @@ void BlockBuilder::ShowPicture(const StyleNode* node, uint32_t media, std::strin
     }
     object.drop = -style.rise;
     if (style.valign == 1 && object.height > 0) object.drop = object.height / 2 - style.size / 4;
+    if (!node->block) {
+        object.left = std::clamp(style.margin.left, -object.width / 2, 200.0f);
+        object.right = std::clamp(style.margin.right, -object.width / 2, 200.0f);
+    }
     AddObject(object);
     formula_ = node->formula;
 }
