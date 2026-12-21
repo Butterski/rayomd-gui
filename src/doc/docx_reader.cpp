@@ -134,6 +134,7 @@ struct DocxState {
     std::vector<std::unique_ptr<std::string>> paragraphKeys;
     std::unordered_map<std::string_view, uint32_t> paragraphIndex;
     std::vector<std::unique_ptr<ParagraphEntry>> paragraphs;
+    bool undefinedList = false;                    // a paragraph names a list numbering.xml did not have
     std::unordered_map<std::string, uint32_t> boxKeys;
     std::unordered_map<std::string, uint16_t> styleNames;
     std::map<std::pair<const NamedStyle*, uint32_t>, uint32_t> contexts;   // a table style and which of its parts apply
@@ -1151,6 +1152,7 @@ void DocxState::Forget() {
     paragraphKeys.clear();
     paragraphIndex.clear();
     paragraphs.clear();
+    undefinedList = false;
     contexts.clear();
     cellKeys.clear();
     cells.clear();
@@ -1303,8 +1305,13 @@ const ParagraphEntry& DocxState::EntryOf(std::string_view markup, uint32_t conte
     entry->style = styles.ParagraphIndex(style);
     entry->section = props.section;
     if (list != 0) {
-        entry->list = list;
-        entry->level = level;
+        const std::vector<ListDefinition>& lists = styles.Lists();
+        if (list < lists.size() && level < lists[list].levels.size()) {
+            entry->list = list;
+            entry->level = level;
+        } else {
+            undefinedList = true;
+        }
     }
     entry->taskStyle = list == 0 && props.first < 0;
 
@@ -1356,7 +1363,7 @@ void DocxState::ReadShared(Package& package) {
         numberingXml.reset();
         forget = true;
     }
-    if (!Same(newNumbering, numberingXml) || forget) forget = styles.ReadNumbering(view(newNumbering)) || forget;
+    if (!Same(newNumbering, numberingXml) || forget) forget = styles.ReadNumbering(view(newNumbering)) || forget || undefinedList;
     if (forget) Forget();
     stylesXml = std::move(newStyles);
     themeXml = std::move(newTheme);
@@ -1447,9 +1454,8 @@ bool DocxState::ReadBody(const std::atomic<bool>* cancel) {
                 continue;
             }
             chunk.ReadBlock();
-            while (reader.Depth() > 0) {
-                if (!reader.Skip()) break;
-            }
+            while (wellFormed && reader.Depth() > 0) wellFormed = reader.Skip();
+            if (!wellFormed) break;
             if (!chunk.AtRest()) continue;
             if (reader.At() >= stop && stop != end) {
                 joins = chunk.OpenBox() != 0 && NextBox(reader) == chunk.OpenBox();

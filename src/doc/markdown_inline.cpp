@@ -123,11 +123,12 @@ void AppendAlternative(std::string& out, std::string_view text, bool cell) {
         const bool word = c == '_' && i > 0 && IsWord(text[i - 1]) && IsWord(next);
         if (static_cast<unsigned char>(c) < 0x20) {
             out += ' ';
-        } else if (c == ']' || c == '~' || (c == '<' && !IsSpace(next)) || (c == '&' && engine::MatchCharacterReference(text, i, cp) != 0) ||
-                   (c == '\\' && next == '|' && cell)) {
+        } else if (c == ']' || c == '~' || (c == '<' && !IsSpace(next)) || (c == '\\' && next == '|' && cell) ||
+                   (c == '&' && engine::MatchCharacterReference(text, i, cp) != 0)) {
             AppendReference(out, c);   // a ']' would end it, escaped or not
         } else {
-            if ((c == '\\' && TakesBackslash(next)) || (!word && std::strchr("[`*_$", c) != nullptr) || (c == '|' && cell)) out += '\\';
+            const bool escaped = c == '\\' ? TakesBackslash(next) : c == '|' ? cell : !word && std::strchr("[`*_$", c) != nullptr;
+            if (escaped) out += '\\';
             out += c;
         }
     }
@@ -289,7 +290,7 @@ bool InlineWriter::IsAddress(const Segment& segment) const {
     const std::string_view text = std::string_view(text_).substr(segment.begin, segment.end - segment.begin);
     const std::string_view link = links_[segment.link - 1];
     const bool web = text == link && text.size() > 8 && (text.substr(0, 7) == "http://" || text.substr(0, 8) == "https://");
-    const bool mail = link.size() == text.size() + 7 && link.substr(0, 7) == "mailto:" && link.substr(7) == text && LooksLikeEmail(text);
+    const bool mail = link.substr(0, 7) == "mailto:" && link.substr(7) == text && LooksLikeEmail(text);
     return (web || mail) && std::none_of(text.begin(), text.end(), [&](char c) {
         return IsSpace(c) || c == '<' || c == '>' || (options_.obsidian && (c == '=' || c == '%' || c == '['));
     });
@@ -351,7 +352,9 @@ void InlineWriter::Close(size_t depth) {
 // '_' where it is no part of a word, else '*' where it meets no '*' of strong emphasis, else HTML.
 const char* InlineWriter::ItalicMark(size_t index, uint32_t end) const {
     if (strict_) return "<i>";
-    const auto plain = [&](size_t s) { return !segments_[s].raw && !segments_[s].address && (segments_[s].style & (kCode | kScript)) == 0; };
+    const auto plain = [&](size_t s) {
+        return !segments_[s].raw && !segments_[s].address && (segments_[s].style & (kCode | kScript)) == 0;
+    };
     const bool leftWord = !tokens_.empty() && tokens_.back().kind == Token::Kind::Text && IsWord(text_[tokens_.back().end - 1]) &&
                           plain(index) && IsWord(text_[segments_[index].begin]);
     const bool rightWord = end < segments_.size() && plain(end - 1) && plain(end) && IsWord(text_[segments_[end - 1].end - 1]) &&
@@ -697,6 +700,7 @@ void InlineWriter::ScanText(size_t index, Later& later, char& next) {
         return !edits_.empty() && edits_.back().at == at + 1 ? edits_.back().how : text[at + 1];
     };
     const auto before = [&](uint32_t at) { return at > begin ? text[at - 1] : left; };
+    size_t addressAt = std::string_view::npos, addressEnd = 0;   // the bare address found last
     for (uint32_t p = end; p-- > begin;) {
         const char c = text[p];
         const bool forced = p < forcedEnd_ && p >= forcedBegin_;
@@ -751,7 +755,8 @@ void InlineWriter::ScanText(size_t index, Later& later, char& next) {
         }
         case '~': {
             const bool meets = right == '~' || behind == '~';
-            const bool pairs = length >= 2 && ((!Blank(right) && later.tildes) || (!Blank(behind) && (token.active & kStrike)) || length > 2);
+            const bool pairs =
+                length > 2 || (length == 2 && ((!Blank(right) && later.tildes) || (!Blank(behind) && (token.active & kStrike))));
             if (escape || meets || pairs) escapeRun(true);
             else if (length >= 2) later.tildes = true;
             break;
@@ -792,19 +797,24 @@ void InlineWriter::ScanText(size_t index, Later& later, char& next) {
                 if (!stays) Escape(p);
                 break;
             }
+            // Up to white space or '<', past which an address looked at before already went.
             size_t stop = p - begin;
-            while (stop < own.size() && !IsSpace(own[stop]) && own[stop] != '<') stop++;
+            while (stop < own.size() && stop != addressAt && !IsSpace(own[stop]) && own[stop] != '<') stop++;
+            const size_t fresh = stop;
+            if (stop == addressAt) stop = addressEnd;
+            addressAt = p - begin;
+            addressEnd = stop;
             if (!stays || (stop == own.size() && !Blank(next) && next != '<')) {
                 Escape(p);
                 break;
             }
             // The address as it is: references alone are read in it.
             size_t kept = edits_.size();
-            while (kept > 0 && edits_[kept - 1].at < begin + stop) kept--;
+            while (kept > 0 && edits_[kept - 1].at < begin + fresh) kept--;
             edits_.erase(std::remove_if(edits_.begin() + static_cast<std::ptrdiff_t>(kept), edits_.end(),
                                         [](const Edit& edit) { return edit.how == '\\' && edit.what != '|'; }),
                          edits_.end());
-            Absorb(own.substr(p - begin, stop - (p - begin)), later, false);
+            Absorb(own.substr(p - begin, fresh - (p - begin)), later, false);
             break;
         }
         case '=':
@@ -825,20 +835,15 @@ void InlineWriter::ScanText(size_t index, Later& later, char& next) {
         case '|':
             if (options_.place == InlinePlace::Cell) Escape(p);
             break;
-        case '#': {
-            // A heading's closing "##", apart from its text by a space.
-            uint32_t hashes = p;
-            while (hashes > begin && text[hashes - 1] == '#') hashes--;
-            const bool closing = options_.place == InlinePlace::Heading && p + 1 == visibleEnd_ && index + 1 == tokens_.size() &&
-                                 IsSpace(before(hashes));
-            if (closing) {
-                Escape(hashes);
-                p = hashes;
-                continue;
+        case '#':
+            if (options_.place == InlinePlace::Heading && p + 1 == visibleEnd_ && index + 1 == tokens_.size()) {
+                // A heading's closing "##", apart from its text by a space.
+                while (from > begin && text[from - 1] == '#') from--;
+                if (IsSpace(before(from))) Escape(from);
+            } else if (forced) {
+                Escape(p);
             }
-            if (forced) Escape(p);
             break;
-        }
         default:
             if (forced) Escape(p);
             break;
@@ -919,7 +924,8 @@ bool InlineWriter::ReadsBack(std::string_view markdown) {
                                     (r.math == engine::InlineMath::Sup ? kSuper : r.math == engine::InlineMath::Sub ? kSub : 0);
                 const bool blank = std::all_of(read.begin(), read.end(), IsSpace);
                 // Linked, a script has lost its look, and what was opened inside the link.
-                if (!(script && segment.link != 0) && ((style ^ got) & (blank ? static_cast<uint8_t>(~kEmphasis) : 0xFF))) return false;
+                const uint8_t compared = script && segment.link != 0 ? 0 : blank ? static_cast<uint8_t>(~kEmphasis) : 0xFF;
+                if ((style ^ got) & compared) return false;
                 const std::string_view link = segment.link != 0 ? links_[segment.link - 1] : std::string_view();
                 if (runs.Url(r) != link && !(options_.addresses && link.empty())) return false;
             }

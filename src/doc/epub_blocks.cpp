@@ -98,7 +98,7 @@ std::string DecodedValue(std::string_view text) {
         size_t length;
         const uint32_t cp = CharacterAt(text, i, true, length);
         char bytes[4];
-        if (cp >= 0x20) out.append(bytes, PutUtf8(bytes, cp));
+        if (cp >= 0x20 || cp == '\n') out.append(bytes, PutUtf8(bytes, cp));
         i += length;
     }
     return out;
@@ -1736,7 +1736,19 @@ void BlockBuilder::ShowPicture(const StyleNode* node, uint32_t media, std::strin
     const CssStyle& style = node->style;
     Object object;
     object.kind = ObjectKind::Picture;
-    std::tie(object.textBegin, object.textEnd) = Side(DecodedValue(alt));
+    object.textBegin = static_cast<uint32_t>(out_.side.size());
+    // Its lines stay with their indents: a diagram's is its source.
+    for (size_t at = 0; at < alt.size();) {
+        const size_t end = std::min(alt.find('\n', at), alt.size());
+        const std::string_view line = alt.substr(at, end - at);
+        if (at > 0) {
+            out_.side += '\n';
+            out_.side.append(std::min(line.find_first_not_of(' '), line.size()), ' ');
+        }
+        out_.side += DecodedValue(line);
+        at = end + 1;
+    }
+    object.textEnd = static_cast<uint32_t>(out_.side.size());
     object.media = media;
     bool percent = false;
     if (style.width.unit == Length::Unit::Points) object.width = style.width.value;

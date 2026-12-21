@@ -45,9 +45,10 @@ bool EqualsNoCase(std::string_view text, std::string_view lower) {
 
 bool IsMonospaced(std::string_view families) {
     const std::string_view first = families.substr(0, families.find(','));
-    for (const char* name : {"monospace", "courier new", "courier", "consolas", "menlo", "monaco", "cascadia code", "cascadia mono", "lucida console",
-                             "source code pro", "roboto mono", "liberation mono", "dejavu sans mono", "noto sans mono", "fira code", "fira mono",
-                             "jetbrains mono", "ubuntu mono", "inconsolata", "sf mono", "andale mono", "ibm plex mono"}) {
+    for (const char* name :
+         {"monospace", "courier new", "courier", "consolas", "menlo", "monaco", "cascadia code", "cascadia mono",
+          "lucida console", "source code pro", "roboto mono", "liberation mono", "dejavu sans mono", "noto sans mono",
+          "fira code", "fira mono", "jetbrains mono", "ubuntu mono", "inconsolata", "sf mono", "andale mono", "ibm plex mono"}) {
         if (EqualsNoCase(first, name)) return true;
     }
     return false;
@@ -70,23 +71,38 @@ bool IsDiagram(std::string_view text) {
     size_t end = 0;
     while (end < text.size() && (IsWord(text[end]) || text[end] == '-')) end++;
     const std::string_view word = text.substr(0, end);
-    for (const char* type : {"flowchart", "graph", "sequenceDiagram", "pie", "stateDiagram-v2", "stateDiagram", "classDiagram", "erDiagram",
-                             "xychart-beta", "xychart", "gantt", "timeline", "quadrantChart", "journey", "kanban", "packet-beta", "packet",
-                             "mindmap", "gitGraph"}) {
+    for (const char* type : {"flowchart", "graph", "sequenceDiagram", "pie", "stateDiagram-v2", "stateDiagram", "classDiagram",
+                             "erDiagram", "xychart-beta", "xychart", "gantt", "timeline", "quadrantChart", "journey", "kanban",
+                             "packet-beta", "packet", "mindmap", "gitGraph"}) {
         if (word == type) return true;
     }
     return false;
+}
+
+// Whether a border at the left is all there is: a quote's bar.
+bool IsBar(const Borders& b) {
+    return b.left.width > 0 && b.top.width <= 0 && b.right.width <= 0 && b.bottom.width <= 0;
+}
+
+// The number of a name like "_a12" after `prefix`, or an "m12.svg" before `suffix`: nothing but digits.
+bool IsNumbered(std::string_view name, std::string_view prefix, std::string_view suffix = {}) {
+    if (name.size() <= prefix.size() + suffix.size() || name.substr(0, prefix.size()) != prefix) return false;
+    if (name.substr(name.size() - suffix.size()) != suffix) return false;
+    name = name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+    return name.find_first_not_of("0123456789") == std::string_view::npos;
 }
 
 constexpr const char* kAlerts[] = {"", "NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"};
 constexpr const char* kAlertNames[] = {"", "note", "tip", "important", "warning", "caution"};
 constexpr char kCheckbox[] = "\xE2\x98\x90";   // U+2610; checked ones are U+2611 and U+2612
 constexpr size_t kMaxQuotes = 8;               // the engine reads no deeper
+constexpr size_t kMaxPrefix = 64;              // nor so many lists in each other that their indents take more
 constexpr float kNear = 1;                     // points
 
 class DocumentWriter {
 public:
-    DocumentWriter(const Flow& flow, std::string_view pictures) : flow_(flow), styles_(*flow.styles), pictureName_(pictures) {}
+    DocumentWriter(const Flow& flow, std::string_view pictures)
+        : flow_(flow), styles_(*flow.styles), pictureName_(pictures) {}
     MarkdownDocument Write();
 
 private:
@@ -126,10 +142,11 @@ private:
     const CharStyle& CharOf(const Run& run) const { return styles_.chars[run.style]; }
     const ParagraphStyle& StyleOf(const Paragraph& p) const { return styles_.paragraphs[p.style]; }
     bool Mono(const CharStyle& style) const { return mono_[style.family]; }
+    const std::vector<ListDefinition>& ListsOf(const Chunk& chunk) const { return chunk.lists.empty() ? flow_.lists : chunk.lists; }
     // Whether an object is a formula, its text the TeX: also one RayoMD drew for an EPUB.
     bool IsFormula(const Object& object) const {
         if (object.kind == ObjectKind::Formula) return true;
-        return !flow_.paged && object.kind == ObjectKind::Picture && object.media < formulas_.size() && formulas_[object.media] &&
+        return object.kind == ObjectKind::Picture && object.media < formulas_.size() && formulas_[object.media] &&
                object.textEnd > object.textBegin;
     }
 
@@ -137,7 +154,7 @@ private:
     void Survey();
     void FindNotes(const Chunk& chunk);
     void SurveyHeadings(const Chunk& chunk);
-    void SurveyAnchors(const Chunk& chunk, bool body);
+    void SurveyAnchors(const Chunk& chunk, uint32_t whole);
     std::string PlainText(const Chunk& chunk, const Paragraph& p) const;
     std::string UniqueId(std::string_view name);
 
@@ -165,23 +182,27 @@ private:
     void WriteBox(const Chunk& chunk, uint32_t node);
     void WriteQuote(const Chunk& chunk, uint32_t begin, uint32_t end, uint8_t alert);
     void WriteParagraph(const Chunk& chunk, const Paragraph& p);
+    template <typename Fn>
+    void TakeAnchors(const Chunk& chunk, uint32_t paragraph, const Fn& fn);
     void WriteAnchors(const Chunk& chunk, uint32_t paragraph);
     bool WritePictures(const Chunk& chunk, const Paragraph& p);
     void WriteTable(const Chunk& chunk, uint32_t node);
     void WriteCell(const Chunk& chunk, uint32_t begin, uint32_t end, bool header, bool& any);
-    void AddCodeLine(const Chunk& chunk, const Paragraph& p, float left);
+    void AddCodeLine(const Chunk& chunk, const Paragraph& p);
     void FlushCode();
     const char* LanguageOf(std::string_view code);
     void WriteNotes();
     void WriteFrontMatter();
 
     // ---- inline
-    void WriteInline(const Chunk& chunk, const Paragraph& p, InlinePlace place, size_t skip, bool plainBold, std::string_view lead = {});
+    void WriteInline(const Chunk& chunk, const Paragraph& p, InlinePlace place, size_t skip, bool plain,
+                     std::string_view lead = {});
     void Chunked(const Chunk& chunk);
     Target Resolve(std::string_view link);
     std::string FormulaMarkdown(std::string_view tex, bool display, bool beforeDigit, bool cell) const;
     bool ShowsSource(std::string_view code);
-    std::string PictureMarkdown(const Chunk& chunk, const Object& object, std::string_view link, bool cell, bool sized, float left);
+    std::string PictureMarkdown(const Chunk& chunk, const Object& object, std::string_view link, bool cell, bool sized,
+                                float left);
     const std::string& PicturePath(uint32_t media);
     std::string NextMarker(const Chunk& chunk, const Paragraph& p, bool& ordered);
     std::string NoteLabel(uint32_t note);
@@ -335,16 +356,18 @@ std::string DocumentWriter::UniqueId(std::string_view name) {
     for (const char c : name.substr(0, 64)) id += IsWord(c) || c == '-' || c == '_' ? c : '-';
     if (id.empty()) id = "a";
     std::string unique = id;
-    for (int number = 1; !ids_.insert(unique).second; number++) unique = id + '-' + std::to_string(number);
+    while (!ids_.insert(unique).second) unique = id + '-' + std::to_string(++repeats_[id]);
     return unique;
 }
 
 // Where links go: a heading's anchor, else an element put before the paragraph. RayoMD's own bookmarks
 // tell what they are: "_h3" a heading, "_a3" an HTML element, "_n3" a note, "_f0" the text's start.
-void DocumentWriter::SurveyAnchors(const Chunk& chunk, bool body) {
+// `whole` is the note a chunk of the notes is, kNone for the text's.
+void DocumentWriter::SurveyAnchors(const Chunk& chunk, uint32_t whole) {
+    const bool body = whole == kNone;
     for (const Anchor& anchor : chunk.anchors) {
         const std::string_view name = chunk.Text(anchor.begin, anchor.end);
-        const bool element = flow_.paged && name.size() > 2 && name.substr(0, 2) == "_a" && name.find_first_not_of("0123456789", 2) == std::string_view::npos;
+        const bool element = flow_.paged && IsNumbered(name, "_a");
         if (!element && wanted_.count(name) == 0) continue;
         std::string key(name);
         if (targets_.count(key) != 0) continue;
@@ -353,13 +376,13 @@ void DocumentWriter::SurveyAnchors(const Chunk& chunk, bool body) {
         if (flow_.paged && name.substr(0, 2) == "_f" && body) {
             target.url = "#top";
         } else if (flow_.paged && name.substr(0, 2) == "_n") {
+            // The last of the chunk's notes that starts at or before it, else the one the chunk is.
             const std::vector<uint32_t>& own = facts_[&chunk].notes;
-            for (const uint32_t note : own) {
-                if (chunk.nodes[notes_[note].begin].index <= anchor.paragraph) target.note = note;
-            }
-            for (uint32_t note = 0; note < notes_.size() && target.note == kNone; note++) {
-                if (notes_[note].chunk == &chunk) target.note = note;
-            }
+            const auto after = std::upper_bound(own.begin(), own.end(), anchor.paragraph, [&](uint32_t paragraph, uint32_t note) {
+                return paragraph < chunk.nodes[notes_[note].begin].index;
+            });
+            if (after != own.begin()) target.note = after[-1];
+            else if (!body) target.note = whole;
         }
         if (target.url.empty() && target.note == kNone && p) {
             const auto slug = slugs_.find(p);
@@ -367,25 +390,27 @@ void DocumentWriter::SurveyAnchors(const Chunk& chunk, bool body) {
                 target.url = "#" + slug->second;
             } else {
                 const size_t hash = name.rfind('#');
-                const std::string id = UniqueId(element ? name.substr(1) : hash == std::string_view::npos ? name.substr(name.rfind('/') + 1) : name.substr(hash + 1));
+                const size_t from = element ? 1 : hash == std::string_view::npos ? name.rfind('/') + 1 : hash + 1;
+                const std::string id = UniqueId(name.substr(from));
                 target.url = "#" + id;
                 facts_[&chunk].anchors.emplace_back(anchor.paragraph, id);
             }
         }
         targets_.emplace(std::move(key), std::move(target));
     }
+    const auto facts = facts_.find(&chunk);
+    if (facts == facts_.end()) return;
+    std::stable_sort(facts->second.anchors.begin(), facts->second.anchors.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
 }
 
 void DocumentWriter::Survey() {
     mono_.reserve(styles_.families.size());
     for (const std::string& family : styles_.families) mono_.push_back(IsMonospaced(family));
-    formulas_.reserve(flow_.media.size());
     for (const Media& media : flow_.media) {
-        const std::string_view name = media.name;
-        const size_t at = name.rfind("math/m");
-        const size_t dot = name.rfind(".svg");
-        formulas_.push_back(at != std::string_view::npos && (at == 0 || name[at - 1] == '/') && dot != std::string_view::npos && dot + 4 == name.size() &&
-                            dot > at + 6 && name.substr(at + 6, dot - at - 6).find_first_not_of("0123456789") == std::string_view::npos);
+        const size_t folder = media.name.rfind("math/");
+        formulas_.push_back(!flow_.paged && folder != std::string::npos && (folder == 0 || media.name[folder - 1] == '/') &&
+                            IsNumbered(std::string_view(media.name).substr(folder + 5), "m", ".svg"));
     }
     for (const ParagraphStyle& style : styles_.paragraphs) {
         if (style.role != Role::Code && style.role != Role::MathSource) continue;
@@ -404,18 +429,18 @@ void DocumentWriter::Survey() {
         if (notes_.size() > index + 1) notes_[index].end = notes_[index + 1].begin;
     }
     const auto each = [&](const auto& fn) {
-        for (const auto& chunk : flow_.chunks) fn(*chunk, true);
-        for (const uint32_t id : ids) fn(*flow_.notes.at(id), false);
+        for (const auto& chunk : flow_.chunks) fn(*chunk, kNone);
+        for (const uint32_t id : ids) fn(*flow_.notes.at(id), noteOfId_.at(id));
     };
     for (const auto& chunk : flow_.chunks) FindNotes(*chunk);
-    each([&](const Chunk& chunk, bool) {
+    each([&](const Chunk& chunk, uint32_t) {
         SurveyHeadings(chunk);
         for (const Link& link : chunk.links) {
             const std::string_view target = chunk.Text(link.begin, link.end);
             if (target.size() > 1 && target[0] == '#') wanted_.insert(target.substr(1));
         }
     });
-    each([&](const Chunk& chunk, bool body) { SurveyAnchors(chunk, body); });
+    each([&](const Chunk& chunk, uint32_t whole) { SurveyAnchors(chunk, whole); });
 }
 
 DocumentWriter::Target DocumentWriter::Resolve(std::string_view link) {
@@ -554,7 +579,7 @@ void DocumentWriter::EnterItem(uint8_t level, float left, const std::string& mar
     item.prefix = prefix_.size();
     items_.push_back(item);
     marker_ = (marker_.empty() ? prefix_ : marker_) + marker;
-    prefix_.append(marker.size(), ' ');
+    if (prefix_.size() < kMaxPrefix) prefix_.append(marker.size(), ' ');
     needBlank_ = false;
 }
 
@@ -600,7 +625,7 @@ void DocumentWriter::CloseLooseQuote() {
 
 // The marker of an item, its number counted as the layout counts it.
 std::string DocumentWriter::NextMarker(const Chunk& chunk, const Paragraph& p, bool& ordered) {
-    const std::vector<ListDefinition>& lists = chunk.lists.empty() ? flow_.lists : chunk.lists;
+    const std::vector<ListDefinition>& lists = ListsOf(chunk);
     const ListDefinition& list = lists[p.list];
     const size_t at = std::min<size_t>(p.listLevel, 8);
     const ListLevel& level = list.levels[at];
@@ -619,17 +644,25 @@ std::string DocumentWriter::NextMarker(const Chunk& chunk, const Paragraph& p, b
 
 // ---- blocks ---------------------------------------------------------------------------------------------------
 
-void DocumentWriter::WriteAnchors(const Chunk& chunk, uint32_t paragraph) {
+// Takes the ids of the elements to be put before `paragraph`: fn(id) for each.
+template <typename Fn>
+void DocumentWriter::TakeAnchors(const Chunk& chunk, uint32_t paragraph, const Fn& fn) {
     const auto found = facts_.find(&chunk);
     if (found == facts_.end()) return;
     std::vector<std::pair<uint32_t, std::string>>& anchors = found->second.anchors;
-    for (auto& anchor : anchors) {
-        if (anchor.first != paragraph || anchor.second.empty()) continue;
+    auto anchor = std::lower_bound(anchors.begin(), anchors.end(), paragraph, [](const auto& a, uint32_t p) { return a.first < p; });
+    for (; anchor != anchors.end() && anchor->first == paragraph; ++anchor) {
+        if (!anchor->second.empty()) fn(anchor->second);
+        anchor->second.clear();
+    }
+}
+
+void DocumentWriter::WriteAnchors(const Chunk& chunk, uint32_t paragraph) {
+    TakeAnchors(chunk, paragraph, [&](const std::string& id) {
         BeginBlock();
         StartLine();
-        out_ += "<a id=\"" + anchor.second + "\"></a>\n";
-        anchor.second.clear();
-    }
+        out_ += "<a id=\"" + id + "\"></a>\n";
+    });
 }
 
 bool DocumentWriter::IsCode(const Chunk& chunk, const Paragraph& p) const {
@@ -672,21 +705,20 @@ void DocumentWriter::WriteNode(const Chunk& chunk, uint32_t index) {
     CloseLooseQuote();
     const uint32_t list = first ? first->list : kNone;
     if (table.columns.size() < 2) {
-        const Node* const cell = index + 2 < node.end && chunk.nodes[index + 2].kind == Node::Kind::Cell ? &chunk.nodes[index + 2] : nullptr;
-        const bool single = cell && cell->end == node.end;
-        if (single) {
-            const Borders& b = chunk.cells[cell->index].borders;
-            if (b.left.width > 0 && b.top.width <= 0 && b.right.width <= 0 && b.bottom.width <= 0) {
-                Continue(offset_ + table.indent, list, first ? first->listLevel : 0);
-                if (first) WriteAnchors(chunk, static_cast<uint32_t>(first - chunk.paragraphs.data()));
-                WriteQuote(chunk, index + 3, node.end, 0);
-                return;
-            }
+        const bool single = index + 2 < node.end && chunk.nodes[index + 2].kind == Node::Kind::Cell &&
+                            chunk.nodes[index + 2].end == node.end;
+        if (single && IsBar(chunk.cells[chunk.nodes[index + 2].index].borders)) {
+            Continue(offset_ + table.indent, list, first ? first->listLevel : 0);
+            if (first) WriteAnchors(chunk, static_cast<uint32_t>(first - chunk.paragraphs.data()));
+            WriteQuote(chunk, index + 3, node.end, 0);
+            return;
         }
         const float offset = offset_;
         offset_ += table.indent;
         for (uint32_t row = index + 1; row < node.end; row = chunk.nodes[row].end) {
-            for (uint32_t c = row + 1; c < chunk.nodes[row].end; c = chunk.nodes[c].end) WriteNodes(chunk, c + 1, chunk.nodes[c].end);
+            for (uint32_t c = row + 1; c < chunk.nodes[row].end; c = chunk.nodes[c].end) {
+                WriteNodes(chunk, c + 1, chunk.nodes[c].end);
+            }
         }
         offset_ = offset;
         return;
@@ -706,7 +738,7 @@ void DocumentWriter::WriteBox(const Chunk& chunk, uint32_t index) {
     const auto begin = [&] {
         if (first && StyleOf(*first).breakBefore) PageBreak();
         const bool itemOfBox = !flow_.paged && first && first->item && first->list != kNone &&
-                               StyleOf(*first).left < (chunk.lists.empty() ? flow_.lists : chunk.lists)[first->list].levels[first->listLevel].indent - kNear;
+                               StyleOf(*first).left < ListsOf(chunk)[first->list].levels[first->listLevel].indent - kNear;
         if (itemOfBox) {
             bool ordered = false;
             const std::string marker = NextMarker(chunk, *first, ordered);
@@ -717,7 +749,8 @@ void DocumentWriter::WriteBox(const Chunk& chunk, uint32_t index) {
         }
         return itemOfBox;
     };
-    const bool lines = (box.borders.top.width > 0 || box.borders.bottom.width > 0) && box.borders.left.width <= 0 && box.borders.right.width <= 0;
+    const Borders& b = box.borders;
+    const bool lines = (b.top.width > 0 || b.bottom.width > 0) && b.left.width <= 0 && b.right.width <= 0;
     if (box.role == Role::Rule || (lines && first && Empty(chunk, *first) && node.end == index + 2)) {
         CloseLooseQuote();
         begin();
@@ -735,13 +768,12 @@ void DocumentWriter::WriteBox(const Chunk& chunk, uint32_t index) {
             if (chunk.nodes[i].kind != Node::Kind::Paragraph) continue;
             const Paragraph& p = chunk.paragraphs[chunk.nodes[i].index];
             if (i > index + 1 && StyleOf(p).breakBefore) PageBreak();
-            AddCodeLine(chunk, p, left);
+            AddCodeLine(chunk, p);
         }
         if (!flow_.paged) FlushCode();
         return;
     }
-    const bool bar = flow_.paged && box.borders.left.width > 0 && box.borders.top.width <= 0 && box.borders.right.width <= 0 && box.borders.bottom.width <= 0;
-    if (box.role == Role::Quote || (bar && box.role != Role::Heading)) {
+    if (box.role == Role::Quote || (flow_.paged && IsBar(b) && box.role != Role::Heading)) {
         // A box the chunk before may have begun goes on, as this one may in the next.
         const bool goesOn = looseQuote_ == Quote::Box && index == 0;
         const bool joins = node.end == chunk.nodes.size() && chunk.joins && quotes_ == (goesOn ? 1 : 0) && !inNote_;
@@ -771,12 +803,14 @@ void DocumentWriter::WriteBox(const Chunk& chunk, uint32_t index) {
 
 // Opens the quote of the blocks [begin, end) and, with `more`, those after them: an alert's when its first
 // paragraph is the bold, coloured name of one, which `begin` then passes. The engine reads alerts at the top alone.
-DocumentWriter::Saved DocumentWriter::OpenQuoteOf(const Chunk& chunk, uint32_t& begin, uint32_t end, uint8_t alert, bool more) {
+DocumentWriter::Saved DocumentWriter::OpenQuoteOf(const Chunk& chunk, uint32_t& begin, uint32_t end, uint8_t alert,
+                                                  bool more) {
     uint8_t kind = 0;
     const bool top = quotes_ == 0 && items_.size() == firstItem_ && !inNote_ && (flow_.paged || alert != 0);
     if (top && begin < end && chunk.nodes[begin].kind == Node::Kind::Paragraph) {
         const Paragraph& title = chunk.paragraphs[chunk.nodes[begin].index];
-        const bool named = std::all_of(chunk.runs.begin() + title.runBegin, chunk.runs.begin() + title.runEnd, [&](const Run& run) {
+        const auto runs = chunk.runs.begin();
+        const bool named = std::all_of(runs + title.runBegin, runs + title.runEnd, [&](const Run& run) {
             return run.kind == Run::Kind::Text && CharOf(run).bold && CharOf(run).color != kBlack;
         });
         const std::string text = named ? PlainText(chunk, title) : std::string();
@@ -826,7 +860,7 @@ void DocumentWriter::WriteParagraph(const Chunk& chunk, const Paragraph& p) {
         CloseLooseQuote();
         if (!code_) Continue(left, p.list, p.listLevel);
         if (!code_) WriteAnchors(chunk, index);
-        AddCodeLine(chunk, p, left);
+        AddCodeLine(chunk, p);
         return;
     }
     const bool quote = style.role == Role::Quote && !quoted_ && flow_.paged;
@@ -834,11 +868,13 @@ void DocumentWriter::WriteParagraph(const Chunk& chunk, const Paragraph& p) {
     if (looseQuote_ == Quote::Box && quotes_ == 1 && !quoted_) CloseLooseQuote();
 
     // An item's own mark, or a box before its text.
-    const std::vector<ListDefinition>& lists = chunk.lists.empty() ? flow_.lists : chunk.lists;
-    const bool listed = p.item && p.list < lists.size() && p.listLevel < lists[p.list].levels.size() && style.role != Role::Heading && style.role != Role::Title;
+    const bool heading = style.role == Role::Heading || style.role == Role::Title;
+    const std::vector<ListDefinition>& lists = ListsOf(chunk);
+    const bool listed = p.item && !heading && p.list < lists.size() && p.listLevel < lists[p.list].levels.size();
     const std::string_view text = chunk.Text(p);
-    const bool boxed = text.substr(0, 2) == std::string_view(kCheckbox, 2) && text.size() > 2 && text[2] >= '\x90' && text[2] <= '\x92';
-    const bool unmarked = listed && !lists[p.list].levels[p.listLevel].ordered && lists[p.list].levels[p.listLevel].text.empty();
+    const bool boxed = text.size() > 2 && text.substr(0, 2) == std::string_view(kCheckbox, 2) && text[2] >= '\x90' && text[2] <= '\x92';
+    const ListLevel* const listLevel = listed ? &lists[p.list].levels[p.listLevel] : nullptr;
+    const bool unmarked = listLevel && !listLevel->ordered && listLevel->text.empty();
     const bool task = p.task || (listed && unmarked && boxed);
     const bool item = task || (listed && !(unmarked && flow_.paged));
     // The box that starts with the item is written, and its mark with it.
@@ -881,7 +917,7 @@ void DocumentWriter::WriteParagraph(const Chunk& chunk, const Paragraph& p) {
         Continue(left, p.list, p.listLevel);
         WriteAnchors(chunk, index);
     }
-    if (numbered_) {
+    if (numbered_ && p.runBegin < p.runEnd) {
         numbered_ = false;
         skip = chunk.runs[p.runBegin].end - p.textBegin;
         while (skip < text.size() && text[skip] == ' ') skip++;
@@ -892,11 +928,10 @@ void DocumentWriter::WriteParagraph(const Chunk& chunk, const Paragraph& p) {
         quoted_ = false;
     }
 
-    const bool heading = style.role == Role::Heading || style.role == Role::Title;
-    const Run& only = chunk.runs[p.runBegin];
-    const bool alone = p.runEnd - p.runBegin == 1 && only.kind == Run::Kind::Object;
-    if (alone && IsFormula(chunk.objects[only.object]) && chunk.objects[only.object].display) {
-        const Object& object = chunk.objects[only.object];
+    const Run* const only = p.runEnd - p.runBegin == 1 ? &chunk.runs[p.runBegin] : nullptr;
+    const Object* const alone = only && only->kind == Run::Kind::Object ? &chunk.objects[only->object] : nullptr;
+    if (alone && IsFormula(*alone) && alone->display) {
+        const Object& object = *alone;
         std::string tex;
         for (std::string_view rest = Trimmed(chunk.Text(object.textBegin, object.textEnd)); !rest.empty();) {
             const size_t end = std::min(rest.find('\n'), rest.size());
@@ -939,11 +974,12 @@ void DocumentWriter::WriteParagraph(const Chunk& chunk, const Paragraph& p) {
 namespace {
 
 // The colours of the engine's tokens in its light style (export_shared.cpp's MakeColors), by their index.
-constexpr Color kTokenColors[] = {0xFF1F1F1F, 0xFF59636E, 0xFF0A3069, 0xFF0550AE, 0xFFCF222E, 0xFF6639BA, 0xFF953800, 0xFF116329, 0xFF82071E, 0xFF8250DF};
+constexpr Color kTokenColors[] = {0xFF1F1F1F, 0xFF59636E, 0xFF0A3069, 0xFF0550AE, 0xFFCF222E,
+                                  0xFF6639BA, 0xFF953800, 0xFF116329, 0xFF82071E, 0xFF8250DF};
 
 } // namespace
 
-void DocumentWriter::AddCodeLine(const Chunk& chunk, const Paragraph& p, float) {
+void DocumentWriter::AddCodeLine(const Chunk& chunk, const Paragraph& p) {
     const ParagraphStyle& style = StyleOf(p);
     const bool math = style.role == Role::MathSource;
     if (code_ && (codeEnds_ || math != codeMath_)) FlushCode();
@@ -978,9 +1014,10 @@ void DocumentWriter::AddCodeLine(const Chunk& chunk, const Paragraph& p, float) 
 // The language whose tokens the engine colours as the code is coloured, the likeliest of several first; none for
 // code in one colour.
 const char* DocumentWriter::LanguageOf(std::string_view code) {
-    static constexpr const char* kLanguages[] = {"bash", "json", "python", "javascript", "typescript", "c", "cpp", "go", "rust", "java", "csharp",
-                                                 "html", "xml", "css", "scss", "yaml", "toml", "ini", "sql", "diff", "ruby", "php", "kotlin", "swift",
-                                                 "powershell", "bat", "dockerfile", "console", "pycon"};
+    static constexpr const char* kLanguages[] = {"bash", "json", "python", "javascript", "typescript", "c", "cpp", "go",
+                                                 "rust", "java", "csharp", "html", "xml", "css", "scss", "yaml", "toml", "ini",
+                                                 "sql", "diff", "ruby", "php", "kotlin", "swift", "powershell", "bat",
+                                                 "dockerfile", "console", "pycon"};
     if (codeColors_.find('\xFF') != std::string::npos) return nullptr;
     const auto matches = [&](const char* name, size_t size, size_t compared) {
         classes_.resize(size);
@@ -997,7 +1034,9 @@ const char* DocumentWriter::LanguageOf(std::string_view code) {
     // The first lines tell most languages apart; the last of them may read otherwise with what follows.
     size_t head = std::min(code.find('\n', std::min<size_t>(400, code.size())), code.size());
     const size_t sure = head == code.size() ? head : code.rfind('\n', head - 1) + 1;
-    const auto fits = [&](const char* name) { return matches(name, head, sure) && (head == code.size() || matches(name, code.size(), code.size())); };
+    const auto fits = [&](const char* name) {
+        return matches(name, head, sure) && (head == code.size() || matches(name, code.size(), code.size()));
+    };
     if (language_ && fits(language_)) return language_;
     for (const char* name : kLanguages) {
         if (name != language_ && fits(name)) return language_ = name;
@@ -1018,7 +1057,8 @@ void DocumentWriter::FlushCode() {
         i = code.find("```", end);
     }
     std::string fence(std::max<size_t>(3, longest + 1), '`');
-    const bool dollars = codeMath_ && code.find("$$") == std::string_view::npos && code.find("\n\n") == std::string_view::npos && !Blank(code);
+    const bool dollars = codeMath_ && !Blank(code) && code.find("$$") == std::string_view::npos &&
+                         code.find("\n\n") == std::string_view::npos;
     if (dollars) fence = "$$";
     StartLine();
     out_ += fence;
@@ -1089,7 +1129,8 @@ std::string Pixels(float points) {
 
 // A picture as Markdown, or as an <img> when `sized` and it is not shown at its own size; its alternative text
 // when there is no file for it.
-std::string DocumentWriter::PictureMarkdown(const Chunk& chunk, const Object& object, std::string_view link, bool cell, bool sized, float left) {
+std::string DocumentWriter::PictureMarkdown(const Chunk& chunk, const Object& object, std::string_view link, bool cell,
+                                            bool sized, float left) {
     const std::string_view alt = chunk.Text(object.textBegin, object.textEnd);
     const std::string& path = PicturePath(object.media);
     std::string out;
@@ -1176,7 +1217,10 @@ bool DocumentWriter::WritePictures(const Chunk& chunk, const Paragraph& p) {
         return true;
     }
     const bool own = style.role == Role::Figure || !flow_.paged;   // centred by itself
-    SetAlign(items_.size() > firstItem_ || !own || style.align == Align::Center ? 0 : style.align == Align::Right ? 3 : flow_.paged ? 1 : 0);
+    SetAlign(items_.size() > firstItem_ || !own || style.align == Align::Center ? 0
+             : style.align == Align::Right                                      ? 3
+             : flow_.paged                                                      ? 1
+                                                                                : 0);
     BeginBlock();
     StartLine();
     bool first = true;
@@ -1228,14 +1272,16 @@ bool DocumentWriter::ShowsSource(std::string_view code) {
     const std::string_view tex = display ? code.substr(2, code.size() - 4) : code.substr(1, code.size() - 2);
     if (IsSpace(tex.front()) || IsSpace(tex.back()) || tex.find('$') != std::string_view::npos || tex.back() == '\\') return false;
     // The fonts of an EPUB's formulas have few letters beyond ASCII ("\\text{...}" in another language).
-    if (!flow_.paged && tex.find('\\') != std::string_view::npos && std::any_of(tex.begin(), tex.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; })) return true;
+    const bool foreign = std::any_of(tex.begin(), tex.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; });
+    if (!flow_.paged && foreign && tex.find('\\') != std::string_view::npos) return true;
     omml_.clear();
     return !engine::AppendOmml(omml_, tex, display, math_);
 }
 
 // The paragraph's runs from byte `skip` of its text on. `plain`: bold or italic all through is the style of what
 // it is, a heading or a table's header. `lead` goes before it.
-void DocumentWriter::WriteInline(const Chunk& chunk, const Paragraph& p, InlinePlace place, size_t skip, bool plain, std::string_view lead) {
+void DocumentWriter::WriteInline(const Chunk& chunk, const Paragraph& p, InlinePlace place, size_t skip, bool plain,
+                                 std::string_view lead) {
     pieces_.clear();
     made_.clear();
     const bool cell = place == InlinePlace::Cell;
@@ -1284,9 +1330,9 @@ void DocumentWriter::WriteInline(const Chunk& chunk, const Paragraph& p, InlineP
                 break;
             }
             case ObjectKind::Formula: {
-                const bool digit = r + 1 < p.runEnd && chunk.runs[r + 1].kind == Run::Kind::Text && chunk.text[chunk.runs[r + 1].begin] >= '0' &&
-                                   chunk.text[chunk.runs[r + 1].begin] <= '9';
-                raw(FormulaMarkdown(chunk.Text(object.textBegin, object.textEnd), object.display && !cell && place != InlinePlace::Heading, digit, cell));
+                const char next = r + 1 < p.runEnd ? chunk.text[chunk.runs[r + 1].begin] : ' ';
+                const bool display = object.display && !cell && place != InlinePlace::Heading;
+                raw(FormulaMarkdown(chunk.Text(object.textBegin, object.textEnd), display, next >= '0' && next <= '9', cell));
                 break;
             }
             case ObjectKind::NoteMark: {
@@ -1328,8 +1374,10 @@ void DocumentWriter::WriteInline(const Chunk& chunk, const Paragraph& p, InlineP
         }
         const bool marked = style.mark && !code && style.fill != 0 && style.fill != 0xFFFFFFFFu;
         piece.text = text;
-        piece.style = static_cast<uint8_t>((style.bold && !allBold ? markdown::kBold : 0) | (style.italic && !allItalic ? markdown::kItalic : 0) |
-                                           (style.strike ? markdown::kStrike : 0) | (style.underline && run.link == kNone ? markdown::kUnderline : 0) |
+        piece.style = static_cast<uint8_t>((style.bold && !allBold ? markdown::kBold : 0) |
+                                           (style.italic && !allItalic ? markdown::kItalic : 0) |
+                                           (style.strike ? markdown::kStrike : 0) |
+                                           (style.underline && run.link == kNone ? markdown::kUnderline : 0) |
                                            (marked ? markdown::kMark : 0) | (code ? markdown::kCode : 0) |
                                            (style.script > 0 ? markdown::kSuper : style.script < 0 ? markdown::kSub : 0));
         pieces_.push_back(piece);
@@ -1365,20 +1413,13 @@ void DocumentWriter::WriteCell(const Chunk& chunk, uint32_t begin, uint32_t end,
         if (any) out_ += "<br>";
         any = true;
         std::string lead;
-        const std::vector<ListDefinition>& lists = chunk.lists.empty() ? flow_.lists : chunk.lists;
+        const std::vector<ListDefinition>& lists = ListsOf(chunk);
         if (p.item && p.list < lists.size() && p.listLevel < lists[p.list].levels.size()) {
             bool ordered = false;
             lead = NextMarker(chunk, p, ordered);
             if (!ordered) lead = lists[p.list].levels[p.listLevel].text.empty() ? "" : "\xE2\x80\xA2 ";
         }
-        const auto facts = facts_.find(&chunk);
-        if (facts != facts_.end()) {
-            for (auto& anchor : facts->second.anchors) {
-                if (anchor.first != chunk.nodes[i].index || anchor.second.empty()) continue;
-                out_ += "<a id=\"" + anchor.second + "\"></a>";
-                anchor.second.clear();
-            }
-        }
+        TakeAnchors(chunk, chunk.nodes[i].index, [&](const std::string& id) { out_ += "<a id=\"" + id + "\"></a>"; });
         WriteInline(chunk, p, InlinePlace::Cell, 0, header, lead);
     }
 }

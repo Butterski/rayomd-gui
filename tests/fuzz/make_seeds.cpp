@@ -4,13 +4,14 @@
 // export variants), the font programs embedded in them plus two system fonts, the JPEG test
 // data and the JPEGs inside the PDFs, the bundled Omarchy themes and the theme fixtures,
 // an EPUB and a DOCX the engine builds, EPUB chapters and style sheets, pictures of every type,
-// fontconfig files, a settings file, Markdown for the editor's helpers, the XKB keymaps and Compose
-// fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder, and Wayland event
-// streams for every event of every object FuzzWlWire makes.
+// fontconfig files, a settings file, Markdown for the editor's helpers, DOCX bodies, the XKB keymaps and
+// Compose fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder, and Wayland
+// event streams for every event of every object FuzzWlWire makes.
 #include "harness.h"
 
 #include "common/crc32.h"
 #include "common/file_io.h"
+#include "core/docx.h"
 #include "core/epub.h"
 #include "core/flate.h"
 #include "core/math_parser.h"
@@ -419,6 +420,8 @@ void Packages(const fs::path& source) {
     Write("picture", "plain.gif", Gif(false, false));
     Write("picture", "interlaced.gif", Gif(true, true));
     Write("picture", "drawing.svg", "<?xml version=\"1.0\"?><!-- a --><!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+}
+
 // Style sheets, and what FuzzEpub takes: a byte (even: Markdown, odd: a chapter), then the text, a chapter's
 // style sheet after a NUL.
 void Epubs(const fs::path& source) {
@@ -453,6 +456,34 @@ void Epubs(const fs::path& source) {
           "<img src=\"x.png\" width=\"50%\"/><svg><image xlink:href=\"y.png\"/></svg><math><mi>z</mi></math><ruby>l<rt>m</rt></ruby>"
           "<aside id=\"n\" epub:type=\"footnote\"><p><a href=\"#i\">1</a>. note</p></aside>" +
               std::string(1, '\0') + foreign);
+}
+
+// What FuzzDocx takes: a byte (even: Markdown, odd: the content of a w:body), then the text.
+void Docxs(const fs::path& source) {
+    const std::string tester = Read(source / "external/rayomd/tester.md");
+    Write("docx", "tester.md", ' ' + tester);
+    Write("docx", "blocks.md",
+          "\"# A\n\ntext[^1] **b** `c` <u>u</u>\n\n- a\n  1. b\n- [x] c\n\n> [!NOTE]\n> q\n\n> - l\n\n```diff\n+a\n-b\n```\n\n"
+          "| a | b |\n|:-:|--:|\n| $x$ | y |\n\n$$\nx^2\n$$\n\n\\pagebreak\n\n[to](#a) [TOC]\n\n[TOC]\n\n[^1]: note\n");
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    TinyPdf::Internal::BuildDocxEntries(tester.substr(0, 6000), TinyPdf::PdfOptions(), entries);
+    for (const auto& entry : entries) {
+        if (entry.name != "word/document.xml") continue;
+        const std::string& text = entry.Bytes();
+        const size_t body = text.find("<w:body>") + 8;
+        Write("docx", "body.xml", '!' + text.substr(body, text.find("<w:sectPr", body) - body));
+    }
+    Write("docx", "word.xml",
+          "#<w:p><w:pPr><w:pStyle w:val=\"H\"/></w:pPr><w:bookmarkStart w:id=\"0\" w:name=\"b\"/><w:r><w:t>Title</w:t></w:r></w:p>"
+          "<w:p><w:pPr><w:pStyle w:val=\"Q\"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val=\"0A69D9\"/></w:rPr><w:t>Note</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"Q\"/></w:pPr>"
+          "<w:r><w:t>q</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"C\"/></w:pPr><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>"
+          "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"1\"/><w:numId w:val=\"2\"/></w:numPr></w:pPr><w:hyperlink r:id=\"l\"><w:r><w:t>li</w:t></w:r></w:hyperlink>"
+          "<w:hyperlink w:anchor=\"b\"><w:r><w:rPr><w:i/><w:vertAlign w:val=\"superscript\"/></w:rPr><w:t>nk</w:t></w:r></w:hyperlink></w:p>"
+          "<w:tbl><w:tblPr><w:tblStyle w:val=\"T\"/></w:tblPr><w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr><w:p><w:r><w:t>c|</w:t></w:r></w:p></w:tc></w:tr>"
+          "<w:tr><w:tc><w:tcPr><w:vMerge w:val=\"restart\"/></w:tcPr><w:p/></w:tc><w:tc><w:p><w:r><w:footnoteReference w:id=\"1\"/><w:br w:type=\"page\"/></w:r></w:p></w:tc></w:tr></w:tbl>"
+          "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/><w:instrText>HYPERLINK \\l \"b\"</w:instrText><w:fldChar w:fldCharType=\"separate\"/><w:t>f</w:t><w:fldChar w:fldCharType=\"end\"/>"
+          "<w:drawing><wp:inline><wp:extent cx=\"9525\" cy=\"99525\"/><wp:docPr descr=\"pie;\"/><a:blip r:embed=\"i\"/></wp:inline></w:drawing></w:r>"
+          "<w:pPr><w:sectPr/></w:pPr><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p>");
 }
 
 } // namespace
@@ -500,6 +531,7 @@ int main(int argc, char** argv) {
     Write("compose", "self.Compose", Read(source / "tests/data/xkb/compose/locale/self.Compose"));
     Epubs(source);
     Formulas();
+    Docxs(source);
     Dbus();
     Wayland();
     std::printf("rgui-fuzz-seeds: %d files in %s\n", g_written, g_out.string().c_str());
