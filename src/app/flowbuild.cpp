@@ -56,9 +56,11 @@ std::vector<doc::Source> SourcesOf(const std::vector<TinyPdf::Internal::EpubBloc
 
 } // namespace
 
-// A format's reader and layouter, whose chunks and layouts the next build shares.
+// A format's reader and layouter, whose chunks and layouts the next build shares, and the engine's session of
+// a DOCX's builds, which gives it the blocks an edit left as they were.
 struct FlowBuilder::Document {
     explicit Document(doc::FontLibrary& fonts) : layouter(fonts) {}
+    TinyPdf::Internal::DocxSession session;
     doc::DocxReader docx;
     doc::EpubReader epub;
     doc::Layouter layouter;
@@ -78,7 +80,7 @@ FlowBuilder::Result FlowBuilder::Build(const std::string& text, const TinyPdf::P
     if (!document) document.reset(new Document(fonts_));
     if (format == ExportFormat::Docx) {
         TinyPdf::Internal::DocxSource source;
-        result.build = TinyPdf::Internal::BuildDocxEntriesWithSource(text, options, entries, source);
+        result.build = TinyPdf::Internal::BuildDocxEntriesWithSource(text, options, entries, source, &document->session);
         if (!result.build.Ok()) return result;
         doc::Package package = PackageOf(entries);
         flow = document->docx.Read(package, SourcesOf(source.body), SourcesOf(source.notes), &result.error, options.cancel);

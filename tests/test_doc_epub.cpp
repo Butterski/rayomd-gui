@@ -206,8 +206,8 @@ RGUI_TEST("doc.epub.engine_blocks") {
     CHECK_EQ(ShownBuilt("```diff\n x\n+y\n-z\n```\n"), "pre[code( x) box[code(+y)] box[code(-z)]]");
     CHECK_EQ(ShownBuilt("| a | b |\n|:-:|--:|\n| 1 | **2** |\n"), "table[head(p(*a*)|p(*b*)) row(p(1)|p(*2*))]");
     CHECK_EQ(ShownBuilt("a\n\n---\n\nb\n"), "p(a) rule p(b)");
-    CHECK_EQ(ShownBuilt("x $a$ y\n\n$$\nb\n$$\n"), "p(x {OEBPS/math/m0.svg a} y) p({{OEBPS/math/m1.svg b}})");
-    CHECK_EQ(ShownBuilt("x $$a$$ y\n"), "box[p(x) p({{OEBPS/math/m0.svg a}}) p(y)]");
+    CHECK_EQ(ShownBuilt("x $a$ y\n\n$$\nb\n$$\n"), "p(x {- a} y) p({{- b}})");
+    CHECK_EQ(ShownBuilt("x $$a$$ y\n"), "box[p(x) p({{- a}}) p(y)]");
     CHECK_EQ(ShownBuilt("a\n\n\\pagebreak\n\nb\n"), "p(a) / p(b)");
     CHECK_EQ(ShownBuilt("![alt text](assets/rayomd.png)\n"), "p({OEBPS/img/i0.png alt text})");
     CHECK_EQ(ShownBuilt("![gone](nothing.png)\n"), "p(gone)");
@@ -244,11 +244,10 @@ RGUI_TEST("doc.epub.engine_styles") {
     CHECK_NEAR(StyleOf(*flow, 2).before, 12, 1e-6);
     CHECK_NEAR(chunk.lists[0].levels[0].indent, 30, 1e-6);
     CHECK(StyleOf(*flow, 3).align == Align::Center);
-    // A formula is as large as its attributes say and stands on the text's line.
+    // A formula of RayoMD's is typeset from its TeX, not shown as the picture of it.
     const Object& formula = chunk.objects[1];
-    CHECK(formula.width > 5 && formula.height > 5 && formula.drop > 0);
-    CHECK(!formula.display);
-    CHECK_EQ(flow->media[formula.media].bytes->compare(0, 4, "<svg"), 0);
+    CHECK(formula.kind == ObjectKind::Formula && !formula.display);
+    CHECK_EQ(chunk.Text(formula.textBegin, formula.textEnd), "a_b");
     // The table's cells share their borders.
     CHECK_EQ(chunk.tables.size(), 1u);
     CHECK(chunk.tables[0].automatic);

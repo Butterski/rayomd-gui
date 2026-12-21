@@ -83,6 +83,14 @@ uint64_t Bits(float value) {
 
 } // namespace
 
+// ".../math/m12.svg": where RayoMD puts an EPUB's formulas.
+bool IsFormulaFile(std::string_view path) {
+    const size_t folder = path.rfind("math/m");
+    if (folder == std::string_view::npos || folder == 0 || (path[folder - 1] != '/' && path[folder - 1] != '#')) return false;
+    const std::string_view name = path.substr(folder + 6), digits = name.substr(0, name.find('.'));
+    return !digits.empty() && digits.find_first_not_of("0123456789") == std::string_view::npos && name.substr(digits.size()) == ".svg";
+}
+
 std::string DecodedValue(std::string_view text) {
     text = Trimmed(text);
     std::string out;
@@ -1778,6 +1786,23 @@ void BlockBuilder::ShowPicture(const StyleNode* node, uint32_t media, std::strin
 void BlockBuilder::AddPicture(const StyleNode* node) {
     uint32_t media = kNone;
     const std::string target = LinkTarget(chapter_->part, element_.src);
+    if (node->formula && !element_.alt.empty() && IsFormulaFile(target)) {
+        // RayoMD's own: its TeX, typeset here as the picture was, without one to decode and sharp at any size.
+        Object object;
+        object.kind = ObjectKind::Formula;
+        std::string tex;
+        for (size_t at = 0; at <= element_.alt.size();) {
+            const size_t end = std::min(element_.alt.find('\n', at), element_.alt.size());
+            if (at > 0) tex += '\n';
+            tex += DecodedValue(element_.alt.substr(at, end - at));
+            at = end + 1;
+        }
+        std::tie(object.textBegin, object.textEnd) = Side(tex);
+        AddObject(object);
+        formula_ = true;
+        reader_.Skip();
+        return;
+    }
     if (target.size() > 1 && target[0] == '#') media = media_.Part(target.substr(1, target.find('#', 1) - 1));
     ShowPicture(node, media, element_.alt, element_.width, element_.height);
     reader_.Skip();

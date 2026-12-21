@@ -143,12 +143,7 @@ private:
     const ParagraphStyle& StyleOf(const Paragraph& p) const { return styles_.paragraphs[p.style]; }
     bool Mono(const CharStyle& style) const { return mono_[style.family]; }
     const std::vector<ListDefinition>& ListsOf(const Chunk& chunk) const { return chunk.lists.empty() ? flow_.lists : chunk.lists; }
-    // Whether an object is a formula, its text the TeX: also one RayoMD drew for an EPUB.
-    bool IsFormula(const Object& object) const {
-        if (object.kind == ObjectKind::Formula) return true;
-        return object.kind == ObjectKind::Picture && object.media < formulas_.size() && formulas_[object.media] &&
-               object.textEnd > object.textBegin;
-    }
+    static bool IsFormula(const Object& object) { return object.kind == ObjectKind::Formula; }
 
     // ---- before writing
     void Survey();
@@ -222,7 +217,6 @@ private:
     MarkdownDocument document_;
     std::string& out_ = document_.text;
     std::vector<bool> mono_;                 // by Styles::families
-    std::vector<bool> formulas_;             // by Flow::media: an EPUB's "math/m3.svg"
     std::vector<float> codeAfter_;           // the least space after a code paragraph, by ParagraphStyle::name
 
     std::string prefix_;
@@ -407,11 +401,6 @@ void DocumentWriter::SurveyAnchors(const Chunk& chunk, uint32_t whole) {
 void DocumentWriter::Survey() {
     mono_.reserve(styles_.families.size());
     for (const std::string& family : styles_.families) mono_.push_back(IsMonospaced(family));
-    for (const Media& media : flow_.media) {
-        const size_t folder = media.name.rfind("math/");
-        formulas_.push_back(!flow_.paged && folder != std::string::npos && (folder == 0 || media.name[folder - 1] == '/') &&
-                            IsNumbered(std::string_view(media.name).substr(folder + 5), "m", ".svg"));
-    }
     for (const ParagraphStyle& style : styles_.paragraphs) {
         if (style.role != Role::Code && style.role != Role::MathSource) continue;
         if (codeAfter_.size() <= style.name) codeAfter_.resize(style.name + 1, 1e9f);
