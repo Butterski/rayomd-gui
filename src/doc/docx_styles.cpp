@@ -141,6 +141,7 @@ void RunProps::Merge(const RunProps& o) {
     if (o.has & kColor) color = o.color;
     if (o.has & kFill) fill = o.fill;
     if (o.has & kScript) script = o.script;
+    if (o.has & kPosition) position = o.position;
     if (o.has & kCaps) caps = o.caps;
     if (o.has & kHidden) hidden = o.hidden;
     if (o.has & kCode) code = o.code;
@@ -263,6 +264,10 @@ void DocxStyles::ReadRun(XmlReader& xml, RunProps& props) {
             const std::string_view value = xml.Attribute("w:val");
             props.script = value == "superscript" ? 1 : value == "subscript" ? -1 : 0;
             props.has |= RunProps::kScript;
+        } else if (name == "w:position") {
+            const int raised = ToInt(xml.Attribute("w:val"));
+            props.position = raised > 0 ? 1 : raised < 0 ? -1 : 0;
+            props.has |= RunProps::kPosition;
         }
     });
 }
@@ -754,6 +759,11 @@ uint16_t DocxStyles::CharIndex(const RunProps& props) {
     style.code = props.code;
     style.mark = props.fill != 0 && !props.code;
     style.size = props.size;
+    if (props.script == 0 && props.position != 0 && props.size < 0.9f * DefaultRun().size) {
+        // Smaller text moved off its line, as LibreOffice writes them: a script, which the layout makes smaller.
+        style.script = props.position;
+        style.size = props.size / 0.65f;
+    }
     style.color = props.color;
     style.fill = props.fill;
     uint64_t hash = Mix(Mix(Mix(0, style.family), style.size), style.color);

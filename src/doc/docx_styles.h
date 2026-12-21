@@ -40,11 +40,12 @@ bool ForEachChild(XmlReader& xml, Each&& each) {
 struct RunProps {
     enum : uint32_t {
         kFamily = 1, kSize = 2, kBold = 4, kItalic = 8, kUnderline = 16, kStrike = 32, kColor = 64, kFill = 128,
-        kScript = 256, kCaps = 512, kHidden = 1024, kCode = 2048,
+        kScript = 256, kCaps = 512, kHidden = 1024, kCode = 2048, kPosition = 4096,
     };
     uint32_t has = 0;
     uint16_t family = 0;       // Styles::families
     int8_t script = 0;
+    int8_t position = 0;       // raised by hand (1) or lowered (-1)
     bool bold = false, italic = false, underline = false, strike = false, caps = false, hidden = false, code = false;
     float size = 10;
     Color color = kBlack;
