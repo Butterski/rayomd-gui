@@ -40,9 +40,9 @@ pages are an editor too: click on them and write, and the Markdown follows. Word
 the same way, as Markdown.
 
 It runs on its own small toolkit, drawn by its own software renderer: on Linux the program needs only
-the C library, on Windows only system DLLs. The previews are the exports: the bytes the engine just
-built in memory, drawn by the app's own PDF renderer, EPUB reader and Word layout, not by a browser or
-an office suite.
+the C library, on Windows only system DLLs. The previews are the exports themselves: what the engine
+just built in memory, drawn by the app's own PDF renderer, EPUB reader and Word layout, not by a browser
+or an office suite.
 
 ## Highlights
 
@@ -74,8 +74,8 @@ apps. 23 Omarchy themes are built in for other desktops.
 <td valign="top">
 
 ### Small
-A **1.5 MB** Linux download and a 1.9 MB Windows download. No browser engine, toolkit or runtime
-to install.
+A **2.1 MB** Linux download and a 2.5 MB Windows download, with the three viewers. No browser engine,
+toolkit or runtime to install.
 
 </td>
 <td valign="top">
@@ -156,11 +156,11 @@ Windows and the tests: [Building](#building).
 
 </details>
 
-| Package | Size, 1.3.4 | For |
+| Package | Size, 2.0.0 | For |
 |---|---:|---|
-| `rayomd-gui-<version>-1-x86_64.pkg.tar.zst` | 1,624 KB | Omarchy and Arch Linux: `pacman -U` |
-| `rayomd-gui-<version>-linux-x64.tar.gz` | 1,534 KB | Linux with glibc 2.34 or newer: the program, its menu entry and icons |
-| `rayomd-gui-<version>-windows-x64.zip` | 1,935 KB | Windows x64: one `rayomd-gui.exe` |
+| `rayomd-gui-<version>-1-x86_64.pkg.tar.zst` | 2,190 KB | Omarchy and Arch Linux: `pacman -U` |
+| `rayomd-gui-<version>-linux-x64.tar.gz` | 2,120 KB | Linux with glibc 2.34 or newer: the program, its menu entry and icons |
+| `rayomd-gui-<version>-windows-x64.zip` | 2,420 KB | Windows x64: one `rayomd-gui.exe` |
 
 <p align="right"><a href="#readme-top">back to top ↑</a></p>
 
@@ -184,8 +184,8 @@ made it, and what you type while a build runs goes into the next one.
   number of pages and nearly all the same line breaks, most lines within half a point.
 
 The two panes stay together. A click in the editor shows its line in the preview, marked for a
-moment by a bar beside it, and a double click on a page puts the caret on the Markdown line that
-made it. With *Sync scrolling* (on by default, in the options' Interface section), scrolling
+moment by a bar beside it, and a double click on a PDF or EPUB page puts the caret on the Markdown line
+that made it; a Word page has the caret itself. With *Sync scrolling* (on by default, in the options' Interface section), scrolling
 either pane brings the other to the same place.
 
 The Markdown shows in the theme's colours as you type: headings, list, quote and table markers,
@@ -215,7 +215,7 @@ never over an existing file, and linked at the caret.
 |---|---|
 | `Ctrl+O` / `Ctrl+N` | Open / new document |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
-| `Ctrl+E` / `Ctrl+Shift+E` | Export (PDF, EPUB or DOCX, as the options say) / export to another file |
+| `Ctrl+E` / `Ctrl+Shift+E` | Export (PDF, EPUB or DOCX, whichever is shown) / export to another file |
 | `Ctrl+,` | Show or hide the options |
 | `Ctrl+I` | Insert a page break, table, callout, diagram, math, code, front matter… at the caret |
 | `Enter` / `Shift+Enter` | New line, continuing a list or quote / plain new line |
@@ -223,7 +223,7 @@ never over an existing file, and linked at the caret.
 | `Up`, `Down`, `Enter`, `Esc` | Move in, pick from, close the list at the caret |
 | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Editor text size up, down, back (`Ctrl+0` also resets the preview zoom) |
 | `Ctrl+wheel` | Zoom the preview |
-| Double click on a page | Put the editor's caret on the line it shows |
+| Double click on a PDF or EPUB page | Put the editor's caret on the line it shows |
 | `Ctrl+Q` | Quit |
 
 Every action that would lose unsaved text asks first. Files dropped on the window open: `.md`,
@@ -245,9 +245,9 @@ With DOCX chosen, click on the page and write. What you type is what shows: a `*
 that character, escaped in the Markdown only where it would be read as syntax. Everything else is an
 edit of the Markdown as well, as small as it can be, in the same undo history as the editor's.
 
-- **Paragraphs:** Enter splits and Backspace joins them, continues lists and quotes, numbers items
-  again, leaves a list on an empty item. `Shift+Enter` breaks the line. In a table, `Tab` goes to the
-  next cell and past the last one adds a row.
+- **Paragraphs:** Enter splits them and Backspace joins them. Enter also continues lists and quotes,
+  renumbers the items after it, and on an empty item ends the list. `Shift+Enter` breaks the line. In a
+  table, `Tab` goes to the next cell and, past the last one, adds a row.
 - **Blocks as you type them:** `# `, `- `, `1. `, `> ` and `[ ] ` at the start of a paragraph become
   what they mean in Markdown, `---` and ```` ``` ```` with Enter too.
 - **Formatting:** the tools above the page and their keys: paragraph style, bold, italic, underline,
