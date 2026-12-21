@@ -3,12 +3,14 @@
 // <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few
 // export variants), the font programs embedded in them plus two system fonts, the JPEG test
 // data and the JPEGs inside the PDFs, the bundled Omarchy themes and the theme fixtures,
-// fontconfig files, a settings file, Markdown for the editor's helpers, the XKB keymaps and
-// Compose fixture, D-Bus messages built with our encoder, and Wayland event streams for every
-// event of every object FuzzWlWire makes.
+// an EPUB and a DOCX the engine builds, pictures of every type, fontconfig files, a settings file,
+// Markdown for the editor's helpers, the XKB keymaps and Compose fixture, D-Bus messages built with
+// our encoder, and Wayland event streams for every event of every object FuzzWlWire makes.
 #include "harness.h"
 
+#include "common/crc32.h"
 #include "common/file_io.h"
+#include "core/flate.h"
 #include "pdf/reader.h"
 #include "platform/linux/dbus_wire.h"
 #include "platform/linux/wl_wire.h"
@@ -282,6 +284,96 @@ void Wayland() {
     Write("wl_wire", "all", std::string(1, static_cast<char>(allFds)) + all);
 }
 
+// A PNG whose rows, every pass of them when interlaced, are all zero but for a run of `value`.
+std::string Png(uint32_t width, uint32_t height, int depth, int color, bool interlaced, char value) {
+    const auto put32 = [](std::string& out, uint32_t v) {
+        for (int shift = 24; shift >= 0; shift -= 8) out += static_cast<char>(v >> shift & 0xFF);
+    };
+    const uint32_t channels = color == 2 ? 3 : color == 4 ? 2 : color == 6 ? 4 : 1;
+    static constexpr uint32_t kPasses[8][4] = {{0, 0, 1, 1}, {0, 0, 8, 8}, {4, 0, 8, 8}, {0, 4, 4, 8},
+                                               {2, 0, 4, 4}, {0, 2, 2, 4}, {1, 0, 2, 2}, {0, 1, 1, 2}};
+    std::string raw;
+    for (int pass = interlaced ? 1 : 0; pass < (interlaced ? 8 : 1); pass++) {
+        const uint32_t* const p = kPasses[pass];
+        const uint32_t columns = (width + p[2] - 1 - p[0]) / p[2], rows = (height + p[3] - 1 - p[1]) / p[3];
+        const size_t bytes = (static_cast<size_t>(columns) * channels * static_cast<uint32_t>(depth) + 7) / 8;
+        for (uint32_t y = 0; y < rows && columns != 0; y++) {
+            raw += static_cast<char>(y % 5);   // every filter
+            raw.append(bytes - bytes / 2, '\0').append(bytes / 2, value);
+        }
+    }
+    std::vector<uint8_t> packed(RayoMd::Flate::ZlibBound(raw.size()));
+    RayoMd::Flate::Scratch scratch;
+    packed.resize(RayoMd::Flate::ZlibCompress(raw, packed.data(), scratch));
+    std::string out("\x89PNG\r\n\x1A\n", 8);
+    const auto chunk = [&](const char* type, const std::string& body) {
+        put32(out, static_cast<uint32_t>(body.size()));
+        const size_t at = out.size();
+        out += type;
+        out += body;
+        put32(out, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(out.data()) + at, out.size() - at));
+    };
+    std::string header;
+    put32(header, width);
+    put32(header, height);
+    for (const int v : {depth, color, 0, 0, interlaced ? 1 : 0}) header += static_cast<char>(v);
+    chunk("IHDR", header);
+    if (color == 3) {
+        std::string palette;   // a colour for each index the filters can add up to
+        for (int i = 0; i < 3 << depth; i++) palette += static_cast<char>(i * 85);
+        chunk("PLTE", palette);
+    }
+    if (color == 3 || color == 0) chunk("tRNS", std::string("\0\1", 2));
+    chunk("IDAT", std::string(packed.begin(), packed.end()));
+    chunk("IEND", {});
+    return out;
+}
+
+// A 5 x 9 frame on an 8 x 10 screen, its codes three bits: literals of the colours 0 to 3, the table
+// cleared before the codes grow.
+std::string Gif(bool interlaced, bool transparent) {
+    std::string out("GIF89a\x08\0\x0A\0\x81\0\0\0\0\0\xFF\0\0\0\xFF\0\0\0\xFF", 25);
+    if (transparent) out += std::string("\x21\xF9\x04\x01\0\0\x02\0", 8);
+    out += std::string("\x2C\x01\0\x01\0\x05\0\x09\0", 9) + static_cast<char>(interlaced ? 0x40 : 0) + '\x02';
+    std::string codes;
+    uint32_t buffer = 0;
+    unsigned count = 0;
+    const auto put = [&](uint32_t code) {
+        buffer |= code << count;
+        for (count += 3; count >= 8; count -= 8, buffer >>= 8) codes += static_cast<char>(buffer & 0xFF);
+    };
+    for (uint32_t i = 0; i < 45; i++) {
+        if (i % 2 == 0) put(4);
+        put(i * 7 / 3 % 4);
+    }
+    put(5);
+    codes += static_cast<char>(buffer & 0xFF);
+    out += static_cast<char>(codes.size());
+    return out + codes + '\0' + '\x3B';
+}
+
+// Packages the engine builds, and pictures: the JPEG test data, PNGs of every kind, GIFs, an SVG.
+void Packages(const fs::path& source) {
+    const std::string markdown =
+        "---\ntitle: Seeds & \"parts\"\n---\n# One\n\nText *and* **bold** `code` [link](https://example.com), $x^2$.[^1]\n\n"
+        "- a\n- [x] b\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```c\nint a;\n```\n\n$$\\frac{1}{2}$$\n\n[^1]: A note.\n";
+    std::string bytes;
+    if (TinyPdf::BuildEpub(markdown, TinyPdf::PdfOptions(), bytes).Ok()) Write("package", "small.epub", bytes);
+    if (TinyPdf::BuildDocx(markdown, TinyPdf::PdfOptions(), bytes).Ok()) Write("package", "small.docx", bytes);
+
+    CopyDir("picture", source / "tests/data/jpeg", ".jpg");
+    static constexpr int kKinds[][2] = {{0, 1}, {0, 8}, {0, 16}, {2, 8}, {2, 16}, {3, 2}, {3, 8}, {4, 8}, {6, 8}, {6, 16}};
+    for (const auto& kind : kKinds) {
+        for (const bool interlaced : {false, true}) {
+            const std::string name = std::to_string(kind[0]) + "-" + std::to_string(kind[1]) + (interlaced ? "-adam7.png" : ".png");
+            Write("picture", name, Png(19, 11, kind[1], kind[0], interlaced, kind[0] == 3 ? '\1' : '\x5A'));
+        }
+    }
+    Write("picture", "plain.gif", Gif(false, false));
+    Write("picture", "interlaced.gif", Gif(true, true));
+    Write("picture", "drawing.svg", "<?xml version=\"1.0\"?><!-- a --><!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -299,6 +391,7 @@ int main(int argc, char** argv) {
         const std::string bytes = Read(font);
         if (!bytes.empty()) Write("font", fs::path(font).filename().string(), bytes);
     }
+    Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");
     Write("settings", "settings.ini",
