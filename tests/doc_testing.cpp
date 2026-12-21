@@ -264,7 +264,7 @@ struct Dumper {
     }
 
     void AddParagraph(const Chunk& chunk, const Paragraph& p, size_t markup, std::unordered_map<uint32_t, uint32_t>& numbers) {
-        Add("p @%zu ", markup + p.markup);
+        Add("p @%u ", static_cast<unsigned>(markup + p.markup));
         AddParagraphStyle(p.style);
         if (p.list != kNone) {
             const ListDefinition& list = (chunk.lists.empty() ? flow.lists : chunk.lists)[p.list];
@@ -354,7 +354,7 @@ std::string DumpFlow(const Flow& flow) {
     for (size_t i = 0; i < flow.chunks.size(); i++) {
         if (sheet < flow.sheets.size() && flow.sheets[sheet] == i) {
             dumper.EndSheet();
-            dumper.Add("sheet %zu\n", sheet++);
+            dumper.Add("sheet %u\n", static_cast<unsigned>(sheet++));
         }
         dumper.AddChunk(*flow.chunks[i], flow.chunkMarkup[i]);
     }

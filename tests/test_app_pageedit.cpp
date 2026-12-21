@@ -9,6 +9,8 @@
 #include "ui/texteditor.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <iterator>
 #include <random>
 #include <string>
 #include <string_view>
@@ -123,6 +125,55 @@ public:
             }
         }
         return out;
+    }
+
+    // The page's paragraphs: what each is and its text, spaces of any number as one, none at its ends; the
+    // caret's paragraph and how much of its text is before the caret.
+    struct Model {
+        std::vector<std::string> kinds, texts;
+        size_t paragraph = 0, at = 0;
+        bool caret = false, selected = false;
+        std::string All() const {
+            std::string all;
+            for (const std::string& text : texts) all += text + "\n";
+            return all;
+        }
+    };
+    Model Read() const {
+        Model model;
+        const rgui::doc::PageMap& map = *page.Map();
+        const rgui::doc::Layout& layout = map.Of();
+        const TextPosition caret = page.Caret();
+        for (uint32_t part = 0; part < layout.parts.size(); part++) {
+            const rgui::doc::Chunk& chunk = *layout.parts[part]->chunk;
+            for (uint32_t i = 0; i < chunk.paragraphs.size(); i++) {
+                const rgui::doc::Paragraph& p = chunk.paragraphs[i];
+                const rgui::doc::ParagraphStyle& style = layout.flow->styles->paragraphs[p.style];
+                if (!p.sourced && p.textBegin == p.textEnd) continue;
+                std::string kind = std::to_string(static_cast<int>(style.role)) + "." + std::to_string(style.level);
+                if (p.item) kind += layout.flow->lists[p.list].levels[p.listLevel].ordered ? " number" : " bullet";
+                if (p.task) kind += " task";
+                std::string text;
+                for (uint32_t at = p.textBegin; at <= p.textEnd; at++) {
+                    if (caret == TextPosition{part, i, at}) {
+                        model.caret = true;
+                        model.paragraph = model.texts.size();
+                        model.at = text.size();
+                    }
+                    if (at == p.textEnd) break;
+                    if (chunk.text.compare(at, 3, PageEditor::kGhost) == 0) {
+                        at += 2;
+                        continue;
+                    }
+                    text += chunk.text[at];
+                }
+                model.kinds.push_back(kind);
+                model.texts.push_back(text);
+            }
+        }
+        TextPosition a, b;
+        model.selected = page.Selection(a, b);
+        return model;
     }
 
     rgui::ui::TextEditor editor;
@@ -274,4 +325,134 @@ RGUI_TEST("app.pageedit.moving") {
     CHECK_EQ(Rig("one two\x01").Press(Key::Left, kCtrl | kShift).Page(), "one [two]");
     CHECK_EQ(Rig("| a\x01 | b |\n|---|---|\n| c | d |").Press(Key::Tab).Page(), "a\n|b\nc\nd");
     CHECK_EQ(Rig("| a | b |\n|---|---|\n| c | d\x01 |").Press(Key::Tab).Type("e").Markdown(), "| a | b |\n|---|---|\n| c | d |\n| e |  |");
+}
+
+// Random keys on documents of every kind of block. What a key did to the page is held against the page before
+// it: a letter typed shows where the caret was and changes nothing else, Backspace takes the character before the
+// caret, a style changes no text; undoing everything gives the document back.
+RGUI_TEST("app.pageedit.random") {
+    static const char* const kDocuments[] = {
+        "Plain text of one paragraph.",
+        "# Title\n\nA **bold** word, *some* text and `code`.\n\n- one\n- two **b**\n  - in *it*\n\n1. first\n2. second\n",
+        "> A quote with [a link](https://x.y) and ~~this~~.\n>\n> Its second part.\n\nAfter it.\n",
+        "| a | b **c** |\n|---|---|\n| d | `e` |\n\nText\nover two lines.\n",
+        "```c\nint x;\n\nreturn;\n```\n\n- [ ] open\n- [x] done\n\n---\n\nEnd <u>under</u> x\\*y &amp; z.\n",
+        "***Both*** and **a *b* c** then _d_ __e__ [f **g**](h) i.\n\nSetext\n======\n\nLast.\n",
+        "- a\n\n  more of a\n\n- b\n  > in b\n\n10. ten\n11. eleven\n\n#### Deep ####\n",
+    };
+    static const char* const kTyped[] = {"a", "b", "Z", "7", " ", "*", "_", "`", "[", "]", "(", ")", "<", ">", "&", "~", "#", "-", "+", ".", "!", "|", "\\", "$", ":", "=", "\xC5\xBC", "\xE4\xB8\xAD"};
+    const char* env = std::getenv("RGUI_PAGEEDIT_SEEDS");
+    const unsigned seeds = env ? static_cast<unsigned>(std::atoi(env)) : 40;
+    const char* only = std::getenv("RGUI_PAGEEDIT_SEED");
+    int failures = 0;
+    for (unsigned seed = only ? static_cast<unsigned>(std::atoi(only)) : 0; seed < (only ? static_cast<unsigned>(std::atoi(only)) + 1 : seeds) && failures < 10; seed++) {
+        std::mt19937 rng(seed);
+        const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
+        const std::string start = kDocuments[seed % std::size(kDocuments)];
+        Rig rig(start, seed % 5 == 4);
+        std::string log;
+        const auto fail = [&](const char* what, const Rig::Model& before, const std::string& markdown) {
+            failures++;
+            std::printf("app.pageedit.random seed %u: %s\n  keys:%s\n  before: %s\n  after:  %s\n  markdown before: %s\n  markdown after:  %s\n", seed, what, log.c_str(),
+                        before.All().c_str(), rig.Read().All().c_str(), markdown.c_str(), rig.Markdown().c_str());
+        };
+        const auto collapsed = [](std::string text) {
+            std::string out;
+            for (const char c : text) {
+                if ((c == ' ' || c == '\n') && (out.empty() || out.back() == ' ')) continue;
+                out += c == '\n' ? ' ' : c;
+            }
+            while (!out.empty() && out.back() == ' ') out.pop_back();
+            return out;
+        };
+        for (int step = 0; step < 40; step++) {
+            const Rig::Model before = rig.Read();
+            const std::string markdown = rig.Markdown();
+            const size_t what = pick(100);
+            if (what < 45) {
+                const std::string typed = kTyped[pick(std::size(kTyped))];
+                log += " '" + typed + "'";
+                rig.Type(typed);
+                const Rig::Model after = rig.Read();
+                if (!before.caret || before.selected) continue;
+                std::vector<std::string> wanted = before.texts;
+                std::string& text = wanted[before.paragraph];
+                text.insert(before.at, typed);
+                bool same = after.texts.size() == wanted.size();
+                for (size_t i = 0; same && i < wanted.size(); i++) same = collapsed(after.texts[i]) == collapsed(wanted[i]);
+                // A space can make a block of what is before it.
+                const bool block = typed == " " && after.kinds.size() == before.kinds.size() && after.kinds[before.paragraph] != before.kinds[before.paragraph];
+                if (!same && !block) {
+                    fail("the typed text is not what shows", before, markdown);
+                    break;
+                }
+                if (after.caret && (after.paragraph != before.paragraph || (!block && collapsed(after.texts[after.paragraph].substr(0, after.at)) != collapsed(text.substr(0, before.at + typed.size()))))) {
+                    fail("the caret is not behind the typed text", before, markdown);
+                    break;
+                }
+            } else if (what < 60) {
+                log += " Back";
+                rig.Press(Key::Backspace);
+                const Rig::Model after = rig.Read();
+                if (before.caret && !before.selected && before.at > 0) {
+                    std::vector<std::string> wanted = before.texts;
+                    std::string& text = wanted[before.paragraph];
+                    size_t from = before.at - 1;
+                    while (from > 0 && (static_cast<unsigned char>(text[from]) & 0xC0) == 0x80) from--;
+                    text.erase(from, before.at - from);
+                    bool same = after.texts.size() == wanted.size();
+                    for (size_t i = 0; same && i < wanted.size(); i++) same = collapsed(after.texts[i]) == collapsed(wanted[i]);
+                    if (!same) {
+                        fail("Backspace did not take the character before the caret", before, markdown);
+                        break;
+                    }
+                }
+            } else if (what < 66) {
+                log += " Enter";
+                rig.Press(Key::Enter);
+                std::string a, b;
+                for (const char c : before.All()) a += c == '\n' || c == ' ' ? "" : std::string(1, c);
+                for (const char c : rig.Read().All()) b += c == '\n' || c == ' ' ? "" : std::string(1, c);
+                if (!before.selected && a != b && a.find("---") == std::string::npos && a.find("```") == std::string::npos && a.find("***") == std::string::npos && a.find("___") == std::string::npos) {
+                    fail("Enter changed the text", before, markdown);
+                    break;
+                }
+            } else if (what < 86) {
+                static const Key kMoves[] = {Key::Left, Key::Right, Key::Up, Key::Down, Key::Home, Key::End};
+                const Key key = kMoves[pick(std::size(kMoves))];
+                const uint8_t mods = static_cast<uint8_t>((pick(3) == 0 ? kShift : 0) | (pick(4) == 0 && key != Key::Up && key != Key::Down ? kCtrl : 0));
+                log += " Move" + std::to_string(static_cast<int>(key) - static_cast<int>(Key::Left)) + (mods & kShift ? "s" : "") + (mods & kCtrl ? "c" : "");
+                for (size_t n = pick(6) + 1; n > 0; n--) rig.Press(key, mods);
+                if (rig.Markdown() != markdown) {
+                    fail("moving changed the document", before, markdown);
+                    break;
+                }
+            } else if (what < 93) {
+                static const Key kStyles[] = {Key::B, Key::I, Key::U};
+                const Key key = kStyles[pick(std::size(kStyles))];
+                log += std::string(" Style") + (key == Key::B ? "B" : key == Key::I ? "I" : "U");
+                rig.Press(key, kCtrl);
+                const Rig::Model after = rig.Read();
+                if (after.texts.size() != before.texts.size() || collapsed(before.All()) != collapsed(after.All())) {
+                    fail("a style changed the text", before, markdown);
+                    break;
+                }
+            } else {
+                static const Key kOther[] = {Key::Delete, Key::Tab, Key::Digit1, Key::Digit7, Key::Digit8, Key::Digit9};
+                const Key key = kOther[pick(std::size(kOther))];
+                const uint8_t mods = key == Key::Delete || key == Key::Tab ? static_cast<uint8_t>(pick(3) == 0 && key == Key::Tab ? kShift : 0)
+                                     : key == Key::Digit1 ? kCtrl : static_cast<uint8_t>(kCtrl | kShift);
+                log += " Key" + std::to_string(static_cast<int>(key));
+                rig.Press(key, mods);
+            }
+            if (!rig.page.Current()) {
+                fail("the page did not come up to date", before, markdown);
+                break;
+            }
+        }
+        for (int i = 0; i < 400 && rig.editor.Undo(); i++) {
+        }
+        CHECK_EQ(rig.Markdown(), start);
+    }
+    CHECK_EQ(failures, 0);
 }

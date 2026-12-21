@@ -913,7 +913,7 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
     if (flow && count > 0) {
         const float pointPx = pageW / static_cast<float>(PageWidthPt(0));
         const uint64_t revision = editor_.Revision(), moves = flow_->Page().Moves();
-        const bool follow = flow_->Keys(ctx, rect.h / pointPx);
+        const bool follow = flow_->Keys(ctx, rect, rect.h / pointPx);
         if (editor_.Revision() != revision || flow_->Page().Moves() != moves) leader_ = ScrollLeader::Preview;
         int page = 0;
         float top = 0, height = 0;

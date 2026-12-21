@@ -43,8 +43,8 @@ public:
 
     // ---- a frame ----
     // The keys, text and clipboard for the page while it has the focus, before the pages are laid out in the
-    // pane. True when the caret should be brought into view.
-    bool Keys(ui::Context& ctx, float viewPoints);
+    // pane, `viewPoints` high at their scale. True when the caret should be brought into view.
+    bool Keys(ui::Context& ctx, ui::RectF pane, float viewPoints);
     // The pages of the pane as they are drawn now, and the pane.
     struct PageRect {
         int page = 0;

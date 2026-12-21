@@ -65,6 +65,35 @@ constexpr Before kBefore[] = {
 // two runs: the destructor waited for the build to end).
 constexpr double kQuitBefore = 265;
 
+// Types `keystrokes` characters where the focus is, each once the preview shows the text before it; the time
+// from the key to that, and the UI thread's part of it.
+bool TypeSettled(rgui::test::AppHarness& h, int keystrokes, std::vector<double>& latency, std::vector<double>& uiTime) {
+    rgui::MainWindow& w = h.Window();
+    for (int k = 0; k < keystrokes; k++) {
+        const auto start = Clock::now();
+        double busy = 0;
+        rgui::InputEvent key;
+        key.type = rgui::InputEvent::Type::Text;
+        key.text = "x";
+        h.app->OnInput(key);
+        h.Frame();
+        busy += MsBetween(start, Clock::now());
+        bool settled = false;
+        while (!(settled = w.PreviewSettled() && w.ShownGeneration() == w.RequestedGeneration())) {
+            if (MsBetween(start, Clock::now()) > 60000) break;
+            if (h.platform.frameRequests == h.framesSeen) h.platform.WaitForWork(100);
+            const auto stepStart = Clock::now();
+            h.Step();
+            busy += MsBetween(stepStart, Clock::now());
+        }
+        CHECK(settled);
+        if (!settled) return false;
+        latency.push_back(MsBetween(start, Clock::now()));
+        uiTime.push_back(busy);
+    }
+    return true;
+}
+
 RGUI_TEST("bench.preview_latency") {
     if (!rgui::test::HaveFonts()) {
         std::printf("skip bench.preview_latency: DejaVu Sans Mono not installed\n");
@@ -104,28 +133,7 @@ RGUI_TEST("bench.preview_latency") {
         w.Editor().Select(title, title);
 
         std::vector<double> latency, uiTime;
-        for (int k = 0; k < row.keystrokes; k++) {
-            const auto start = Clock::now();
-            double busy = 0;
-            rgui::InputEvent key;
-            key.type = rgui::InputEvent::Type::Text;
-            key.text = "x";
-            h.app->OnInput(key);
-            h.Frame();
-            busy += MsBetween(start, Clock::now());
-            bool settled = false;
-            while (!(settled = w.PreviewSettled() && w.ShownGeneration() == w.RequestedGeneration())) {
-                if (MsBetween(start, Clock::now()) > 60000) break;
-                if (h.platform.frameRequests == h.framesSeen) h.platform.WaitForWork(100);
-                const auto stepStart = Clock::now();
-                h.Step();
-                busy += MsBetween(stepStart, Clock::now());
-            }
-            CHECK(settled);
-            if (!settled) return;
-            latency.push_back(MsBetween(start, Clock::now()));
-            uiTime.push_back(busy);
-        }
+        if (!TypeSettled(h, row.keystrokes, latency, uiTime)) return;
         CHECK_EQ(w.Editor().Text().substr(title - 6, 6 + static_cast<size_t>(row.keystrokes)),
                  "Report" + std::string(static_cast<size_t>(row.keystrokes), 'x'));
         const Before* before = nullptr;
@@ -151,6 +159,60 @@ RGUI_TEST("bench.preview_latency") {
             h.app.reset();
             std::printf("  quit with the preview build of the %d copies in flight: before %.1f ms, after %.1f ms\n",
                         row.copies, kQuitBefore, MsBetween(start, Clock::now()));
+        }
+    }
+}
+
+// The same for the EPUB and the DOCX preview, typed into the editor and, for a DOCX, on its page.
+RGUI_TEST("bench.flow_latency") {
+    if (!rgui::test::HaveFonts()) {
+        std::printf("skip bench.flow_latency: DejaVu Sans Mono not installed\n");
+        return;
+    }
+    std::string tester;
+    CHECK(RayoMd::File::ReadAll(fs::u8path(rgui::test::TesterPath()), 1u << 20, tester));
+#if defined(__SANITIZE_ADDRESS__) || defined(RGUI_HAS_ASAN)
+    const Row rows[] = {{1, 5}, {8, 5}};
+#else
+    const Row rows[] = {{1, 100}, {8, 100}, {70, 40}, {700, 20}};
+#endif
+    struct Way {
+        const char* name;
+        const char* settings;
+        bool page;
+    };
+    const Way ways[] = {{"EPUB, editor", "ui.theme=tokyo-night\nexport.format=1\n", false},
+                        {"DOCX, editor", "ui.theme=tokyo-night\nexport.format=2\n", false},
+                        {"DOCX, page", "ui.theme=tokyo-night\nexport.format=2\n", true}};
+    std::printf("bench.flow_latency: keystroke -> preview current (real clock, real threads)\n");
+    std::printf("  %-13s %7s %10s %6s %4s | %15s | %15s\n", "", "copies", "bytes", "pages", "n", "p50 / p99 ms", "UI ms p50 / p99");
+    for (const Way& way : ways) {
+        for (const Row& row : rows) {
+            rgui::test::AppHarness h("flow", "bench-preview-latency");
+            std::string text;
+            for (int i = 0; i < row.copies; i++) text += tester;
+            const fs::path file = h.dir / "doc.md";
+            CHECK(RayoMd::File::WriteAll(file, text));
+            h.platform.UseRealClock();
+            h.Start(way.settings, file.u8string());
+            if (!h.Settle(120000)) {
+                CHECK(false);
+                return;
+            }
+            rgui::MainWindow& w = h.Window();
+            const size_t title = text.find('\n');
+            w.Editor().Select(title, title);
+            if (way.page) {
+                const rgui::ui::RectF at = w.OnScreen(0, 100, 60);
+                h.Click(at.x, at.y);
+                h.KeyDown(rgui::Key::End);
+                CHECK(h.Settle());
+            }
+            std::vector<double> latency, uiTime;
+            if (!TypeSettled(h, row.keystrokes, latency, uiTime)) return;
+            CHECK_EQ(w.Editor().Buffer().Size(), text.size() + static_cast<size_t>(row.keystrokes));
+            std::printf("  %-13s %7d %10zu %6d %4d | %6.1f / %6.1f | %6.2f / %6.2f\n", way.name, row.copies, text.size(), w.Flow().PageCount(),
+                        row.keystrokes, Percentile(latency, 0.5), Percentile(latency, 0.99), Percentile(uiTime, 0.5), Percentile(uiTime, 0.99));
         }
     }
 }

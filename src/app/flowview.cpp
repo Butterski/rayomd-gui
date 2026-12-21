@@ -55,7 +55,7 @@ void FlowView::SetLayout(std::shared_ptr<const doc::Layout> layout, std::shared_
     map_ = std::move(map);
 }
 
-bool FlowView::Keys(ui::Context& ctx, float viewPoints) {
+bool FlowView::Keys(ui::Context& ctx, ui::RectF pane, float viewPoints) {
     id_ = ctx.MakeId("##flowpage");
     page_.Sync(&ctx);
     if (!layout_ || !layout_->flow->paged) return false;
@@ -95,6 +95,8 @@ bool FlowView::Keys(ui::Context& ctx, float viewPoints) {
         }
     }
     if (page_.Moves() != moves) follow_ = true;
+    // Text input stays on while the caret is out of view; DrawPage tells its place.
+    ctx.SetTextInputRect({pane.x, pane.y, 1, 16});
     if (!follow_ || !page_.Current()) return false;
     follow_ = false;
     return true;
@@ -243,8 +245,8 @@ void FlowView::DrawPage(ui::Context& ctx, int index, ui::RectF rect) {
                 // The input method's text, not in the document yet, over the line.
                 const float size = line.baseline * 0.9f * scale / static_cast<float>(ctx.Scale());
                 const float width = ctx.TextWidth(preedit_, size);
-                ctx.FillRect({where.x, where.y, width, where.h}, colors.windowBackground);
-                ctx.DrawText(preedit_, where.x, where.y + where.h * 0.78f, size, colors.text);
+                ctx.FillRect({where.x, where.y, width, where.h}, ui::Rgba{255, 255, 255, 255});
+                ctx.DrawText(preedit_, where.x, where.y + where.h * 0.78f, size, ui::Rgba{0, 0, 0, 255});
                 ctx.FillRect({where.x, where.Bottom() - 1, width, 1}, colors.accent);
                 const std::string_view before(preedit_.data(), preeditCursor_ >= 0 ? std::min<size_t>(preedit_.size(), static_cast<size_t>(preeditCursor_)) : preedit_.size());
                 after += ctx.TextWidth(before, size);

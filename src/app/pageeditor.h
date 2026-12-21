@@ -110,9 +110,11 @@ private:
     };
 
     void Do(Event event, ui::Context* ctx);
+    void Settle();
     bool Waiting(Event event);      // puts it in the queue when it cannot be done now
     void Take();                    // the caret, the selection and what is around them from the editor and the map
     void MoveTo(const Position& to, bool extend, float x = -1);
+    bool SourceBetween(const Position& from, const Position& to, size_t& begin, size_t& end) const;
     bool Find(const Position& p, Paragraph& out) const;
     Position ParagraphStart(const Position& p) const;
     bool NextParagraph(const Position& p, Position& next) const;
@@ -128,17 +130,22 @@ private:
     void EraseRange(const Position& from, const Position& to);
     bool RemoveMarker(const Paragraph& p);
     void Join(const Paragraph& first, const Paragraph& second);
-    void SplitAt(const Paragraph& p, const std::string& between);
+    void SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits = {});
     void PasteNow(std::string text);
+    void PasteSpans(const Paragraph& p, const std::vector<doc::InlineSpan>& copied);
+    void PasteBlocks(const Paragraph& p, std::string_view text);
+    static std::string Paragraphs(std::string_view text);
     void CopySelection(ui::Context& ctx);
     void ToggleNow(Style style);
     void SetNow(Block block);
     void SetLinkNow(std::string_view target);
     bool Indent(bool outdent);
 
+    std::string TextOf(const Paragraph& p, uint32_t from, uint32_t to) const;
     std::vector<doc::InlineSpan> Spans(const Paragraph& p, uint32_t from, uint32_t to) const;
     // The Markdown of a paragraph's content with [from, to) of its text replaced by nothing or styled anew.
     std::string Written(const std::vector<doc::InlineSpan>& spans, const Paragraph& p) const;
+    std::string Written(std::vector<doc::InlineSpan> before, std::vector<doc::InlineSpan> after, const Paragraph& p, size_t& caret) const;
     bool Styled(const Position& p, uint32_t at, Style style) const;
     std::string Copy(size_t begin, size_t end) const { return editor_.Buffer().Copy(begin, end - begin); }
     size_t LineStart(size_t at) const;
@@ -177,8 +184,11 @@ private:
     // "**a b|**".
     size_t heldAt_ = doc::kNoSource;
     std::string held_;
-    // What was copied last: as text, and as Markdown.
+    // What was copied last: as text; for a paste on the page, a paragraph's text in its styles, or paragraphs
+    // as Markdown, or whether it is code.
     std::string copied_, copiedMarkdown_;
+    std::vector<doc::InlineSpan> copiedSpans_;
+    bool copiedCode_ = false;
 };
 
 } // namespace rgui
