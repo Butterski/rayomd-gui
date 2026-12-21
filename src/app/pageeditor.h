@@ -30,6 +30,7 @@ public:
     // What the toolbar shows of the text at the caret, or of all the selected text.
     struct State {
         bool editable = false;
+        bool styled = false;        // styles and links show there
         bool styles[5] = {};        // by Style
         bool link = false;
         Block block = Block::Body;
@@ -105,15 +106,19 @@ private:
         const doc::ParagraphStyle* style = nullptr;
         bool cell = false;
         bool code = false;
+        bool styled = false;        // shows styles and links: not code, nor a heading, whose text is all alike
         bool item = false;          // has a list marker or a task box
         bool empty = false;         // shows nothing
+        bool whole = false;         // a rule, a picture or a formula that is a block: text goes beside it
     };
 
     void Do(Event event, ui::Context* ctx);
     void Settle();
     bool Waiting(Event event);      // puts it in the queue when it cannot be done now
+    void Again(std::string text, Event::Kind kind);
     void Take();                    // the caret, the selection and what is around them from the editor and the map
-    void MoveTo(const Position& to, bool extend, float x = -1);
+    void MoveTo(Position to, bool extend, float x = -1);
+    uint32_t FirstAt(const Position& p) const;
     bool SourceBetween(const Position& from, const Position& to, size_t& begin, size_t& end) const;
     bool Find(const Position& p, Paragraph& out) const;
     Position ParagraphStart(const Position& p) const;
@@ -123,10 +128,13 @@ private:
     void TypeNow(std::string_view text);
     bool TypeStyled(std::string_view text);
     bool AutoBlock(size_t at);
-    // The Markdown that shows `text` at `at`; `back`: how many bytes before `at` it replaces.
-    std::string Written(size_t at, std::string_view text, size_t& back) const;
+    // The Markdown that shows `text` at `at`; `back`: how many bytes before `at` it replaces, `behind`: how many
+    // after it the caret is behind. Empty when the paragraph was written anew; false when the page has to be
+    // current first.
+    bool Written(size_t at, std::string_view text, std::string& written, size_t& back, size_t& behind);
     void EnterNow(bool soft);
     void EraseNow(bool forward, bool word);
+    bool EraseSelection();
     void EraseRange(const Position& from, const Position& to);
     bool RemoveMarker(const Paragraph& p);
     void Join(const Paragraph& first, const Paragraph& second);

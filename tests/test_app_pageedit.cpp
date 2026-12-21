@@ -348,7 +348,7 @@ RGUI_TEST("app.pageedit.random") {
     for (unsigned seed = only ? static_cast<unsigned>(std::atoi(only)) : 0; seed < (only ? static_cast<unsigned>(std::atoi(only)) + 1 : seeds) && failures < 10; seed++) {
         std::mt19937 rng(seed);
         const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
-        const std::string start = kDocuments[seed % std::size(kDocuments)];
+        const std::string start = kDocuments[seed % std::size(kDocuments)], rule = std::to_string(static_cast<int>(rgui::doc::Role::Rule)) + ".";
         Rig rig(start, seed % 5 == 4);
         std::string log;
         const auto fail = [&](const char* what, const Rig::Model& before, const std::string& markdown) {
@@ -368,6 +368,7 @@ RGUI_TEST("app.pageedit.random") {
         for (int step = 0; step < 40; step++) {
             const Rig::Model before = rig.Read();
             const std::string markdown = rig.Markdown();
+            if (only) std::printf("%s\n[[%s]] caret %zu\n", log.c_str(), markdown.c_str(), rig.editor.Caret());
             const size_t what = pick(100);
             if (what < 45) {
                 const std::string typed = kTyped[pick(std::size(kTyped))];
@@ -375,6 +376,11 @@ RGUI_TEST("app.pageedit.random") {
                 rig.Type(typed);
                 const Rig::Model after = rig.Read();
                 if (!before.caret || before.selected) continue;
+                // Beside a rule a paragraph starts.
+                if (before.kinds[before.paragraph].compare(0, rule.size(), rule) == 0) {
+                    if (typed != " " && (after.texts.size() != before.texts.size() + 1 || after.texts[after.paragraph] != typed)) fail("typing beside a rule starts no paragraph", before, markdown);
+                    continue;
+                }
                 std::vector<std::string> wanted = before.texts;
                 std::string& text = wanted[before.paragraph];
                 text.insert(before.at, typed);
@@ -394,7 +400,8 @@ RGUI_TEST("app.pageedit.random") {
                 log += " Back";
                 rig.Press(Key::Backspace);
                 const Rig::Model after = rig.Read();
-                if (before.caret && !before.selected && before.at > 0) {
+                const bool boxed = before.caret && before.kinds[before.paragraph].find("task") != std::string::npos;
+                if (before.caret && !before.selected && before.at > (boxed ? before.texts[before.paragraph].find(' ') + 1 : 0)) {
                     std::vector<std::string> wanted = before.texts;
                     std::string& text = wanted[before.paragraph];
                     size_t from = before.at - 1;
@@ -411,8 +418,15 @@ RGUI_TEST("app.pageedit.random") {
                 log += " Enter";
                 rig.Press(Key::Enter);
                 std::string a, b;
-                for (const char c : before.All()) a += c == '\n' || c == ' ' ? "" : std::string(1, c);
-                for (const char c : rig.Read().All()) b += c == '\n' || c == ' ' ? "" : std::string(1, c);
+                // The box of a new task is no text of the document.
+                const auto letters = [](std::string text) {
+                    for (const std::string_view box : {"\xE2\x98\x90", "\xE2\x98\x91", " ", "\n", "[]"}) {
+                        for (size_t at = text.find(box); at != std::string::npos; at = text.find(box, at)) text.erase(at, box.size());
+                    }
+                    return text;
+                };
+                a = letters(before.All());
+                b = letters(rig.Read().All());
                 if (!before.selected && a != b && a.find("---") == std::string::npos && a.find("```") == std::string::npos && a.find("***") == std::string::npos && a.find("___") == std::string::npos) {
                     fail("Enter changed the text", before, markdown);
                     break;

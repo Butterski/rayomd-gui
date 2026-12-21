@@ -779,12 +779,14 @@ void MainWindow::PageTools(ui::Context& ctx, RectF row) {
         Dirty();
         return true;
     };
+    ctx.BeginDisabled(!state.styled);
     if (tool("##bold", ui::Icon::Bold, "Bold (Ctrl+B)", state.styles[0])) page.Toggle(Style::Bold);
     if (tool("##italic", ui::Icon::Italic, "Italic (Ctrl+I)", state.styles[1])) page.Toggle(Style::Italic);
     if (tool("##underline", ui::Icon::Underline, "Underline (Ctrl+U)", state.styles[2])) page.Toggle(Style::Underline);
     if (tool("##strike", ui::Icon::Strike, "Strikethrough", state.styles[3])) page.Toggle(Style::Strike);
     if (tool("##code", ui::Icon::Code, "Code", state.styles[4])) page.Toggle(Style::Code);
     if (tool("##link", ui::Icon::Link, "Link (Ctrl+K)", state.link)) AskLink();
+    ctx.EndDisabled();
     ui::CutLeft(row, kGroupGap);
     if (tool("##bullets", ui::Icon::Bullets, "Bulleted list (Ctrl+Shift+8)", state.block == Block::Bullets)) page.Set(Block::Bullets);
     if (tool("##numbers", ui::Icon::Numbers, "Numbered list (Ctrl+Shift+7)", state.block == Block::Numbers)) page.Set(Block::Numbers);

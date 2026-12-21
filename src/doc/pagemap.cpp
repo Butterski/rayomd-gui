@@ -496,7 +496,7 @@ TextPosition PageMap::InBlock(const Source& block, uint32_t firstPart, size_t ma
         for (; paragraph != chunk.paragraphs.end() && (note || base + paragraph->markup < block.end); ++paragraph) {
             if (!paragraph->sourced) continue;
             const uint32_t index = static_cast<uint32_t>(paragraph - chunk.paragraphs.begin());
-            if (!first.Valid()) first = {part, index, paragraph->textBegin};
+            if (!first.Valid()) first = InParagraph(part, index, 0);
             if (paragraph->source > relative) return best.Valid() ? best : first;
             best = InParagraph(part, index, relative);
             if (relative <= paragraph->sourceEnd) return best;
