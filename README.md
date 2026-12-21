@@ -25,7 +25,7 @@ A native desktop app for Omarchy, Wayland desktops and Windows. No browser. No Q
 [Performance](#performance) ·
 [Building](#building)
 
-<img src="assets/screenshot-math-toc.png" alt="RayoMD GUI: the Markdown source of tester.md on the left, its PDF with a table of contents, formulas and highlighted code in the middle, the export options on the right">
+<img src="assets/screenshot-math-toc.png" alt="RayoMD GUI: the Markdown source of tester.md on the left, its PDF with a table of contents, formulas and highlighted code in the middle, the switch between PDF, EPUB and DOCX above it, the export options on the right">
 
 </div>
 
@@ -209,7 +209,7 @@ names alone); type to filter, Enter or a click picks, Escape closes. An
 image dropped on a saved document (PNG, JPEG or SVG) is copied into an `images` folder beside it,
 never over an existing file, and linked at the caret.
 
-<img src="assets/screenshot-links-images.png" alt="Links and images: the Markdown on the left, the PDF page with a photo, reference links and quotes on the right">
+<img src="assets/screenshot-epub.png" alt="The EPUB view: a note with a list, a tip, a table and a formula, its Markdown on the left, the e-book's chapter on the right">
 
 | Keys | Action |
 |---|---|
@@ -282,7 +282,7 @@ footers, comments and tracked changes stay behind.
 
 The engine's export options, in the panel on the right (`Ctrl+,`), those of the format shown:
 
-<img src="assets/screenshot-options.png" alt="A new document with the options panel: style, margins, page size, PDF theme, table of contents, page numbers, code highlighting, PDF/A-3b, PDF/UA-1, compression and the interface theme">
+<img src="assets/screenshot-options.png" alt="The options panel beside a Word document in a light theme: Markdown dialect, style, margins, page size, footnotes, theme file, contents, page breaks, code colours, diagrams, linked notes">
 
 - **Document:** the Markdown dialect (GitHub's, or Obsidian's: callouts with titles,
   `==highlights==`, `%%comments%%`, `[[wiki links]]` and `![[images]]`), style (Elegant, Modern,
