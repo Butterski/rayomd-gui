@@ -2,8 +2,8 @@
 # libFuzzer dictionary of PDF syntax and content operators (run_fuzzers.sh passes it to rgui-fuzz-pdf).
 "obj"
 "endobj"
-"stream\n"
-"\nendstream"
+"stream\x0A"
+"\x0Aendstream"
 "xref"
 "trailer"
 "startxref"
