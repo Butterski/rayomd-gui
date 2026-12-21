@@ -234,6 +234,8 @@ RGUI_TEST("app.pageedit.enter") {
     CHECK_EQ(Rig("- a\x01\n- b").Press(Key::Enter).Press(Key::Enter).Type("x").Page(), "* a\nx|\n* b");
     CHECK_EQ(Rig("1. a\x01\n2. b\n3. c").Press(Key::Enter).Type("x").Markdown(), "1. a\n2. x\n3. b\n4. c");
     CHECK_EQ(Rig("- [x] a\x01").Press(Key::Enter).Type("b").Markdown(), "- [x] a\n- [ ] b");
+    CHECK_EQ(Rig("- [x] \x01" "a").Press(Key::Enter).Markdown(), "- [ ] \n- [x] a");
+    CHECK_EQ(Rig("9. \x01" "a\n10. b").Press(Key::Enter).Type("c").Markdown(), "9. \n10. ca\n11. b");
     CHECK_EQ(Rig("> a\x01").Press(Key::Enter).Type("b").Page(), "> a\n> b|");
     CHECK_EQ(Rig("> a\x01").Press(Key::Enter).Press(Key::Enter).Type("b").Page(), "> a\nb|");
     CHECK_EQ(Rig("```\na\x01" "b\n```").Press(Key::Enter).Page(), "` a\n` |b");
@@ -344,7 +346,7 @@ RGUI_TEST("app.pageedit.random") {
     };
     static const char* const kTyped[] = {"a", "b", "Z", "7", " ", "*", "_", "`", "[", "]", "(", ")", "<", ">", "&", "~", "#", "-", "+", ".", "!", "|", "\\", "$", ":", "=", "\xC5\xBC", "\xE4\xB8\xAD"};
     const char* env = std::getenv("RGUI_PAGEEDIT_SEEDS");
-    const unsigned seeds = env ? static_cast<unsigned>(std::atoi(env)) : 40;
+    const unsigned seeds = env ? static_cast<unsigned>(std::atoi(env)) : 300;
     const char* only = std::getenv("RGUI_PAGEEDIT_SEED");
     int failures = 0;
     for (unsigned seed = only ? static_cast<unsigned>(std::atoi(only)) : 0; seed < (only ? static_cast<unsigned>(std::atoi(only)) + 1 : seeds) && failures < 10; seed++) {
@@ -394,6 +396,7 @@ RGUI_TEST("app.pageedit.random") {
                     fail("the typed text is not what shows", before, markdown);
                     break;
                 }
+                if (only) std::printf("caret from %zu.%zu to %zu.%zu, in the Markdown %zu\n", before.paragraph, before.at, after.paragraph, after.at, rig.editor.Caret());
                 if (after.caret && (after.paragraph != before.paragraph || (!block && collapsed(after.texts[after.paragraph].substr(0, after.at)) != collapsed(text.substr(0, before.at + typed.size()))))) {
                     fail("the caret is not behind the typed text", before, markdown);
                     break;

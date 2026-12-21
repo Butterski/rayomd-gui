@@ -149,6 +149,7 @@ private:
     void SetLinkNow(std::string_view target);
     bool Indent(bool outdent);
 
+    size_t EndOf(const Paragraph& p) const;
     std::string TextOf(const Paragraph& p, uint32_t from, uint32_t to) const;
     std::vector<doc::InlineSpan> Spans(const Paragraph& p, uint32_t from, uint32_t to) const;
     // The Markdown of a paragraph's content with [from, to) of its text replaced by nothing or styled anew.

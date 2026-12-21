@@ -108,7 +108,7 @@ bool StartsBlock(std::string_view line, bool below = false) {
     case '+':
     case '*':
     case '_': {
-        if (line[0] != '_' && AllBlank(line.substr(1, 1))) return true;
+        if (line[0] != '_' && line.size() > 1 && Blank(line[1])) return true;
         if (below && line[0] == '-' && AllBlank(line.substr(run('-')))) return true;
         size_t marks = 0;
         for (const char c : line) {
@@ -118,7 +118,6 @@ bool StartsBlock(std::string_view line, bool below = false) {
         return marks >= 3 && line[0] != '+';
     }
     case '=': return below && AllBlank(line.substr(run('=')));
-    case '|': return true;
     case '<': {
         // An element of its own starts a block of HTML; one that stands in text does not.
         size_t name = 1;
@@ -144,6 +143,19 @@ bool StartsBlock(std::string_view line, bool below = false) {
     size_t digits = 0;
     while (digits < line.size() && Digit(line[digits])) digits++;
     return digits <= 9 && digits < line.size() && (line[digits] == '.' || line[digits] == ')') && ends(digits + 1) && digits + 1 < line.size();
+}
+
+// Whether a whole line, its markers too, is a rule: "- --".
+bool IsRule(std::string_view line) {
+    size_t marks = 0;
+    char mark = 0;
+    for (const char c : line) {
+        if (Blank(c)) continue;
+        if (mark == 0) mark = c;
+        if (c != mark || (c != '-' && c != '*' && c != '_')) return false;
+        marks++;
+    }
+    return marks >= 3;
 }
 
 // Whether a heading's content ends in marks that would be read as its line's end.
@@ -330,8 +342,20 @@ doc::Ghost PageEditor::GhostOf() const {
     if (content == 0 || (!prefix.list && prefix.quote && content == prefix.quoteEnd)) {
         // A blank line, or one with quote markers only: a paragraph of its own between blank lines, or the line
         // after a line break.
-        const bool above = start == 0 || blankAt(LineStart(start - 1));
-        const bool below = end >= editor_.Buffer().Size() || blankAt(end + 1);
+        const auto depth = [](std::string_view of) {
+            size_t quotes = 0;
+            for (const char c : of.substr(0, ui::markdown::ParseLinePrefix(of).quoteEnd)) quotes += c == '>';
+            return quotes;
+        };
+        const std::string before = start > 0 ? Copy(LineStart(start - 1), start - 1) : std::string();
+        const bool above = start == 0 || blankAt(LineStart(start - 1)) || depth(before) < depth(line);
+        bool below = end >= editor_.Buffer().Size() || blankAt(end + 1);
+        if (!below) {
+            // Or a block that ends a paragraph above it.
+            const std::string next = Copy(end + 1, LineEnd(end + 1));
+            const std::string_view text = std::string_view(next).substr(ui::markdown::ParseLinePrefix(next).quoteEnd);
+            below = depth(next) > depth(line) || (StartsBlock(text) && text.find_first_not_of("-= \t") != std::string_view::npos);
+        }
         const bool afterBreak = start >= 3 && Copy(start - 3, start - 1) == "  ";
         if (!(above || afterBreak) || !below) return ghost;
     }
@@ -468,7 +492,8 @@ bool PageEditor::Find(const Position& p, Paragraph& out) const {
     out.code = out.style->role == doc::Role::Code || out.style->role == doc::Role::MathSource;
     out.styled = !out.code && out.style->role != doc::Role::Heading;
     out.item = paragraph.item || paragraph.task;
-    out.empty = Plain(chunk.Text(paragraph)).empty();
+    const std::string_view text = chunk.Text(paragraph);
+    out.empty = out.code ? text.empty() || text == kGhost : Plain(text).empty();
     // Nothing but a picture or a formula that is a block of its own.
     out.whole = out.style->role == doc::Role::Rule || out.style->role == doc::Role::Figure;
     if (!out.whole && !out.cell && !out.item && Plain(chunk.Text(paragraph)) == std::string_view(doc::kObject, doc::kObjectBytes)) {
@@ -536,6 +561,8 @@ void PageEditor::MoveTo(Position to, bool extend, float x) {
     to.at = std::max(to.at, FirstAt(to));
     size_t source = map_->SourceOf(to);
     if (source == kNoSource) return;
+    Paragraph p;
+    if (Find(to, p)) source = std::max(source, p.begin);
     caret_ = to;
     if (!extend || anchor_ == to) {
         anchor_ = to;
@@ -872,7 +899,9 @@ bool PageEditor::Written(size_t at, std::string_view text, std::string& written,
     const bool content = inCell_ || atx;   // no blocks in it
     const bool below = known && lineBegin > p.begin, block = content || StartsBlock(lineBefore + lineAfter, below);
     const size_t line = before.size() - std::min(before.size(), lineBefore.size());   // where the line starts in it
+    const std::string markers = Copy(LineStart(at), lineBegin);
     const auto shows = [&](const std::string& head, const std::string& piece) {
+        if (!block && IsRule(markers.substr(std::min(markers.find_first_not_of(" \t>"), markers.size())) + head.substr(std::min(line, head.size())) + piece + lineAfter)) return false;
         if (inCell_ && after.empty() && !piece.empty() && piece.back() == '\\') return false;
         if (atx && ClosesHeading(head + piece + after)) return false;
         return Plain(Shown(OneLine(head) + piece + after, inCell_)) == wanted &&
@@ -945,6 +974,8 @@ bool PageEditor::Written(size_t at, std::string_view text, std::string& written,
 // "# ", "- ", "1. ", "> " and "[ ] " typed at a paragraph's start make the block they mean.
 bool PageEditor::AutoBlock(size_t at) {
     if (inCode_ || inCell_) return false;
+    Paragraph p;
+    if (Current() && Find(caret_, p) && p.style->role == doc::Role::Heading) return false;
     const size_t lineStart = LineStart(at);
     if (at - lineStart > ui::markdown::kLinePrefixBytes) return false;
     const std::string head = Copy(lineStart, at);
@@ -1048,6 +1079,8 @@ void PageEditor::TypeNow(std::string_view text) {
         // A space is no part of a style's edge: it goes outside the delimiters.
         size_t from = 0, to = 0;
         Around(at, from, to);
+        // In front of the text it would be indentation.
+        if (!inCell_ && from >= at && (at == LineStart(at) || Blank(editor_.Buffer().At(at - 1)))) return;
         if (from <= at && to - from <= kMaxChecked) {
             const std::string before = Copy(from, at), after = Copy(at, to);
             const auto delimiter = [](char c) { return c == '*' || c == '_' || c == '~'; };
@@ -1156,7 +1189,9 @@ bool PageEditor::TypeStyled(std::string_view text) {
         // Off: the text goes behind the style's end, or between two parts of it.
         const std::string_view end = Delimiter(style, true);
         const size_t found = after.find(end);
-        if (found != std::string::npos && after.substr(0, found).find_first_not_of("*_~`") == std::string::npos) {
+        const std::string& shown = map_->ChunkOf(caret_).text;
+        const bool more = caret_.at < map_->ParagraphOf(caret_).textEnd && !after.empty() && shown[caret_.at] == after[0];   // text, no delimiter
+        if (found != std::string::npos && !(more && found > 0) && after.substr(0, found).find_first_not_of("*_~`") == std::string::npos) {
             target = std::max(target, at + found + end.size());
         } else {
             open += Delimiter(style, true);
@@ -1329,6 +1364,14 @@ std::string PageEditor::Written(std::vector<doc::InlineSpan> before, std::vector
 
 // ---- Enter -----------------------------------------------------------------------------------------------------------
 
+// Where a paragraph ends with the marks that end a heading's line, or the line under it.
+size_t PageEditor::EndOf(const Paragraph& p) const {
+    if (p.style->role != doc::Role::Heading) return p.end;
+    const size_t line = LineEnd(p.end);
+    if (p.prefix.find('#') != std::string::npos || line >= editor_.Buffer().Size()) return line;
+    return LineEnd(line + 1);
+}
+
 // The page's own text [from, to) of a paragraph, without what the document does not have.
 std::string PageEditor::TextOf(const Paragraph& p, uint32_t from, uint32_t to) const {
     std::string out;
@@ -1366,6 +1409,15 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
         if (run.begin <= caret_.at && caret_.at < run.end) right = traits(run);
     }
     const bool inside = (left & right) != 0;
+    // What is left of the first part's last line may read as something else there: the line under a heading, or
+    // with its marker a rule.
+    const std::string markers = p.prefix.substr(std::min(p.prefix.find_first_not_of(" \t>"), p.prefix.size()));
+    const auto turns = [&](const std::string& head) {
+        const size_t line = head.rfind('\n');
+        if (line == std::string::npos) return !p.cell && p.item && IsRule(markers + head);
+        const size_t text = head.find_first_not_of(" \t>", line + 1);
+        return text != std::string::npos && StartsBlock(std::string_view(head).substr(text), true);
+    };
     const std::string wantedHead = Plain(TextOf(p, p.at.at, caret_.at)), wantedTail = Plain(TextOf(p, caret_.at, p.textEnd));
     const bool block = p.empty || StartsBlock(OneLine(Copy(p.begin, p.end)));
     if (!inside) {
@@ -1392,9 +1444,10 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
             while (stop > p.begin && Blank(editor_.Buffer().At(stop - 1))) stop--;
             while (start < p.end && Blank(editor_.Buffer().At(start))) start++;
             const std::string head = OneLine(Copy(p.begin, stop)), tail = OneLine(Copy(start, p.end));
+            if (p.style->role == doc::Role::Heading && p.prefix.find('#') != std::string::npos && ClosesHeading(head)) continue;
             if (between == "<br>" && Plain(Shown(head + between + tail, p.cell)) != Plain(wantedHead + " " + wantedTail)) continue;
             if (!Balanced(head) || Plain(Shown(head, p.cell)) != wantedHead || Plain(Shown(tail, p.cell)) != wantedTail) continue;
-            if (!p.cell && ((!block && StartsBlock(head)) || (!head.empty() && StartsBlock(tail)))) break;
+            if (!p.cell && ((!block && StartsBlock(head)) || (!head.empty() && StartsBlock(tail)) || turns(Copy(p.begin, stop)))) break;
             edits.push_back({stop, start - stop, between});
             const size_t caret = stop + between.size();
             Apply(std::move(edits), caret);
@@ -1419,6 +1472,7 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
                                                            : Written(Spans(p, caret_.at, p.textEnd), p);
     if (!p.cell) {
         head = TrimmedEnd(std::move(head));
+        if (turns(head)) head = head.find('\n') != std::string::npos ? OneLine(head) : "\\" + head;
         tail = tail.substr(std::min(tail.find_first_not_of(' '), tail.size()));
     }
     const size_t caret = p.begin + head.size() + between.size();
@@ -1476,11 +1530,15 @@ void PageEditor::EnterNow(bool soft) {
             RemoveMarker(p);
             return;
         }
-        std::string marker = "\n" + p.prefix.substr(0, prefix.quoteEnd + prefix.indent);
-        if (prefix.ordered) marker += std::to_string(prefix.number + 1);
+        // At the start of its text the new item comes above it.
+        const bool above = caret_.at <= FirstAt(caret_);
+        const std::string lead = p.prefix.substr(0, prefix.quoteEnd + prefix.indent);
+        std::string marker = lead;
+        if (prefix.ordered) marker += std::to_string(prefix.number + (above ? 0 : 1));
         marker += prefix.bullet;
         marker += ' ';
         if (prefix.task) marker += "[ ] ";
+        marker = above ? marker + "\n" : "\n" + marker;
         // The numbers after it move up by one: Markdown shows them as they are written.
         std::vector<std::pair<size_t, size_t>> numbers;
         if (prefix.ordered) {
@@ -1503,7 +1561,19 @@ void PageEditor::EnterNow(bool soft) {
         }
         std::vector<Replacement> edits;
         for (size_t i = 0; i < numbers.size(); i++) edits.push_back({numbers[i].first, numbers[i].second, std::to_string(prefix.number + 2 + i)});
-        SplitAt(p, marker, std::move(edits));
+        if (!above) {
+            SplitAt(p, marker, std::move(edits));
+            return;
+        }
+        edits.push_back({p.lineStart, 0, marker});
+        size_t shift = marker.size();
+        if (prefix.ordered) {
+            const size_t digits = std::to_string(prefix.number).size();
+            const std::string number = std::to_string(prefix.number + 1);
+            edits.push_back({p.lineStart + lead.size(), digits, number});
+            shift += number.size() - digits;
+        }
+        Apply(std::move(edits), p.begin + shift);
         return;
     }
     if (p.empty && prefix.quote) {
@@ -1694,12 +1764,12 @@ void PageEditor::Join(const Paragraph& first, const Paragraph& second) {
         std::string text = Written(Spans(first, first.at.at, first.textEnd), Spans(second, second.at.at, second.textEnd), first, caret);
         if (role == doc::Role::Heading) text = OneLine(text);
         const size_t shift = edits.empty() ? 0 : edits[0].text.size();
-        edits.push_back({first.begin, second.end - first.begin, text});
+        edits.push_back({first.begin, EndOf(second) - first.begin, text});
         Apply(std::move(edits), first.begin + shift + std::min(caret, text.size()));
         return;
     }
     const size_t shift = edits.empty() ? 0 : edits[0].text.size();
-    edits.push_back({first.end, second.end - first.end, tail});
+    edits.push_back({first.end, EndOf(second) - first.end, tail});
     Apply(std::move(edits), first.end + shift);
 }
 
@@ -1714,7 +1784,8 @@ void PageEditor::EraseNow(bool forward, bool word) {
     if (p.empty && !forward && !p.code) {
         // A space typed there is all it has.
         const size_t at = editor_.Caret(), line = LineStart(at);
-        const size_t from = line + ui::markdown::ParseLinePrefix(Copy(line, std::min(at, line + ui::markdown::kLinePrefixBytes))).markerEnd;
+        const ui::markdown::LinePrefix prefix = ui::markdown::ParseLinePrefix(Copy(line, std::min(at, line + ui::markdown::kLinePrefixBytes)));
+        const size_t from = line + (prefix.list || prefix.quote ? prefix.markerEnd : 0);
         if (at > from && Blank(editor_.Buffer().At(at - 1))) {
             Apply({{at - 1, 1, ""}}, at - 1);
             return;
@@ -1875,13 +1946,13 @@ void PageEditor::EraseRange(const Position& from, const Position& to) {
     const std::string line = OneLine(head + tail);
     if (Balanced(line) && Plain(doc::InlineText(line)) == wanted && !StartsBlock(line)) {
         const size_t begin = a.begin + head.size();
-        Apply({{begin, b.end - begin, tail}}, begin);
+        Apply({{begin, EndOf(b) - begin, tail}}, begin);
         return;
     }
     size_t caret = 0;
     std::string text = Written(Spans(a, a.at.at, from.at), Spans(b, to.at, b.textEnd), a, caret);
     if (flat) text = OneLine(text);
-    Apply({{a.begin, b.end - a.begin, text}}, a.begin + std::min(caret, text.size()));
+    Apply({{a.begin, EndOf(b) - a.begin, text}}, a.begin + std::min(caret, text.size()));
 }
 
 // ---- clipboard ---------------------------------------------------------------------------------------------------------
@@ -2564,9 +2635,13 @@ bool PageEditor::MoveCell(int by) {
         return true;
     }
     if (by < 0) return false;
-    // Behind the last cell: another row like this one, empty.
-    const size_t line = LineEnd(here.end);
-    const std::string row = Copy(here.lineStart, line);
+    // Behind the last cell: another row like this one, empty; behind the header's, below the line under it.
+    size_t line = LineEnd(here.end);
+    if (line < editor_.Buffer().Size()) {
+        const std::string next = Copy(line + 1, LineEnd(line + 1));
+        if (next.find('-') != std::string::npos && next.find_first_not_of("|-: \t>") == std::string::npos) line = LineEnd(line + 1);
+    }
+    const std::string row = Copy(here.lineStart, LineEnd(here.end));
     size_t cells = 0;
     for (size_t i = 0; i < row.size(); i++) cells += row[i] == '|' && (i == 0 || row[i - 1] != '\\');
     const size_t mark = row.find_first_not_of(" \t>");
