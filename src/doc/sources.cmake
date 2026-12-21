@@ -8,4 +8,5 @@ list(APPEND RGUI_CORE_SOURCES
     doc/omml.cpp
     doc/package.cpp
     doc/pictures.cpp
+    doc/tex_writer.cpp
     doc/xml.cpp)
