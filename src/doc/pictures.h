@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+// The raster pictures of EPUB and DOCX parts into pixels: PNG (the engine's decoder), JPEG (ours) and
+// the first frame of a GIF.
+#pragma once
+
+#include "gfx/surface.h"
+
+#include <cstdint>
+#include <string_view>
+
+namespace rgui::doc {
+
+enum class PictureType : uint8_t { Unknown, Png, Jpeg, Gif, Svg, Webp };
+// By its first bytes.
+PictureType TypeOf(std::string_view bytes);
+
+// The size in pixels a raster picture's header gives, without decoding it. False for none.
+bool PictureSize(std::string_view bytes, int& width, int& height);
+
+// Pictures of more pixels than this are not decoded.
+inline constexpr uint64_t kMaxPicturePixels = uint64_t(1) << 26;
+
+// Decodes a PNG, JPEG or GIF into `image`, reduced by whole powers of two while it stays at least
+// `width` by `height` pixels (0: whole). False when it cannot be decoded.
+bool DecodePicture(std::string_view bytes, int width, int height, gfx::Image& image);
+
+// A GIF's first frame on its background, transparent where it has none. False when it is not a GIF or
+// its data ends early or is malformed.
+bool DecodeGif(std::string_view bytes, gfx::Image& image);
+
+} // namespace rgui::doc

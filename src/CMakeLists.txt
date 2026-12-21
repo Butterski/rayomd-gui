@@ -17,7 +17,7 @@ endfunction()
 # Every platform-independent source. Each module lists its own in <module>/sources.cmake,
 # appending paths relative to this directory to RGUI_CORE_SOURCES.
 set(RGUI_CORE_SOURCES)
-foreach(module gfx text pdf ui app)
+foreach(module gfx text pdf doc ui app)
     include(${CMAKE_CURRENT_SOURCE_DIR}/${module}/sources.cmake)
 endforeach()
 
