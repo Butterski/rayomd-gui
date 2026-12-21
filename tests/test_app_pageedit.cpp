@@ -324,6 +324,8 @@ RGUI_TEST("app.pageedit.moving") {
     CHECK_EQ(Rig("one\n\ntwo\x01").Press(Key::Home, kCtrl).Page(), "|one\ntwo");
     CHECK_EQ(Rig("one two\x01").Press(Key::Left, kCtrl | kShift).Page(), "one [two]");
     CHECK_EQ(Rig("| a\x01 | b |\n|---|---|\n| c | d |").Press(Key::Tab).Page(), "a\n|b\nc\nd");
+    CHECK_EQ(Rig("| a | b\x01 |\n|---|---|\n| c | d |").Press(Key::Tab).Page(), "a\nb\n|c\nd");
+    CHECK_EQ(Rig("| a | b\x01 |\n|---|---|\n\nc").Press(Key::Tab).Type("d").Markdown(), "| a | b |\n|---|---|\n| d |  |\n\nc");
     CHECK_EQ(Rig("| a | b |\n|---|---|\n| c | d\x01 |").Press(Key::Tab).Type("e").Markdown(), "| a | b |\n|---|---|\n| c | d |\n| e |  |");
 }
 
