@@ -140,7 +140,7 @@ private:
     void Join(const Paragraph& first, const Paragraph& second);
     void SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits = {});
     void PasteNow(std::string text);
-    void PasteSpans(const Paragraph& p, const std::vector<doc::InlineSpan>& copied);
+    void PasteSpans(const Paragraph& p, std::vector<doc::InlineSpan> copied);
     void PasteBlocks(const Paragraph& p, std::string_view text);
     static std::string Paragraphs(std::string_view text);
     void CopySelection(ui::Context& ctx);
@@ -198,6 +198,7 @@ private:
     std::string copied_, copiedMarkdown_;
     std::vector<doc::InlineSpan> copiedSpans_;
     bool copiedCode_ = false;
+    bool copiedTable_ = false;
 };
 
 } // namespace rgui

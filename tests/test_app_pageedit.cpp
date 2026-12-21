@@ -41,6 +41,7 @@ public:
         }
         editor.SetText(text);
         editor.SetLayout(500, 400, 8, 16);
+        context_.SetClipboard([this](std::string copied) { clipboard = std::move(copied); }, nullptr);
         if (caret == std::string::npos) caret = 0;
         editor.Select(anchor == std::string::npos ? caret : anchor, caret);
         Build();
@@ -60,7 +61,12 @@ public:
     }
 
     Rig& Press(Key key, uint8_t mods = 0) {
-        page.Key(key, mods, nullptr, 600);
+        page.Key(key, mods, &context_, 600);
+        Build();
+        return *this;
+    }
+    Rig& Paste(const std::string& text) {
+        page.Paste(text);
         Build();
         return *this;
     }
@@ -178,8 +184,10 @@ public:
 
     rgui::ui::TextEditor editor;
     PageEditor page;
+    std::string clipboard;
 
 private:
+    rgui::ui::Context context_;
     rgui::FlowBuilder builder_;
     TinyPdf::PdfOptions options_;
 };
@@ -279,6 +287,34 @@ RGUI_TEST("app.pageedit.erasing") {
     CHECK_EQ(Rig("x\x02y\n\n```\nab\x01" "c\n```").Press(Key::Delete).Page(), "x|\n` c");
 }
 
+RGUI_TEST("app.pageedit.clipboard") {
+    const auto cut = [](std::string_view from, std::string_view expected, std::string_view rest) {
+        Rig rig(from);
+        rig.Press(Key::X, kCtrl);
+        CHECK_EQ(rig.clipboard, expected);
+        CHECK_EQ(rig.Page(), rest);
+        const std::string clipboard = rig.clipboard;
+        rig.Paste(clipboard);
+        return rig.Markdown();
+    };
+    // Within a paragraph a text keeps its styles and links.
+    CHECK_EQ(cut("a **b\x02" "c** d\x01 e", "c d", "a b| e"), "a **bc** d e");
+    CHECK_EQ(cut("a \x02[li](u)\x01 b", "li", "a | b"), "a [li](u) b");
+    CHECK_EQ(cut("a `x\x02y\x01z`", "y", "a x|z"), "a `xyz`");
+    // Paragraphs keep what they are.
+    CHECK_EQ(cut("\x02one\n\n## two\n\n- thr\x01" "ee", "one\ntwo\nthr", "* |ee"), "one\n\n## two\n\n- three");
+    // Text from elsewhere is Markdown; lines of it without a blank one between them are paragraphs.
+    CHECK_EQ(Rig("a \x01 b").Paste("**x**").Markdown(), "a **x** b");
+    CHECK_EQ(Rig("a\n\n\x01").Paste("one\ntwo").Markdown(), "a\n\none\n\ntwo");
+    CHECK_EQ(Rig("a\x01" "b").Paste("one\ntwo").Markdown(), "aone\n\ntwob");
+    CHECK_EQ(Rig("a\x01").Paste("- one\n- two\n").Markdown(), "a\n\n- one\n- two");
+    CHECK_EQ(Rig("- a\n- \x01").Paste("- one\n- two").Markdown(), "- a\n- one\n  - two");
+    CHECK_EQ(Rig("| a\x01 | b |\n|---|---|\n| c | d |").Paste("1|2\n3").Markdown(), "| a1\\|2<br>3 | b |\n|---|---|\n| c | d |");
+    CHECK_EQ(Rig("```\na\x01\n```").Paste("*x*\ny").Markdown(), "```\na*x*\ny\n```");
+    // Over a selection.
+    CHECK_EQ(Rig("one \x02two\x01 three").Paste("2").Page(), "one 2| three");
+}
+
 RGUI_TEST("app.pageedit.undo") {
     Rig rig("one\n\ntwo\x01");
     rig.Press(Key::Enter).Type("three").Press(Key::B, kCtrl).Type("x");
@@ -363,11 +399,19 @@ RGUI_TEST("app.pageedit.random") {
         const auto collapsed = [](std::string text) {
             std::string out;
             for (const char c : text) {
-                if ((c == ' ' || c == '\n') && (out.empty() || out.back() == ' ')) continue;
-                out += c == '\n' ? ' ' : c;
+                const bool blank = c == ' ' || c == '\n' || c == '\t';
+                if (blank && (out.empty() || out.back() == ' ')) continue;
+                out += blank ? ' ' : c;
             }
             while (!out.empty() && out.back() == ' ') out.pop_back();
             return out;
+        };
+        // The box of a new task is no text of the document.
+        const auto letters = [](std::string text) {
+            for (const std::string_view box : {"\xE2\x98\x90", "\xE2\x98\x91", " ", "\t", "\n", "[]"}) {
+                for (size_t at = text.find(box); at != std::string::npos; at = text.find(box, at)) text.erase(at, box.size());
+            }
+            return text;
         };
         for (int step = 0; step < 40; step++) {
             const Rig::Model before = rig.Read();
@@ -423,13 +467,6 @@ RGUI_TEST("app.pageedit.random") {
                 log += " Enter";
                 rig.Press(Key::Enter);
                 std::string a, b;
-                // The box of a new task is no text of the document.
-                const auto letters = [](std::string text) {
-                    for (const std::string_view box : {"\xE2\x98\x90", "\xE2\x98\x91", " ", "\n", "[]"}) {
-                        for (size_t at = text.find(box); at != std::string::npos; at = text.find(box, at)) text.erase(at, box.size());
-                    }
-                    return text;
-                };
                 a = letters(before.All());
                 b = letters(rig.Read().All());
                 if (!before.selected && a != b && a.find("---") == std::string::npos && a.find("```") == std::string::npos && a.find("***") == std::string::npos && a.find("___") == std::string::npos) {
@@ -444,6 +481,24 @@ RGUI_TEST("app.pageedit.random") {
                 for (size_t n = pick(6) + 1; n > 0; n--) rig.Press(key, mods);
                 if (rig.Markdown() != markdown) {
                     fail("moving changed the document", before, markdown);
+                    break;
+                }
+            } else if (what < 88 && before.selected) {
+                // Cut and put back: the page as it was.
+                log += " CutPaste";
+                rig.clipboard.clear();
+                rig.Press(Key::X, kCtrl);
+                if (rig.clipboard.empty()) continue;
+                const Rig::Model without = rig.Read();
+                if (without.texts.size() > before.texts.size()) {
+                    fail("cutting made paragraphs", before, markdown);
+                    break;
+                }
+                const std::string cut = rig.clipboard;
+                rig.Paste(cut);
+                const Rig::Model after = rig.Read();
+                if (without.texts.size() == before.texts.size() && letters(after.All()) != letters(before.All())) {
+                    fail("what was cut does not come back", before, markdown);
                     break;
                 }
             } else if (what < 93) {

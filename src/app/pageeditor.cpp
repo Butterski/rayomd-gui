@@ -1900,9 +1900,22 @@ void PageEditor::EraseRange(const Position& from, const Position& to) {
         return;
     }
 
-    // Whole paragraphs, from one's start to another's: their lines go, the last one stays as it is.
-    if (!a.cell && !b.cell && !a.code && !b.code && from.at == a.at.at && to.at == b.at.at && b.lineStart >= a.lineStart) {
-        Apply({{a.lineStart, b.lineStart - a.lineStart, ""}}, a.lineStart + b.prefix.size());
+    // From a paragraph's start on: the lines before the last one go, and that stays what it is.
+    if (!a.cell && !b.cell && !a.code && !b.code && from.at <= FirstAt(from) && b.lineStart >= a.lineStart) {
+        if (to.at <= FirstAt(to)) {
+            Apply({{a.lineStart, b.lineStart - a.lineStart, ""}}, a.lineStart + b.prefix.size());
+            return;
+        }
+        const std::string wanted = Plain(TextOf(b, to.at, b.textEnd));
+        if (wanted.empty()) {
+            Apply({{a.lineStart, EndOf(b) - a.lineStart, ""}}, a.lineStart);
+            return;
+        }
+        size_t tailAt = b.end, tailEnd = b.end;
+        map_->SourceRange(to, b.textEnd, tailAt, tailEnd);
+        std::string tail = Copy(tailAt, b.end);
+        if (!Balanced(tail) || Plain(Shown(OneLine(tail), false)) != wanted || StartsBlock(tail)) tail = Written(Spans(b, to.at, b.textEnd), b);
+        Apply({{a.lineStart, b.end - a.lineStart, b.prefix + tail}}, a.lineStart + b.prefix.size());
         return;
     }
     if (a.cell || b.cell || a.code || b.code) {
@@ -1925,8 +1938,21 @@ void PageEditor::EraseRange(const Position& from, const Position& to) {
                 begin = p.lineStart;   // a line of code with its end
                 end = std::min(LineEnd(p.end) + 1, editor_.Buffer().Size());
             }
+            std::string left;
+            if (any && !whole && !p.code) {
+                // What stays of it, read as the page has it.
+                const std::string wanted = Plain(TextOf(p, p.at.at, at.at) + TextOf(p, stop, p.textEnd));
+                const std::string line = Copy(p.begin, begin) + Copy(end, p.end);
+                if (wanted.empty() || !Balanced(Copy(begin, end)) || Plain(Shown(OneLine(line), p.cell)) != wanted) {
+                    size_t split = 0;
+                    if (!wanted.empty()) left = Written(Spans(p, p.at.at, at.at), Spans(p, stop, p.textEnd), p, split);
+                    begin = p.begin;
+                    end = p.end;
+                    if (at == from) caret = begin + split;
+                }
+            }
             if ((any || whole || end > begin) && end > begin && (edits.empty() || edits.back().pos + edits.back().len <= begin)) {
-                edits.push_back({begin, end - begin, ""});
+                edits.push_back({begin, end - begin, std::move(left)});
             }
             Position next;
             if (last || !NextParagraph(at, next) || to < next) break;
@@ -1988,6 +2014,7 @@ void PageEditor::CopySelection(ui::Context& ctx) {
     copiedSpans_.clear();
     copiedMarkdown_.clear();
     copiedCode_ = false;
+    copiedTable_ = table;
     Paragraph a, b;
     if (Find(begin, a) && Find(end, b)) {
         const bool one = begin.part == end.part && begin.paragraph == end.paragraph;
@@ -2022,6 +2049,7 @@ void PageEditor::PasteNow(std::string text) {
     if (!Find(caret_, p)) return;
     const bool own = !copied_.empty() && text == copied_;
     text = ui::NormalizeEditorText(text);
+    if (!p.code) std::replace(text.begin(), text.end(), '\t', ' ');   // Markdown has no use for one within text
     const size_t at = editor_.Caret();
     const auto lines = [&](const std::string& between) {
         std::string out;
@@ -2038,6 +2066,32 @@ void PageEditor::PasteNow(std::string text) {
     }
     if (own && !copiedSpans_.empty()) {
         PasteSpans(p, copiedSpans_);
+        return;
+    }
+    if (inCode_ && text.find('\n') == std::string::npos) {
+        // Within a word of code it is code.
+        std::vector<doc::InlineSpan> code(1);
+        code[0].text = text;
+        PasteSpans(p, code);
+        return;
+    }
+    if (own && (p.cell || copiedTable_)) {
+        // The text of cells or paragraphs, as it is.
+        std::vector<doc::InlineSpan> spans;
+        for (size_t from = 0; from <= text.size();) {
+            const size_t stop = std::min(text.find('\n', from), text.size());
+            if (from > 0) {
+                spans.emplace_back();
+                spans.back().text = "<br>";
+                spans.back().raw = true;
+            }
+            if (stop > from) {
+                spans.emplace_back();
+                spans.back().text = text.substr(from, stop - from);
+            }
+            from = stop + 1;
+        }
+        PasteSpans(p, spans);
         return;
     }
     if (p.cell) {
@@ -2071,12 +2125,15 @@ void PageEditor::PasteNow(std::string text) {
 }
 
 // Text in its styles at the caret: as it is where that shows it, else with the paragraph written anew.
-void PageEditor::PasteSpans(const Paragraph& p, const std::vector<doc::InlineSpan>& copied) {
+void PageEditor::PasteSpans(const Paragraph& p, std::vector<doc::InlineSpan> copied) {
     const size_t at = std::clamp(editor_.Caret(), p.begin, p.end);
+    if (inCode_) {
+        for (doc::InlineSpan& span : copied) span.code = !span.raw;
+    }
     const doc::InlinePlace within = p.cell ? doc::InlinePlace::Cell : doc::InlinePlace::Within;
     const std::string pasted = doc::InlineMarkdown(copied, within, obsidian_);
     const std::string before = OneLine(Copy(p.begin, at)), after = OneLine(Copy(at, p.end));
-    if (!pasted.empty() && !p.empty && !StartsBlock(before + pasted + after)) {
+    if (!pasted.empty() && !p.empty && !inCode_ && !StartsBlock(before + pasted + after)) {
         std::string wanted = Shown(before + std::string(kStand) + after, p.cell);
         const size_t stand = wanted.find(kStand);
         if (stand != std::string::npos) wanted.replace(stand, kStand.size(), Shown(pasted, p.cell));
@@ -2160,14 +2217,39 @@ void PageEditor::PasteBlocks(const Paragraph& p, std::string_view text) {
     const std::string_view lastText = last.substr(lastPrefix.markerEnd);
     const bool open = !fence && (lastPrefix.list || lastPrefix.quote || !StartsBlock(lastText) || lastText[0] == '#');
 
+    const auto joined = [&](const std::string& lead) {
+        std::string all;
+        for (size_t i = 0; i < lines.size(); i++) {
+            if (i > 0) all += '\n';
+            all += AllBlank(lines[i]) ? TrimmedEnd(lead) : lead + std::string(lines[i]);
+        }
+        return all;
+    };
+    if (atStart && !p.empty) {
+        // Above the paragraph, which goes on behind the last line of text, in that one's block if it has one.
+        const std::string lead = p.prefix.substr(0, prefix.quoteEnd) + std::string(prefix.list ? prefix.indent : 0, ' ');
+        std::string above;
+        size_t caret = 0;
+        if (open && lines.size() > 1) {
+            const std::string end(lines.back());
+            lines.pop_back();
+            const bool marked = lastPrefix.list || lastPrefix.quote || StartsBlock(lastText);
+            above = joined(lead) + "\n" + (marked ? lead : p.prefix) + end;
+            caret = above.size();
+        } else {
+            above = joined(lead) + "\n" + TrimmedEnd(lead) + "\n" + p.prefix;
+            caret = above.size();
+        }
+        Apply({{p.lineStart, p.begin - p.lineStart, above}}, p.lineStart + caret);
+        return;
+    }
+
     std::string between;
     std::string_view first = lines.front();
     if (p.empty) {
         // In an item or a heading there is a marker already.
         const ui::markdown::LinePrefix own = ui::markdown::ParseLinePrefix(first);
         if (prefix.list && own.list) first.remove_prefix(own.markerEnd);
-        between += first;
-    } else if (atStart) {
         between += first;
     } else if (StartsBlock(first)) {
         between += blank + container + std::string(first);
@@ -2178,9 +2260,7 @@ void PageEditor::PasteBlocks(const Paragraph& p, std::string_view text) {
         between += '\n';
         between += AllBlank(lines[i]) ? TrimmedEnd(container) : container + std::string(lines[i]);
     }
-    if (!atEnd || p.empty) {
-        if (!p.empty && (!open || atStart)) between += blank + container;
-    }
+    if (!atEnd && !p.empty && !open) between += blank + container;
     const size_t line = LineEnd(p.end);
     if (atEnd && !open && line < editor_.Buffer().Size() && !AllBlank(Copy(line + 1, LineEnd(line + 1)))) between += "\n" + TrimmedEnd(container);
     SplitAt(p, between);
