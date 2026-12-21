@@ -9,6 +9,7 @@ list(APPEND RGUI_CORE_SOURCES
     doc/fonts.cpp
     doc/gif.cpp
     doc/layout.cpp
+    doc/markdown.cpp
     doc/math.cpp
     doc/mathml.cpp
     doc/omml.cpp
