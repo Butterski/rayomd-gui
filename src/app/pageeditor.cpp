@@ -292,6 +292,7 @@ bool& Flag(doc::InlineSpan& span, PageEditor::Style style) {
 void PageEditor::SetMap(std::shared_ptr<const doc::PageMap> map, uint64_t revision) {
     map_ = std::move(map);
     revision_ = revision;
+    Take();   // the toolbar shows what is at the caret in the frame the pages come
 }
 
 doc::Ghost PageEditor::GhostOf() const {

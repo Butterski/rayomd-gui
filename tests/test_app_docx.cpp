@@ -174,6 +174,92 @@ RGUI_TEST("app.docx.toolbar") {
     CHECK(w.Flow().Page().StateAt().block == rgui::PageEditor::Block::Heading2);
 }
 
+// A drag selects from where it began to where it is, over paragraphs too; typing replaces what is selected.
+RGUI_TEST("app.docx.drag") {
+    if (!rgui::test::HaveFonts()) return;
+    Page h("drag", "one two\n\nthree four\n");
+    rgui::MainWindow& w = h.Window();
+    const rgui::ui::RectF from = h.At(4), to = h.At(14);
+    InputEvent event;
+    event.type = InputEvent::Type::PointerMove;
+    event.x = from.x;
+    event.y = from.y;
+    h.app->OnInput(event);
+    event.type = InputEvent::Type::Button;
+    event.pressed = true;
+    h.app->OnInput(event);
+    h.Frame();
+    for (int i = 1; i <= 4; i++) {
+        event.type = InputEvent::Type::PointerMove;
+        event.x = from.x + (to.x - from.x) * static_cast<float>(i) / 4;
+        event.y = from.y + (to.y - from.y) * static_cast<float>(i) / 4;
+        h.app->OnInput(event);
+        h.Frame();
+    }
+    event.type = InputEvent::Type::Button;
+    event.pressed = false;
+    h.app->OnInput(event);
+    h.Frame();
+    CHECK_EQ(w.Editor().SelectedText(), std::string("two\n\nthree"));
+    h.Type("2");
+    CHECK(h.RunUntil([&] { return h.Text().size() < 14; }));
+    CHECK(h.Settle());
+    CHECK_EQ(h.Text(), std::string("one 2 four\n"));
+}
+
+// Links open with Ctrl on the page that is edited and with a plain click in an EPUB; within the document they
+// scroll to their place.
+RGUI_TEST("app.docx.links") {
+    if (!rgui::test::HaveFonts()) return;
+    std::string text = "[out](https://example.com/a) and [in](#far)\n\n";
+    for (int i = 0; i < 80; i++) text += "Paragraph.\n\n";
+    text += "## Far\n\nEnd.\n";
+    Page h("links", text);
+    rgui::MainWindow& w = h.Window();
+    const auto press = [&](const rgui::ui::RectF& at, uint8_t mods) {
+        h.platform.Advance(600);
+        InputEvent event;
+        event.type = InputEvent::Type::PointerMove;
+        event.x = at.x;
+        event.y = at.y;
+        event.mods = mods;
+        h.app->OnInput(event);
+        event.type = InputEvent::Type::Button;
+        for (const bool pressed : {true, false}) {
+            event.pressed = pressed;
+            h.app->OnInput(event);
+            h.Frame();
+        }
+    };
+    press(h.At(2), 0);
+    CHECK(h.platform.openedUrls.empty());
+    press(h.At(2), kCtrl);
+    CHECK_EQ(h.platform.openedUrls.size(), size_t(1));
+    if (!h.platform.openedUrls.empty()) CHECK_EQ(h.platform.openedUrls[0], std::string("https://example.com/a"));
+    press(h.At(text.find("in](") + 1), kCtrl);
+    CHECK(h.RunUntil([&] { h.platform.Advance(16); h.Frame(); return w.PreviewScroll() > 500; }, 5000));
+    CHECK_EQ(h.platform.openedUrls.size(), size_t(1));
+
+    w.SetFormat(rgui::ExportSettings::kEpub);
+    CHECK(h.Settle());
+    // The first line of the sheet: its first word is the link.
+    const rgui::doc::PageMap map(w.Flow().Shown());
+    const rgui::doc::TextPosition first = map.First();
+    const rgui::doc::LinePlace place = map.Place(first);
+    for (int i = 0; i < 400 && w.PreviewScroll() > 0; i++) {
+        InputEvent wheel;
+        wheel.type = InputEvent::Type::Wheel;
+        wheel.x = 900;
+        wheel.y = 400;
+        wheel.pixelsY = -4000;
+        h.app->OnInput(wheel);
+        h.platform.Advance(16);
+        h.Frame();
+    }
+    press(w.OnScreen(0, map.X(first, place) + 4, place.y + map.Of().parts[first.part]->lines[place.line].height / 2), 0);
+    CHECK_EQ(h.platform.openedUrls.size(), size_t(2));
+}
+
 // The input method's text shows on the page before it is in the document, and the caret's place is told.
 RGUI_TEST("app.docx.input_method") {
     if (!rgui::test::HaveFonts()) return;
