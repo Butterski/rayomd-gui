@@ -252,9 +252,19 @@ bool App::SaveRecoveryCopy() {
     if (haveTime) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &local);
     std::string stem = fs::u8path(window_->Doc().displayName).stem().u8string();
     if (stem.empty()) stem = "untitled";
-    fs::path path = dir / fs::u8path(stem + "-" + stamp + ".md");
+    // The pictures of a converted document go with it, into a folder of its own.
+    const std::shared_ptr<const MediaFolder> media = window_->Doc().media;
+    const std::string extension = media ? std::string() : ".md";
+    fs::path path = dir / fs::u8path(stem + "-" + stamp + extension);
     for (int n = 2; fs::exists(path, error) && n < 100; ++n) {
-        path = dir / fs::u8path(stem + "-" + stamp + "-" + std::to_string(n) + ".md");
+        path = dir / fs::u8path(stem + "-" + stamp + "-" + std::to_string(n) + extension);
+    }
+    if (media) {
+        fs::create_directory(path, error);
+        path /= fs::u8path(stem + ".md");
+        std::vector<RenamedMedia> renamed;   // none: the folder is new
+        std::string reason;
+        CopyMedia(media->Path(), path, renamed, reason);
     }
     if (!WriteFileAtomically(path, window_->Editor().CopyText(), WriteMode::Document, nullptr)) {
         std::fprintf(stderr, "rayomd-gui: cannot save the unsaved text to %s\n", path.u8string().c_str());

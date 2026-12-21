@@ -77,7 +77,11 @@ struct Filter {
 std::vector<Filter> FiltersFor(FileDialog kind) {
     switch (kind) {
     case FileDialog::OpenDocument:
-        return {{"Markdown", {"*.md", "*.markdown", "*.txt"}}, {"RayoMD PDF", {"*.pdf"}}};
+        return {{"Documents", {"*.md", "*.markdown", "*.txt", "*.docx", "*.epub", "*.pdf"}},
+                {"Markdown", {"*.md", "*.markdown", "*.txt"}},
+                {"Word document", {"*.docx"}},
+                {"EPUB", {"*.epub"}},
+                {"RayoMD PDF", {"*.pdf"}}};
     case FileDialog::SaveMarkdown:
         return {{"Markdown", {"*.md"}}};
     case FileDialog::ExportPdf:
@@ -96,7 +100,7 @@ std::vector<Filter> FiltersFor(FileDialog kind) {
 
 const char* TitleFor(FileDialog kind) {
     switch (kind) {
-    case FileDialog::OpenDocument: return "Open Markdown or RayoMD PDF";
+    case FileDialog::OpenDocument: return "Open a document";
     case FileDialog::SaveMarkdown: return "Save Markdown";
     case FileDialog::ExportPdf: return "Export PDF";
     case FileDialog::ExportEpub: return "Export EPUB";

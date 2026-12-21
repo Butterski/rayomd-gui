@@ -31,6 +31,6 @@ std::string InlineText(std::string_view markdown) {
     }
     return out;
 }
-MarkdownDocument ToMarkdown(const Flow&) { return {}; }
+MarkdownDocument ToMarkdown(const Flow&, std::string_view) { return {}; }
 
 } // namespace rgui::doc

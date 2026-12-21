@@ -1418,15 +1418,18 @@ RGUI_TEST("linux.dbus_portal_file_chooser") {
     CHECK_EQ(r.path, std::string("/tmp/My Notes/a.md"));
     CHECK_EQ(fake.member, std::string("OpenFile"));
     CHECK_EQ(fake.parent, std::string(""));
-    CHECK_EQ(fake.title, std::string("Open Markdown or RayoMD PDF"));
+    CHECK_EQ(fake.title, std::string("Open a document"));
     // A random token: rayomd_gui_ and 16 hex digits, another each time.
     CHECK_EQ(fake.token.size(), size_t(27));
     CHECK_EQ(fake.token.substr(0, 11), std::string("rayomd_gui_"));
     CHECK(fake.token.find_first_not_of("0123456789abcdef", 11) == std::string::npos);
     const std::string firstToken = fake.token;
     CHECK_EQ(fake.options, std::string("[{\"handle_token\":<s>\"") + fake.token + std::string("\"},{\"modal\":<b>true},"
-                                       "{\"filters\":<a(sa(us))>[(\"Markdown\",[(0,\"*.md\"),(0,\"*.markdown\"),"
-                                       "(0,\"*.txt\")]),(\"RayoMD PDF\",[(0,\"*.pdf\")])]}]"));
+                                       "{\"filters\":<a(sa(us))>[(\"Documents\",[(0,\"*.md\"),(0,\"*.markdown\"),"
+                                       "(0,\"*.txt\"),(0,\"*.docx\"),(0,\"*.epub\"),(0,\"*.pdf\")]),"
+                                       "(\"Markdown\",[(0,\"*.md\"),(0,\"*.markdown\"),(0,\"*.txt\")]),"
+                                       "(\"Word document\",[(0,\"*.docx\")]),(\"EPUB\",[(0,\"*.epub\")]),"
+                                       "(\"RayoMD PDF\",[(0,\"*.pdf\")])]}]"));
 
     // Export: SaveFile with current_name and current_folder (NUL-terminated bytes); cancelled.
     char temp[] = "/tmp/rgui-portal-XXXXXX";

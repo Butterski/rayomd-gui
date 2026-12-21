@@ -62,6 +62,19 @@ bool FileLargerThan(const fs::path& path, size_t limit) {
     return !error && size > limit;
 }
 
+// The document from `file` that is no Markdown file itself: `<base>.md`, not saved anywhere yet.
+void Become(Document& document, const fs::path& file, const std::string& path, std::string text) {
+    bool hadCrlf = false;
+    document.text = ToLf(text, hadCrlf);
+    document.crlf = hadCrlf;
+    document.filePath.clear();
+    document.displayName = file.stem().u8string() + ".md";
+    document.modified = false;
+    document.stamp = RayoMd::File::Stamp();
+    document.origin = path;
+    document.media.reset();
+}
+
 } // namespace
 
 void Document::New() {
@@ -71,9 +84,16 @@ void Document::New() {
     modified = false;
     crlf = false;
     stamp = RayoMd::File::Stamp();
+    origin.clear();
+    media.reset();
 }
 
-bool Document::Open(const std::string& path, std::string& status) {
+std::string Document::SourcePath() const {
+    if (!filePath.empty() || !media) return filePath;
+    return (media->Path() / fs::u8path(displayName)).u8string();
+}
+
+bool Document::Open(const std::string& path, std::string& status, const fs::path& mediaCache) {
     status.clear();
     const fs::path file = fs::u8path(path);
     const std::string name = file.filename().u8string();
@@ -92,15 +112,27 @@ bool Document::Open(const std::string& path, std::string& status) {
             status = PdfSource::StatusMessage(result.status);
             return false;
         }
-        bool hadCrlf = false;
-        text = ToLf(result.source, hadCrlf);
-        crlf = hadCrlf;
-        filePath.clear();
-        displayName = file.stem().u8string() + ".md";
-        modified = false;
-        stamp = RayoMd::File::Stamp();
+        Become(*this, file, path, std::move(result.source));
         status = "Recovered " + std::to_string(result.info.sourceBytes) + " validated bytes (SHA-256 valid) from " +
                  name + ". Ctrl+S saves the Markdown.";
+        return true;
+    }
+
+    if (IsConvertible(file)) {
+        ConvertedFile converted;
+        std::string error;
+        if (!ConvertFile(file, mediaCache, converted, error)) {
+            status = FileLargerThan(file, kMaxConvertedFileBytes) ? "Too large to open (over 256 MiB): " + name
+                                                                  : "Cannot open " + name + ": " + error;
+            return false;
+        }
+        if (converted.text.size() > kMaxTextBytes) {
+            status = "Too large to open (over 128 MiB as Markdown): " + name;
+            return false;
+        }
+        Become(*this, file, path, std::move(converted.text));
+        media = std::move(converted.media);
+        status = "Opened " + name + " as Markdown. Ctrl+S saves the Markdown, Ctrl+E exports it.";
         return true;
     }
 
@@ -123,6 +155,8 @@ bool Document::Open(const std::string& path, std::string& status) {
     displayName = name;
     modified = false;
     stamp = before;
+    origin.clear();
+    media.reset();
     return true;
 }
 
@@ -140,6 +174,8 @@ bool Document::Save(const std::string& path, std::string& status) {
     modified = false;
     // After the rename: the file as written is the one not to reload.
     stamp = RayoMd::File::StampOf(file);
+    origin.clear();
+    media.reset();
     status = "Saved " + name;
     return true;
 }

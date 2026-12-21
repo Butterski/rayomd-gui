@@ -216,8 +216,10 @@ struct DialogSpec {
 DialogSpec DialogFor(FileDialog kind) {
     switch (kind) {
     case FileDialog::OpenDocument:
-        return {L"Open Markdown or RayoMD PDF",
+        return {L"Open a document",
+                L"Documents (*.md;*.markdown;*.txt;*.docx;*.epub;*.pdf)\0*.md;*.markdown;*.txt;*.docx;*.epub;*.pdf\0"
                 L"Markdown (*.md;*.markdown;*.txt)\0*.md;*.markdown;*.txt\0"
+                L"Word document (*.docx)\0*.docx\0EPUB (*.epub)\0*.epub\0"
                 L"RayoMD PDF (*.pdf)\0*.pdf\0All files (*.*)\0*.*\0",
                 nullptr, false};
     case FileDialog::SaveMarkdown:

@@ -176,6 +176,8 @@ public:
     float PreviewScroll() const { return previewOffset_; }
     // The screen x of the pages' left edge (the last frame's layout).
     float PageX() const { return pageX_; }
+    // Where the window shows a place on a preview page, given in points from the page's corner.
+    ui::RectF OnScreen(int page, float x, float y) const;
     // The preview's content y (logical px, the last frame's layout) of a page position (page
     // index + the fraction of the page above the point); 0 without pages.
     float PreviewYOfPage(double page) const;
@@ -311,6 +313,7 @@ private:
     void OnLoaded(DocumentLoaded loaded);
     void OnNotesListed(NotesListed listed);
     void OnImageCopied(ImageCopied copied);
+    void OnMediaCopied(MediaCopied copied);
     void OnDocumentChanged(DocumentChange change);
     // A reload's result (reloadId_): into the editor when the document is still unmodified.
     void OnReloaded(DocumentLoaded loaded);
@@ -384,6 +387,14 @@ private:
     bool loading_ = false;
     uint64_t loadId_ = 0;           // the open whose result is wanted
     uint64_t reloadId_ = 0;         // the reload whose result is wanted
+    // A converted document's save, waiting for its pictures.
+    struct MediaSave {
+        uint64_t id = 0;
+        std::shared_ptr<const MediaFolder> media;
+        std::string path;
+        std::function<void()> then;
+    };
+    MediaSave savingMedia_;
     uint64_t reloads_ = 0;
     uint64_t watchGeneration_ = 0;  // the worker's WatchDocument generation
     int requestedGeneration_ = 0;
@@ -402,6 +413,7 @@ private:
     std::vector<float> pageHeights_;
     float pageWidth_ = 0;
     float pageX_ = 0;                 // the pages' left edge on screen
+    float previewTop_ = 0;            // and the pane's top
     float previewOffset_ = 0;
     float previewZoomWheel_ = 0;
     std::vector<PreviewPages::Want> wanted_;   // the last frame's, kept for its allocation

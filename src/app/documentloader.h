@@ -2,8 +2,10 @@
 // The document loader: one thread opens files for the UI thread (Document::Open: reading up to
 // 128 MiB of text and its CRLF pass, or a reversible PDF's recovery, up to 256 MiB through
 // PdfSource::Inspect) and counts the words and lines, so the window keeps drawing while a file
-// opens. It also copies the images dropped on a saved document into the `images` folder beside it
-// (CopyImageBeside), and lists the note names under a folder for `[[` completion (ListNoteNames).
+// opens; an EPUB or DOCX is converted to Markdown on it. It also copies the images dropped on a saved
+// document into the `images` folder beside it (CopyImageBeside), the pictures of a converted document
+// when it is saved (CopyMedia), and lists the note names under a folder for `[[` completion
+// (ListNoteNames).
 // Results go back through Platform::PostToUi.
 #pragma once
 
@@ -47,6 +49,13 @@ struct ImageCopied {
     std::string status;
 };
 
+struct MediaCopied {
+    uint64_t id = 0;                              // the CopyMediaOf call's
+    bool ok = false;
+    std::vector<RenamedMedia> renamed;            // on success, the links to change
+    std::string error;
+};
+
 struct NotesListed {
     std::string folder;               // as requested (UTF-8)
     std::vector<std::string> names;   // ListNoteNames of it
@@ -68,25 +77,29 @@ public:
     using Callback = std::function<void(DocumentLoaded)>;
     using ImageCallback = std::function<void(ImageCopied)>;
     using NotesCallback = std::function<void(NotesListed)>;
+    using MediaCallback = std::function<void(MediaCopied)>;
     // Copies waiting at most; more are refused.
     static constexpr size_t kMaxPendingCopies = 32;
 
-    // Starts the thread. `onLoaded`, `onImage` and `onNotes` run on the UI thread, never after the
-    // loader is destroyed. `platform` must outlive the loader.
+    // Starts the thread. `onLoaded`, `onImage`, `onNotes` and `onMedia` run on the UI thread, never
+    // after the loader is destroyed. `platform` must outlive the loader.
     DocumentLoader(Platform& platform, Callback onLoaded, ImageCallback onImage = nullptr,
-                   NotesCallback onNotes = nullptr);
+                   NotesCallback onNotes = nullptr, MediaCallback onMedia = nullptr);
     // Drops a pending request and joins the thread (after the file it reads, if any).
     ~DocumentLoader();
     DocumentLoader(const DocumentLoader&) = delete;
     DocumentLoader& operator=(const DocumentLoader&) = delete;
 
-    // Opens `path` (UTF-8) on the thread; replaces a request not yet started. Returns the id
-    // its DocumentLoaded carries.
-    uint64_t Load(std::string path);
+    // Opens `path` (UTF-8) on the thread, the pictures of an EPUB or DOCX into a folder of `mediaCache`;
+    // replaces a request not yet started. Returns the id its DocumentLoaded carries.
+    uint64_t Load(std::string path, std::filesystem::path mediaCache = {});
     // Copies `source` beside `documentPath` (both UTF-8) on the thread, after the copies asked for
     // before it; the open waits for them. Returns the id its ImageCopied carries, or 0 when
     // kMaxPendingCopies are waiting already.
     uint64_t CopyImage(std::string source, std::string documentPath);
+    // Copies the pictures of a converted document beside `documentPath` (UTF-8), in turn with the images.
+    // Returns the id its MediaCopied carries.
+    uint64_t CopyMediaOf(std::shared_ptr<const MediaFolder> media, std::string documentPath);
     // Lists the note names under `folder` (UTF-8) on the thread, after the copies and the open
     // asked for; replaces a listing not yet started.
     void ListNotes(std::string folder);
@@ -96,6 +109,8 @@ private:
         uint64_t id = 0;
         std::string path;
         std::string documentPath;   // a copy's
+        std::shared_ptr<const MediaFolder> media;   // copied whole, in place of `path`
+        std::filesystem::path mediaCache;           // an open's
     };
     // Shared with the tasks posted to the UI thread, which may run after the loader is gone.
     struct Callbacks {
@@ -103,6 +118,7 @@ private:
         Callback onLoaded;
         ImageCallback onImage;
         NotesCallback onNotes;
+        MediaCallback onMedia;
     };
 
     void Run();

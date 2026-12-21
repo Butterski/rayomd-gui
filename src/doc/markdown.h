@@ -57,7 +57,8 @@ struct MarkdownDocument {
 // `flow` (an EPUB read with its notes) as a Markdown document that shows the same: headings, paragraphs,
 // lists with their numbers and nesting, tasks, quotes and alerts, code blocks, tables, rules, pictures,
 // formulas, notes, links (within the document to GitHub's heading anchors), page breaks. What Markdown
-// cannot say goes: fonts, sizes, colours, exact spacing.
-MarkdownDocument ToMarkdown(const Flow& flow);
+// cannot say goes: fonts, sizes, colours, exact spacing. Its pictures are named `pictures`, their number
+// and their extension.
+MarkdownDocument ToMarkdown(const Flow& flow, std::string_view pictures = "images/image");
 
 } // namespace rgui::doc

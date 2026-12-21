@@ -48,7 +48,7 @@ std::string Count(uint32_t n, const char* word) {
 
 const char* DialogTitle(FileDialog kind) {
     switch (kind) {
-    case FileDialog::OpenDocument: return "Open Markdown or RayoMD PDF";
+    case FileDialog::OpenDocument: return "Open a document";
     case FileDialog::SaveMarkdown: return "Save Markdown";
     case FileDialog::ExportPdf: return "Export PDF";
     case FileDialog::ExportEpub: return "Export EPUB";
@@ -194,7 +194,8 @@ MainWindow::MainWindow(Platform& platform, const text::FontIndex* fontIndex, Hoo
     loader_ = std::make_unique<DocumentLoader>(
         platform_, [this](DocumentLoaded loaded) { OnLoaded(std::move(loaded)); },
         [this](ImageCopied copied) { OnImageCopied(std::move(copied)); },
-        [this](NotesListed listed) { OnNotesListed(std::move(listed)); });
+        [this](NotesListed listed) { OnNotesListed(std::move(listed)); },
+        [this](MediaCopied copied) { OnMediaCopied(std::move(copied)); });
     SetOmarchyAvailable(platform_.OmarchyThemeDir().has_value());
 }
 
@@ -805,6 +806,12 @@ void MainWindow::AskLink() {
     Dirty();
 }
 
+ui::RectF MainWindow::OnScreen(int page, float x, float y) const {
+    if (page < 0 || static_cast<size_t>(page) >= pageTops_.size()) return {};
+    const float scale = pageWidth_ / static_cast<float>(PageWidthPt(page));
+    return {pageX_ + x * scale, previewTop_ - previewOffset_ + pageTops_[static_cast<size_t>(page)] + y * scale, scale, scale};
+}
+
 // The rows of a page's image `widthPx` across that are in view, from its device rectangle: for a page out of
 // view, an empty range at its edge nearest the view.
 static PreviewPages::Want WantOf(int page, const gfx::RectI& d, const gfx::RectI& view, int widthPx) {
@@ -925,6 +932,7 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
     previewOffset_ = offset;
     const float pageX = ctx.SnapToDevice(rect.x + (rect.w - pageW) / 2);
     pageX_ = pageX;
+    previewTop_ = rect.y;
     // The page of the jump marker, while it shows.
     const int flashIndex =
         ctx.NowMs() < flashUntil_ && count > 0 ? static_cast<int>(Within(flashPage_, 0, count - 1)) : -1;
@@ -1164,10 +1172,11 @@ void MainWindow::DropFile(const std::string& path) {
     const std::string ext = LowerExtension(path);
     const std::string name = fs::u8path(path).filename().u8string();
     if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".svg") {
-        if (doc_.filePath.empty()) {
+        const std::string document = doc_.SourcePath();
+        if (document.empty()) {
             SetStatus("Save the document first: a dropped image goes into the images folder beside it",
                       StatusKind::Warning);
-        } else if (loader_->CopyImage(path, doc_.filePath) == 0) {
+        } else if (loader_->CopyImage(path, document) == 0) {
             SetStatus("Cannot copy " + name + ": too many images are being copied", StatusKind::Warning);
         } else {
             SetStatus("Copying " + name + "\xE2\x80\xA6", StatusKind::Info);
@@ -1175,8 +1184,8 @@ void MainWindow::DropFile(const std::string& path) {
         if (hooks_.requestFrame) hooks_.requestFrame();
         return;
     }
-    if (ext != ".md" && ext != ".markdown" && ext != ".txt" && ext != ".pdf") {
-        SetStatus("Not a Markdown, text, PDF or image file: " + name, StatusKind::Warning);
+    if (ext != ".md" && ext != ".markdown" && ext != ".txt" && ext != ".pdf" && !IsConvertible(fs::u8path(path))) {
+        SetStatus("Not a Markdown, text, PDF, EPUB, DOCX or image file: " + name, StatusKind::Warning);
         if (hooks_.requestFrame) hooks_.requestFrame();
         return;
     }
@@ -1228,7 +1237,7 @@ void MainWindow::NewDocument() {
     stats_ = DocumentStats();
     ResetSourceSync();
     std::string().swap(spareText_);   // sized for the document before
-    exportTargets_.erase(std::string());
+    for (const char* extension : {".pdf", ".epub", ".docx"}) exportTargets_.erase(extension);
     SetStatus({}, StatusKind::Info);
     focusEditor_ = true;
     PreviewNow();
@@ -1239,7 +1248,10 @@ void MainWindow::Open(const std::string& path) {
     DropPreviewBuild();
     loading_ = true;
     reloadId_ = 0;
-    loadId_ = loader_->Load(path);
+    // Beside the images' cache.
+    fs::path cache = platform_.ImageCacheDir();
+    if (!cache.empty()) cache = cache.parent_path() / "opened";
+    loadId_ = loader_->Load(path, std::move(cache));
     SetStatus("Opening " + fs::u8path(path).filename().u8string() + "\xE2\x80\xA6", StatusKind::Info);
     if (hooks_.requestFrame) hooks_.requestFrame();
 }
@@ -1270,9 +1282,18 @@ void MainWindow::OnLoaded(DocumentLoaded loaded) {
     stats_ = loaded.stats;
     ResetSourceSync();
     std::string().swap(spareText_);   // sized for the document before
-    exportTargets_.erase(std::string());
+    for (const char* extension : {".pdf", ".epub", ".docx"}) exportTargets_.erase(extension);
     Remember(loaded.path);
     SetStatus(loaded.status, StatusKind::Info);
+    // A converted document is shown as what it was.
+    const std::string extension = LowerExtension(doc_.origin);
+    if (extension == ".epub" || extension == ".docx") {
+        const int format = extension == ".epub" ? ExportSettings::kEpub : ExportSettings::kDocx;
+        if (export_.format != format) {
+            export_.format = format;
+            hooks_.settingsChanged();
+        }
+    }
     focusEditor_ = true;
     PreviewNow();
     if (hooks_.requestFrame) hooks_.requestFrame();
@@ -1370,7 +1391,7 @@ void MainWindow::OnReloaded(DocumentLoaded loaded) {
 void MainWindow::OnImageCopied(ImageCopied copied) {
     if (!copied.ok) {
         SetStatus(std::move(copied.status), StatusKind::Error);
-    } else if (copied.documentPath != doc_.filePath || loading_) {
+    } else if (copied.documentPath != doc_.SourcePath() || loading_) {
         // Another document is open now: the copy stays, the link is not put into it.
         SetStatus(copied.status + "; the document changed, so no link was inserted", StatusKind::Warning);
     } else {
@@ -1390,9 +1411,45 @@ void MainWindow::Save(bool ask, std::function<void()> then) {
         if (SaveTo(doc_.filePath) && then) then();
         return;
     }
-    AskPath(FileDialog::SaveMarkdown, SuggestedSavePath(), [this, then = std::move(then)](std::string path) {
-        if (SaveTo(path) && then) then();
+    AskPath(FileDialog::SaveMarkdown, SuggestedSavePath(), [this, then = std::move(then)](std::string path) mutable {
+        if (!doc_.media) {
+            if (SaveTo(path) && then) then();
+            return;
+        }
+        // A converted document's pictures first, beside the file: the text saved links to them there.
+        savingMedia_.id = loader_->CopyMediaOf(doc_.media, path);
+        savingMedia_.media = doc_.media;
+        savingMedia_.path = std::move(path);
+        savingMedia_.then = std::move(then);
+        SetStatus("Saving the pictures\xE2\x80\xA6", StatusKind::Info);
     });
+}
+
+void MainWindow::OnMediaCopied(MediaCopied copied) {
+    if (copied.id != savingMedia_.id) return;
+    const MediaSave save = std::move(savingMedia_);
+    savingMedia_ = {};
+    if (hooks_.requestFrame) hooks_.requestFrame();
+    if (save.media != doc_.media) return;   // another document is open now
+    if (!copied.ok) {
+        SetStatus("Cannot save the pictures of " + doc_.displayName + ": " + copied.error, StatusKind::Error);
+        return;
+    }
+    if (!copied.renamed.empty()) {
+        const std::string old = editor_.CopyText();
+        const std::string text = WithRenamedMedia(old, copied.renamed);
+        if (text != old) {
+            const size_t start = CommonPrefix(old, text);
+            const size_t end = CommonSuffix(old, text, std::min(old.size(), text.size()) - start);
+            const size_t caret = editor_.Caret(), anchor = editor_.Anchor();
+            const auto keep = [&](size_t at) {
+                return at <= start ? at : at >= old.size() - end ? at - old.size() + text.size() : start;
+            };
+            editor_.Replace(start, old.size() - start - end, std::string_view(text).substr(start, text.size() - start - end), 0);
+            editor_.Select(keep(anchor), keep(caret));
+        }
+    }
+    if (SaveTo(save.path) && save.then) save.then();
 }
 
 bool MainWindow::SaveTo(const std::string& path) {
@@ -1417,7 +1474,7 @@ void MainWindow::Export(bool ask) {
     const ExportFormat format = WorkerFormat(export_.format);
     const char* extension = export_.Extension();
     // A target for each document and format: an EPUB or DOCX export never goes to the PDF's file.
-    const std::string key = doc_.filePath + extension;
+    const std::string key = (doc_.filePath.empty() ? doc_.origin : doc_.filePath) + extension;
     const auto found = exportTargets_.find(key);
     if (!ask && found != exportTargets_.end()) {
         StartExport(found->second, format);
@@ -1433,7 +1490,7 @@ void MainWindow::Export(bool ask) {
 
 void MainWindow::StartExport(const std::string& path, ExportFormat format) {
     SyncText();
-    TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.filePath, false);
+    TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.SourcePath(), false);
     if (export_.themeFile.empty()) options.theme = TinyPdf::PdfTheme();
     // The worker reads the theme file; the preview build in flight, if any, waits for this.
     worker_->RequestExport(doc_.text, doc_.filePath, std::move(options), WithExtension(path, FormatExtension(format)),
@@ -1564,7 +1621,7 @@ void MainWindow::MaybeStartPreview() {
         text.append(tail.data(), tail.size());
     }
     if (ghost_.at != doc::kNoSource) text.insert(ghost_.at, PageEditor::kGhost);
-    TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.filePath, true);
+    TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.SourcePath(), true);
     if (export_.themeFile.empty()) options.theme = TinyPdf::PdfTheme();
     const int generation = ++requestedGeneration_;
     requestedAt_ = std::chrono::steady_clock::now();
@@ -1611,6 +1668,7 @@ std::string MainWindow::SuggestedFolder() const {
 
 std::string MainWindow::SuggestedSavePath() const {
     if (!doc_.filePath.empty()) return doc_.filePath;
+    if (!doc_.origin.empty()) return (fs::u8path(doc_.origin).parent_path() / fs::u8path(doc_.displayName)).u8string();
     const fs::path dir = lastDirectory_.empty() ? platform_.DocumentsDir() : fs::u8path(lastDirectory_);
     return (dir / fs::u8path(doc_.displayName)).u8string();
 }
@@ -1618,6 +1676,10 @@ std::string MainWindow::SuggestedSavePath() const {
 std::string MainWindow::SuggestedExportPath() const {
     if (!doc_.filePath.empty()) {
         const fs::path source = fs::u8path(doc_.filePath);
+        return (source.parent_path() / source.stem()).u8string() + export_.Extension();
+    }
+    if (!doc_.origin.empty()) {
+        const fs::path source = fs::u8path(doc_.origin);
         return (source.parent_path() / source.stem()).u8string() + export_.Extension();
     }
     return (platform_.DocumentsDir() / fs::u8path(doc_.displayName).stem()).u8string() + export_.Extension();
@@ -1739,7 +1801,7 @@ void MainWindow::OnPreview(PreviewReady ready) {
             if (ready.missingCharacters > 0) status += "; " + Count(ready.missingCharacters, "character") + " missing";
             if (ready.failedImages > 0) {
                 status += "; " + Count(ready.failedImages, "image") + " failed";
-                if (doc_.filePath.empty()) status += "; save the document to show its relative images";
+                if (doc_.SourcePath().empty()) status += "; save the document to show its relative images";
             }
             SetStatus(std::move(status), StatusKind::Info, true);
         }

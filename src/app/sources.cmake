@@ -3,6 +3,7 @@ list(APPEND RGUI_CORE_SOURCES
     app/app.cpp
     app/args.cpp
     app/buildworker.cpp
+    app/convertfile.cpp
     app/document.cpp
     app/documentloader.cpp
     app/editorpopup.cpp
