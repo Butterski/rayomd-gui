@@ -15,7 +15,6 @@
 #include "core/flate.h"
 #include "core/math_parser.h"
 #include "core/omml.h"
-||||||| a179140
 #include "pdf/reader.h"
 #include "platform/linux/dbus_wire.h"
 #include "platform/linux/wl_wire.h"
@@ -500,7 +499,6 @@ int main(int argc, char** argv) {
     Write("compose", "Compose", Read(source / "tests/data/xkb/compose/Compose"));
     Write("compose", "self.Compose", Read(source / "tests/data/xkb/compose/locale/self.Compose"));
     Epubs(source);
-||||||| a179140
     Formulas();
     Dbus();
     Wayland();
