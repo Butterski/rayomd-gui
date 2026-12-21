@@ -992,8 +992,8 @@ bool PageEditor::AutoBlock(size_t at) {
     // Not on a line that goes on from the one above.
     if (!prefix.list && lineStart > 0) {
         const std::string above = Copy(LineStart(lineStart - 1), lineStart - 1);
-        const ui::markdown::LinePrefix lead = ui::markdown::ParseLinePrefix(above);
-        const size_t text = lead.list ? lead.markerEnd : lead.quoteEnd;   // an item's text goes on too
+        const ui::markdown::LinePrefix item = ui::markdown::ParseLinePrefix(above);
+        const size_t text = item.list ? item.markerEnd : item.quoteEnd;   // an item's text goes on too
         if (!AllBlank(std::string_view(above).substr(text)) && !StartsBlock(std::string_view(above).substr(text))) return false;
     }
     std::string block;

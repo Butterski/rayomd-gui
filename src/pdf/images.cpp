@@ -134,7 +134,7 @@ bool DecodeSamples(const PdfFile& file, const PdfRawStream& raw, Filter filter,
     }
     std::vector<uint8_t> rows(png ? 2 * rowBytes : 0, 0);
     uint8_t* up = rows.data();
-    uint8_t* cur = rows.data() + rowBytes;
+    uint8_t* cur = png ? rows.data() + rowBytes : nullptr;
     const size_t bpp = std::max<size_t>(1, static_cast<size_t>(comps * bpc) / 8);
     for (int y = 0; y < height; y++) {
         const uint8_t* data = reader.Take(stored);
