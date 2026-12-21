@@ -442,6 +442,7 @@ void DocxStyles::Read(std::string_view styles, std::string_view theme, std::stri
     majorFont_.clear();
     minorFont_.clear();
     compatibility_ = 12;
+    addsSpace_ = false;
 
     for (XmlReader xml(theme);;) {
         const XmlReader::Token token = xml.Next();
@@ -464,13 +465,15 @@ void DocxStyles::Read(std::string_view styles, std::string_view theme, std::stri
             if (at >= 1 && at <= 1584) Table().defaultTab = at;
         } else if (xml.Name() == "w:compatSetting" && xml.Attribute("w:name") == "compatibilityMode") {
             compatibility_ = ToInt(xml.Attribute("w:val"), 12);
+        } else if (xml.Name() == "w:doNotUseHTMLParagraphAutoSpacing") {
+            addsSpace_ = On(xml);
         }
     }
 
     // The defaults of a document without any: Word's.
     defaultRun_.family = Family("Times New Roman");
     XmlReader xml(styles);
-    if (xml.Next() != XmlReader::Token::Start) return;
+    if (!xml.ToStart()) return;
     ForEachChild(xml, [&] {
         if (xml.Name() == "w:docDefaults") {
             ForEachChild(xml, [&] {
@@ -631,7 +634,7 @@ bool DocxStyles::ReadNumbering(std::string_view numbering) {
         levels[index] = std::move(level);
     };
     XmlReader xml(numbering);
-    if (xml.Next() == XmlReader::Token::Start) {
+    if (xml.ToStart()) {
         ForEachChild(xml, [&] {
             if (xml.Name() == "w:abstractNum" && abstracts.size() < kMaxLists) {
                 std::vector<Level>& levels = abstracts[ToInt(xml.Attribute("w:abstractNumId"), -1)];

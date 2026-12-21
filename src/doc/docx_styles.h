@@ -151,6 +151,8 @@ public:
     static bool On(const XmlReader& xml);
 
     int CompatibilityMode() const { return compatibility_; }
+    // The space after a paragraph and before the next both count, not only the larger.
+    bool AddsSpace() const { return addsSpace_; }
 
 private:
     const NamedStyle* Find(std::string_view id, bool table);
@@ -168,6 +170,7 @@ private:
     ParagraphProps defaultParagraph_;
     std::string majorFont_, minorFont_;
     int compatibility_ = 15;
+    bool addsSpace_ = false;
 
     std::vector<ListDefinition> lists_;
     std::vector<std::vector<ParagraphProps>> indents_;   // of lists_, by level

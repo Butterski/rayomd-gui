@@ -47,7 +47,7 @@ std::string RelationshipsPart(std::string_view part) {
 Relationships ReadRelationships(std::string_view xml, std::string_view part, std::map<std::string, std::string>& types) {
     Relationships out;
     XmlReader reader(xml);
-    if (reader.Next() != XmlReader::Token::Start) return out;
+    if (!reader.ToStart()) return out;
     ForEachChild(reader, [&] {
         if (reader.LocalName() != "Relationship" || out.size() >= 1u << 20) return;
         Relationship relationship;
@@ -99,7 +99,8 @@ struct CellEntry {
 
 } // namespace
 
-struct DocxReader::Impl {
+// What a reader keeps from read to read.
+struct DocxState {
     // A chunk of the last read, with what its markup named outside itself.
     struct Kept {
         std::shared_ptr<const Chunk> chunk;
@@ -167,12 +168,10 @@ struct DocxReader::Impl {
 
 namespace {
 
-using Impl = DocxReader::Impl;
-
 // Reads blocks of a part into one chunk.
 class ChunkReader {
 public:
-    ChunkReader(DocxReader::Impl& reader, const DocxReader::Impl::Part& part, XmlReader& xml, DocxReader::Impl::Kept& out)
+    ChunkReader(DocxState& reader, const DocxState::Part& part, XmlReader& xml, DocxState::Kept& out)
         : r_(reader), part_(part), x_(xml), out_(out), chunk_(new Chunk), c_(*chunk_), begin_(xml.At()) {}
 
     // Reads the block whose start tag `x_` just read, at the top level of the part.
@@ -408,7 +407,7 @@ private:
             for (const auto& box : textBoxes) {
                 const XmlReader resume = x_;
                 x_ = XmlReader(std::string_view(*part_.xml).substr(0, box.second), box.first);
-                while (x_.Next() == XmlReader::Token::Start) {
+                while (x_.ToStart()) {
                     Block(state, table);
                     while (x_.Depth() > 0) {
                         if (!x_.Skip()) break;
@@ -476,7 +475,7 @@ private:
         if (found != base_->entries.end()) return found->second;
         RunProps props = base_->props;
         XmlReader xml(markup);
-        if (xml.Next() == XmlReader::Token::Start) r_.styles.ReadRun(xml, props);
+        if (xml.ToStart()) r_.styles.ReadRun(xml, props);
         base_->keys.emplace_back(new std::string(markup));
         return base_->entries.emplace(*base_->keys.back(), RunEntry{r_.styles.CharIndex(props), props.caps, props.hidden}).first->second;
     }
@@ -567,7 +566,7 @@ private:
             uint32_t cp = static_cast<unsigned char>(c_.text[i]);
             size_t length = 1;
             if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(c_.text, i, cp, length)) cp = 0xFFFD;
-            RayoMd::Text::AppendUtf8(upper, text::ToUpper(cp));
+            AppendUtf8(upper, text::ToUpper(cp));
             i += length;
         }
         c_.text.replace(begin, std::string::npos, upper);
@@ -687,7 +686,7 @@ private:
                 code = code << 4 | static_cast<uint32_t>(c <= '9' ? c - '0' : (c | 32) - 'a' + 10) % 16;
             }
             std::string text;
-            RayoMd::Text::AppendUtf8(text, code >= 0xF000 && code < 0xF100 ? 0x2022 : code ? code : 0x2022);
+            AppendUtf8(text, code >= 0xF000 && code < 0xF100 ? 0x2022 : code ? code : 0x2022);
             AddCharacter(run, link, text);
         } else if (name == "w:footnoteReference" || name == "w:endnoteReference") {
             if (Silent(run)) return;
@@ -892,9 +891,9 @@ private:
                     }
                 });
             } else if (name == "w:tr") {
-                ReadRow(table, whole, named, look, cells, rowNodes);
+                ReadRow(table, named, look, cells, rowNodes);
             } else if (name == "w:sdt" || name == "w:sdtContent") {
-                TableContent(table, whole, named, look, cells, rowNodes);
+                TableContent(table, named, look, cells, rowNodes);
             }
         });
         depth_--;
@@ -903,16 +902,14 @@ private:
         EndNode(tableNode);
     }
 
-    void TableContent(Table& table, const CellProps& whole, const NamedStyle* named, uint32_t look, std::vector<CellRead>& cells,
-                      std::vector<uint32_t>& rowNodes) {
+    void TableContent(Table& table, const NamedStyle* named, uint32_t look, std::vector<CellRead>& cells, std::vector<uint32_t>& rowNodes) {
         ForEachChild(x_, [&] {
-            if (x_.Name() == "w:tr") ReadRow(table, whole, named, look, cells, rowNodes);
-            else if (x_.Name() == "w:sdtContent") TableContent(table, whole, named, look, cells, rowNodes);
+            if (x_.Name() == "w:tr") ReadRow(table, named, look, cells, rowNodes);
+            else if (x_.Name() == "w:sdtContent") TableContent(table, named, look, cells, rowNodes);
         });
     }
 
-    void ReadRow(Table& table, const CellProps& whole, const NamedStyle* named, uint32_t look, std::vector<CellRead>& cells,
-                 std::vector<uint32_t>& rowNodes) {
+    void ReadRow(Table& table, const NamedStyle* named, uint32_t look, std::vector<CellRead>& cells, std::vector<uint32_t>& rowNodes) {
         const uint32_t rowIndex = static_cast<uint32_t>(rowNodes.size());
         c_.rows.emplace_back();
         Row row;
@@ -1096,10 +1093,10 @@ private:
         }
     }
 
-    DocxReader::Impl& r_;
-    const DocxReader::Impl::Part& part_;
+    DocxState& r_;
+    const DocxState::Part& part_;
     XmlReader& x_;
-    DocxReader::Impl::Kept& out_;
+    DocxState::Kept& out_;
     std::shared_ptr<Chunk> chunk_;
     Chunk& c_;
     const size_t begin_;
@@ -1146,10 +1143,10 @@ bool Same(const std::shared_ptr<const std::string>& a, const std::shared_ptr<con
 
 // ---- the reader ---------------------------------------------------------------------------------------
 
-DocxReader::DocxReader() : impl_(new Impl) {}
+DocxReader::DocxReader() : impl_(new DocxState) {}
 DocxReader::~DocxReader() = default;
 
-void DocxReader::Impl::Forget() {
+void DocxState::Forget() {
     bases.clear();
     paragraphKeys.clear();
     paragraphIndex.clear();
@@ -1163,7 +1160,7 @@ void DocxReader::Impl::Forget() {
     bands.clear();
 }
 
-uint32_t DocxReader::Impl::MediaIndex(const std::string& raster, const std::string& vector) {
+uint32_t DocxState::MediaIndex(const std::string& raster, const std::string& vector) {
     const auto added = mediaIndex.emplace(std::make_pair(raster, vector), static_cast<uint32_t>(media.size()));
     if (added.second) {
         media.emplace_back();
@@ -1174,7 +1171,7 @@ uint32_t DocxReader::Impl::MediaIndex(const std::string& raster, const std::stri
 }
 
 // The pictures' bytes; a picture whose bytes are the last read's keeps them and its key.
-void DocxReader::Impl::FillMedia(Package& package) {
+void DocxState::FillMedia(Package& package) {
     for (size_t i = 0; i < media.size(); i++) {
         Media& picture = media[i];
         std::shared_ptr<const std::string> bytes = mediaParts[i].first.empty() ? nullptr : package.Part(mediaParts[i].first);
@@ -1187,12 +1184,12 @@ void DocxReader::Impl::FillMedia(Package& package) {
     }
 }
 
-const CellEntry& DocxReader::Impl::CellOf(std::string_view markup) {
+const CellEntry& DocxState::CellOf(std::string_view markup) {
     const auto found = cells.find(markup);
     if (found != cells.end()) return found->second;
     CellEntry entry;
     XmlReader xml(markup);
-    if (xml.Next() == XmlReader::Token::Start) {
+    if (xml.ToStart()) {
         styles.ReadCell(xml, entry.props);
         XmlReader again(markup);
         again.Next();
@@ -1209,7 +1206,7 @@ const CellEntry& DocxReader::Impl::CellOf(std::string_view markup) {
     return cells.emplace(*cellKeys.back(), entry).first->second;
 }
 
-const ParagraphEntry& DocxReader::Impl::EntryOf(std::string_view markup, uint32_t context, const RunProps* tableRun,
+const ParagraphEntry& DocxState::EntryOf(std::string_view markup, uint32_t context, const RunProps* tableRun,
                                                 const ParagraphProps* tableParagraph) {
     std::string key(reinterpret_cast<const char*>(&context), sizeof(context));
     key += markup;
@@ -1221,7 +1218,7 @@ const ParagraphEntry& DocxReader::Impl::EntryOf(std::string_view markup, uint32_
     std::string_view styleId;
     if (!markup.empty()) {
         XmlReader xml(markup);
-        if (xml.Next() == XmlReader::Token::Start) styles.ReadParagraph(xml, direct, &styleId, &mark);
+        if (xml.ToStart()) styles.ReadParagraph(xml, direct, &styleId, &mark);
     }
     const NamedStyle* const named = styles.Paragraph(Decoded(styleId));
     ParagraphProps props = styles.DefaultParagraph();
@@ -1328,7 +1325,7 @@ const ParagraphEntry& DocxReader::Impl::EntryOf(std::string_view markup, uint32_
     return *paragraphs.back();
 }
 
-bool DocxReader::Impl::ReadPart(Package& package, const std::string& name, Part& part) {
+bool DocxState::ReadPart(Package& package, const std::string& name, Part& part) {
     std::shared_ptr<const std::string> xml = package.Part(name);
     if (!xml) return false;
     std::shared_ptr<const std::string> relationships = package.Part(RelationshipsPart(name));
@@ -1344,7 +1341,7 @@ bool DocxReader::Impl::ReadPart(Package& package, const std::string& name, Part&
 
 // The styles, theme, settings and numbering; everything read before is forgotten when they change
 // what it was read with.
-void DocxReader::Impl::ReadShared(Package& package) {
+void DocxState::ReadShared(Package& package) {
     const auto part = [&](const char* type, const char* usual) {
         const auto found = body.types.find(type);
         return package.Part(found != body.types.end() ? std::string_view(found->second) : std::string_view(usual));
@@ -1369,7 +1366,7 @@ void DocxReader::Impl::ReadShared(Package& package) {
 
 // The body in chunks: those of the last read whose markup is the same at its start and its end, and
 // what lies between them read now.
-bool DocxReader::Impl::ReadBody(const std::atomic<bool>* cancel) {
+bool DocxState::ReadBody(const std::atomic<bool>* cancel) {
     const std::string_view xml = *body.xml;
     size_t begin = xml.find("<w:body>");
     size_t end = xml.rfind("</w:body>");
@@ -1458,7 +1455,7 @@ bool DocxReader::Impl::ReadBody(const std::atomic<bool>* cancel) {
                 joins = chunk.OpenBox() != 0 && NextBox(reader) == chunk.OpenBox();
                 break;
             }
-            if (chunk.Size() >= kChunkMarkup && stop - std::min(stop, reader.At()) >= kChunkMarkup / 4) {
+            if (chunk.Size() >= DocxReader::kChunkMarkup && stop - std::min(stop, reader.At()) >= DocxReader::kChunkMarkup / 4) {
                 joins = chunk.OpenBox() != 0 && NextBox(reader) == chunk.OpenBox();
                 break;
             }
@@ -1473,22 +1470,18 @@ bool DocxReader::Impl::ReadBody(const std::atomic<bool>* cancel) {
 }
 
 // The box of the paragraph that starts after `at`, 0 for none.
-uint32_t DocxReader::Impl::NextBox(const XmlReader& at) {
+uint32_t DocxState::NextBox(const XmlReader& at) {
     XmlReader next = at;
-    XmlReader::Token token = next.Next();
-    while (token == XmlReader::Token::Text) token = next.Next();
-    if (token != XmlReader::Token::Start || next.Name() != "w:p") return 0;
-    token = next.Next();
-    while (token == XmlReader::Token::Text) token = next.Next();
-    if (token != XmlReader::Token::Start || next.Name() != "w:pPr") return EntryOf({}, 0, nullptr, nullptr).box;
+    if (!next.ToStart() || next.Name() != "w:p") return 0;
+    if (!next.ToStart() || next.Name() != "w:pPr") return EntryOf({}, 0, nullptr, nullptr).box;
     const size_t from = next.TokenAt();
     next.Skip();
     return EntryOf(std::string_view(*body.xml).substr(from, next.At() - from), 0, nullptr, nullptr).box;
 }
 
 // A header or footer, or one note: all of an element's blocks as one chunk.
-static std::shared_ptr<const Chunk> ReadWhole(DocxReader::Impl& reader, const DocxReader::Impl::Part& part, size_t begin, size_t end,
-                                              DocxReader::Impl::Kept& kept) {
+static std::shared_ptr<const Chunk> ReadWhole(DocxState& reader, const DocxState::Part& part, size_t begin, size_t end,
+                                              DocxState::Kept& kept) {
     kept.begin = begin;
     XmlReader xml(std::string_view(*part.xml).substr(0, end), begin);
     ChunkReader chunk(reader, part, xml, kept);
@@ -1504,7 +1497,7 @@ static std::shared_ptr<const Chunk> ReadWhole(DocxReader::Impl& reader, const Do
     return chunk.Finish(false);
 }
 
-std::shared_ptr<const Chunk> DocxReader::Impl::ReadBand(Package& package, const std::string& name) {
+std::shared_ptr<const Chunk> DocxState::ReadBand(Package& package, const std::string& name) {
     Band& band = bands[name];
     const std::shared_ptr<const std::string> lastXml = band.part.xml, lastRelationships = band.part.relationshipsXml;
     if (!ReadPart(package, name, band.part)) {
@@ -1513,7 +1506,7 @@ std::shared_ptr<const Chunk> DocxReader::Impl::ReadBand(Package& package, const 
     }
     if (band.chunk && Same(band.part.xml, lastXml) && Same(band.part.relationshipsXml, lastRelationships)) return band.chunk;
     XmlReader xml(*band.part.xml);
-    if (xml.Next() != XmlReader::Token::Start) return nullptr;
+    if (!xml.ToStart()) return nullptr;
     const size_t begin = xml.At();
     xml.Skip();
     Kept kept;
@@ -1523,7 +1516,7 @@ std::shared_ptr<const Chunk> DocxReader::Impl::ReadBand(Package& package, const 
 
 // The section whose w:sectPr is at `at` in the document part (kNpos: none, Word's defaults); a header or
 // footer it does not name is that of the section before.
-Section DocxReader::Impl::ReadSection(Package& package, size_t at, const Section* before, Flow& flow, std::vector<std::string>& bandNames) {
+Section DocxState::ReadSection(Package& package, size_t at, const Section* before, Flow& flow, std::vector<std::string>& bandNames) {
     Section section;
     section.width = 612;
     section.height = 792;
@@ -1535,7 +1528,7 @@ Section DocxReader::Impl::ReadSection(Package& package, size_t at, const Section
     }
     if (at == kNpos) return section;
     XmlReader xml(*body.xml, at);
-    if (xml.Next() != XmlReader::Token::Start) return section;
+    if (!xml.ToStart()) return section;
     const auto band = [&]() -> uint32_t {
         const auto found = body.relationships.find(Decoded(xml.Attribute("r:id")));
         if (found == body.relationships.end() || found->second.external) return kNone;
@@ -1587,7 +1580,7 @@ Section DocxReader::Impl::ReadSection(Package& package, size_t at, const Section
     return section;
 }
 
-void DocxReader::Impl::ReadSections(Package& package, Flow& flow) {
+void DocxState::ReadSections(Package& package, Flow& flow) {
     std::vector<std::string> bandNames;
     uint32_t chunk = 0, node = 0;
     size_t lastEndAt = kNpos;
@@ -1610,7 +1603,7 @@ void DocxReader::Impl::ReadSections(Package& package, Flow& flow) {
     add(last != kNpos && (lastEndAt == kNpos || last > lastEndAt) ? last : kNpos);
 }
 
-void DocxReader::Impl::ReadNotes(Package& package, const std::string& name, NotesPart& notes, uint32_t firstId, Flow& flow,
+void DocxState::ReadNotes(Package& package, const std::string& name, NotesPart& notes, uint32_t firstId, Flow& flow,
                                  const std::atomic<bool>* cancel) {
     const std::shared_ptr<const std::string> last = notes.part.xml, lastRelationships = notes.part.relationshipsXml;
     if (name.empty() || !ReadPart(package, name, notes.part)) {
@@ -1621,7 +1614,7 @@ void DocxReader::Impl::ReadNotes(Package& package, const std::string& name, Note
     if (!Same(notes.part.xml, last) || !sameLinks) {
         std::unordered_map<uint32_t, KeptNote> now;
         XmlReader xml(*notes.part.xml);
-        if (xml.Next() == XmlReader::Token::Start) {
+        if (xml.ToStart()) {
             ForEachChild(xml, [&] {
                 if (xml.HasAttribute("w:type") && xml.Attribute("w:type") != "normal") return;
                 if (cancel && cancel->load(std::memory_order_relaxed)) return;
@@ -1648,7 +1641,7 @@ void DocxReader::Impl::ReadNotes(Package& package, const std::string& name, Note
 
 std::shared_ptr<const Flow> DocxReader::Read(Package& package, std::vector<Source> sources, const std::vector<Source>& notes, std::string* error,
                                              const std::atomic<bool>* cancel) {
-    Impl& r = *impl_;
+    DocxState& r = *impl_;
     const auto fail = [&](const char* why) -> std::shared_ptr<const Flow> {
         if (error) *error = why;
         r.Forget();
@@ -1672,9 +1665,10 @@ std::shared_ptr<const Flow> DocxReader::Read(Package& package, std::vector<Sourc
 
     std::shared_ptr<Flow> flow = std::make_shared<Flow>();
     flow->paged = true;
+    flow->addedSpace = r.styles.AddsSpace();
     flow->chunks.reserve(r.chunks.size());
     flow->chunkMarkup.reserve(r.chunks.size());
-    for (const Impl::Kept& kept : r.chunks) {
+    for (const DocxState::Kept& kept : r.chunks) {
         flow->chunks.push_back(kept.chunk);
         flow->chunkMarkup.push_back(kept.begin);
     }
@@ -1692,7 +1686,7 @@ std::shared_ptr<const Flow> DocxReader::Read(Package& package, std::vector<Sourc
     flow->styles = r.styles.Share();
     flow->sources = std::move(sources);
     // A note's Source is told by the markup it lies in.
-    for (const Impl::NotesPart* const from : {&r.footnotes, &r.endnotes}) {
+    for (const DocxState::NotesPart* const from : {&r.footnotes, &r.endnotes}) {
         for (const auto& note : from->notes) {
             for (const Source& source : notes) {
                 if (source.begin <= note.second.begin && note.second.end <= source.end) flow->noteSources[note.first] = source;
@@ -1701,7 +1695,7 @@ std::shared_ptr<const Flow> DocxReader::Read(Package& package, std::vector<Sourc
     }
     if (const std::shared_ptr<const std::string> core = package.Part("docProps/core.xml")) {
         XmlReader xml(*core);
-        if (xml.Next() == XmlReader::Token::Start) {
+        if (xml.ToStart()) {
             ForEachChild(xml, [&] {
                 if (xml.LocalName() == "title" && xml.Next() == XmlReader::Token::Text) flow->title = Decoded(xml.Text());
             });

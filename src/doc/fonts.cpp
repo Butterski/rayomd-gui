@@ -196,7 +196,8 @@ struct FontLibrary::Impl {
         face->descent_ = bounded(-lines.descender);
         face->gap_ = bounded(lines.lineGap);
         const int win = lines.winAscent + lines.winDescent;
-        face->wordAscent_ = bounded(lines.winAscent) + bounded(lines.lineGap - (win - (lines.ascender - lines.descender)));
+        face->wordAscent_ = bounded(lines.winAscent);
+        face->wordGap_ = bounded(lines.lineGap - (win - (lines.ascender - lines.descender)));
         face->wordDescent_ = bounded(lines.winDescent);
         face->underline_ = bounded(-lines.underline);
         face->underlineWidth_ = std::min(bounded(lines.underlineThickness), 0.2f);

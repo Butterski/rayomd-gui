@@ -31,9 +31,10 @@ public:
     float Ascent() const { return ascent_; }
     float Descent() const { return descent_; }
     float Gap() const { return gap_; }
-    // Word's single line: OS/2's win ascent and descent, and what the font's gap adds above.
+    // Word's single line: OS/2's win ascent and descent, and what the font's own gap adds above.
     float WordAscent() const { return wordAscent_; }
     float WordDescent() const { return wordDescent_; }
+    float WordGap() const { return wordGap_; }
     // The middle of the underline (below the baseline) and of the strikeout (above it).
     float Underline() const { return underline_; }
     float UnderlineWidth() const { return underlineWidth_; }
@@ -48,7 +49,7 @@ private:
     bool slanted_ = false;
     bool heavier_ = false;
     float ascent_ = 0.8f, descent_ = 0.2f, gap_ = 0;
-    float wordAscent_ = 0.9f, wordDescent_ = 0.2f;
+    float wordAscent_ = 0.9f, wordDescent_ = 0.2f, wordGap_ = 0;
     float underline_ = 0.11f, underlineWidth_ = 0.05f, strike_ = 0.25f, strikeWidth_ = 0.05f;
 };
 

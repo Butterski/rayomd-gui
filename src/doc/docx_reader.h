@@ -16,6 +16,8 @@ namespace rgui::doc {
 
 // Keeps what a document's last read left, to share its chunks with the next one's where the body's
 // markup is the same. One thread at a time.
+struct DocxState;
+
 class DocxReader {
 public:
     DocxReader();
@@ -34,8 +36,7 @@ public:
                                      std::string* error, const std::atomic<bool>* cancel = nullptr);
 
 private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::unique_ptr<DocxState> impl_;
 };
 
 } // namespace rgui::doc

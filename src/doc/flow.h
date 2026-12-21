@@ -338,6 +338,7 @@ struct EmbeddedFont {
 
 struct Flow {
     bool paged = false;        // pages of its sections (DOCX), else a sheet for each of `sheets` (EPUB)
+    bool addedSpace = false;   // between two paragraphs of a DOCX the space after the first and before the second, not the larger
     std::string title;
     std::shared_ptr<const Styles> styles;
     std::vector<std::shared_ptr<const Chunk>> chunks;

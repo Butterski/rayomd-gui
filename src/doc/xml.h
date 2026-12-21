@@ -44,6 +44,8 @@ public:
     std::string_view Text() const { return text_; }
     bool Cdata() const { return cdata_; }
 
+    // Passes over text to the start tag that comes next: a part's root. False, at another token, for none.
+    bool ToStart();
     // After Start: passes over the element's content and end tag. False on an error.
     bool Skip();
     // Elements open: 1 inside the root.
@@ -73,6 +75,9 @@ private:
 // ones; one that names no character is kept as written. Bytes that are not UTF-8 become U+FFFD.
 void AppendDecoded(std::string& out, std::string_view text);
 std::string Decoded(std::string_view text);
+
+// Appends a scalar value as UTF-8.
+void AppendUtf8(std::string& out, uint32_t codePoint);
 
 // Numbers as attribute values hold them; `fallback` for anything else.
 int ToInt(std::string_view text, int fallback = 0);
