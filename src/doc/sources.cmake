@@ -14,5 +14,6 @@ list(APPEND RGUI_CORE_SOURCES
     doc/mathml.cpp
     doc/omml.cpp
     doc/package.cpp
+    doc/pagemap.cpp
     doc/pictures.cpp
     doc/xml.cpp)

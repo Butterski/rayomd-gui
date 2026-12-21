@@ -106,6 +106,7 @@ public:
     void ShowFileDialog(FileDialog kind, std::string suggestedPath,
                         std::function<void(FileDialogResult)> callback) override;
     void OpenExternally(const std::string& path) override;
+    void OpenUrl(const std::string& url) override;
     void PostToUi(std::function<void()> task) override;
     uint64_t StartTimer(int ms, std::function<void()> callback) override;
     void CancelTimer(uint64_t id) override;

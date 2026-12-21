@@ -4,6 +4,7 @@
 #pragma once
 
 #include "doc/layout.h"
+#include "doc/pagemap.h"
 #include "gfx/geometry.h"
 #include "ui/displaylist.h"
 
@@ -31,6 +32,12 @@ public:
     FlowPainter(ui::DisplayList& list, const doc::Layout& layout, PictureSource& pictures, float scale)
         : list_(list), layout_(layout), pictures_(pictures), scale_(scale) {}
 
+    // The text [begin, end) is drawn on `color` (premultiplied).
+    void SetSelection(const doc::TextPosition& begin, const doc::TextPosition& end, uint32_t color) {
+        selectionBegin_ = begin;
+        selectionEnd_ = end;
+        selection_ = color;
+    }
     // Draws page `page`, its top left corner at (x, y) device pixels, without its background.
     void Page(size_t page, float x, float y);
     // Draws a band's layout (Layouter::LayOutBand), the top left of its text at (x, y) device pixels.
@@ -39,7 +46,7 @@ public:
 private:
     void Rects(const std::vector<doc::Rect>& rects, uint32_t begin, uint32_t end, float x, float y, float top, float bottom);
     void Lines(const doc::ChunkLayout& part, uint32_t partIndex, uint32_t begin, uint32_t end, float x, float y, float from, float to);
-    void DrawLine(const doc::ChunkLayout& part, const doc::Line& line, float x, float y);
+    void DrawLine(const doc::ChunkLayout& part, uint32_t partIndex, const doc::Line& line, float x, float y);
     void Marker(const doc::ChunkLayout& part, uint32_t partIndex, const doc::Line& line, float x, float baseline);
     void DrawObject(const doc::ChunkLayout& part, const doc::Span& span, float x, float baseline);
     void Text(const doc::Typeface& face, std::string_view text, float size, float space, float x, float baseline, uint32_t color);
@@ -53,6 +60,8 @@ private:
     std::vector<ui::GlyphInstance> glyphs_;   // of one size and colour, not drawn yet
     float size_ = 0;
     uint32_t color_ = 0;
+    doc::TextPosition selectionBegin_, selectionEnd_;
+    uint32_t selection_ = 0;                  // 0: nothing is selected
 };
 
 } // namespace rgui::app

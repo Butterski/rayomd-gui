@@ -129,7 +129,7 @@ BuildWorker::~BuildWorker() {
 
 void BuildWorker::RequestPreview(std::string utf8, std::string sourcePath, TinyPdf::PdfOptions options,
                                  int generation, std::string themeFile, bool headings, ExportFormat format,
-                                 float sheetWidth) {
+                                 float sheetWidth, doc::Ghost ghost) {
     Job job;
     job.utf8 = std::move(utf8);
     job.sourcePath = std::move(sourcePath);
@@ -139,6 +139,7 @@ void BuildWorker::RequestPreview(std::string utf8, std::string sourcePath, TinyP
     job.headings = headings;
     job.format = format;
     job.sheetWidth = sheetWidth;
+    job.ghost = ghost;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         preview_ = std::move(job);
@@ -384,7 +385,8 @@ TinyPdf::BuildResult BuildWorker::BuildPreviewPdf(Job& job, PreviewReady& ready,
 
 TinyPdf::BuildResult BuildWorker::BuildPreviewFlow(Job& job, PreviewReady& ready) {
     FlowBuilder::Result result = job.layoutOnly ? flows_.LayOut(job.sheetWidth, job.options.cancel)
-                                                : flows_.Build(job.utf8, job.options, job.format, job.sheetWidth);
+                                                : flows_.Build(job.utf8, job.options, job.format, job.sheetWidth, job.ghost);
+    if (job.ghost.at != doc::kNoSource) job.utf8.erase(job.ghost.at, job.ghost.bytes);   // the rest reads the document
     if (result.layout) {
         ready.pages = static_cast<uint32_t>(result.layout->pages.size());
         ready.sourceMap = std::move(result.sourceMap);
@@ -392,6 +394,7 @@ TinyPdf::BuildResult BuildWorker::BuildPreviewFlow(Job& job, PreviewReady& ready
         ready.error = "the preview cannot be read (" + result.error + ")";
     }
     ready.layout = std::move(result.layout);
+    ready.map = std::move(result.map);
     return result.build;
 }
 

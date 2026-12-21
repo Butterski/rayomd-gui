@@ -205,6 +205,7 @@ int main(int argc, char** argv) {
         portal.ShowFileDialog(kind, suggestedPath, std::move(done));
     };
     hooks.openExternally = [](const std::string& path) { rgui_open_externally(path.c_str()); };
+    hooks.openUrl = [](const std::string& url) { rgui_open_url(url.c_str()); };
     hooks.omarchyThemeDir = [&omarchyPaths]() -> std::optional<std::filesystem::path> {
         if (Exists(omarchyPaths.themeDir)) return omarchyPaths.themeDir;
         return std::nullopt;

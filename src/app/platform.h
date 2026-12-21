@@ -132,6 +132,9 @@ public:
     virtual void ShowFileDialog(FileDialog kind, std::string suggestedPath,
                                 std::function<void(FileDialogResult)> callback) = 0;
     virtual void OpenExternally(const std::string& path) = 0;
+    // Opens `url` (http:, https: or mailto:, printable ASCII: OpenableUrl's) in the user's browser or
+    // mail program.
+    virtual void OpenUrl(const std::string& url) = 0;
 
     // Process.
     virtual void PostToUi(std::function<void()> task) = 0;  // any thread
@@ -154,6 +157,10 @@ public:
     virtual std::optional<std::filesystem::path> OmarchyThemeDir() const = 0;
     virtual std::optional<std::filesystem::path> OmarchyUserShellToml() const = 0;
 };
+
+// `address` as OpenUrl takes it: a web or mail address, what is not printable ASCII percent-encoded; empty
+// for any other.
+std::string OpenableUrl(std::string_view address);
 
 class PlatformClient {
 public:

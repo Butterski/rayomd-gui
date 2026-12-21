@@ -184,6 +184,15 @@ public:
     // text, or past it into the text that follows (clamped to the text, back to a code point's
     // start). Undo puts the caret back where it was. Nothing to replace only moves the caret.
     void Replace(size_t pos, size_t len, std::string_view utf8, size_t caretOffset);
+    // One of several replacements made together: [pos, pos + len) of the text as it is before all of them.
+    struct Replacement {
+        size_t pos = 0;
+        size_t len = 0;
+        std::string text;   // with LF line ends, well-formed UTF-8
+    };
+    // Makes `replacements` (ascending, not overlapping) as one undo group of its own, then selects
+    // [anchor, caret) of the new text.
+    void ReplaceAll(std::vector<Replacement> replacements, size_t anchor, size_t caret);
 
     // ---- Word classes -----------------------------------------------------------------------
     // 0: a word code point (ASCII alphanumerics, '_', any code point >= U+0080 outside

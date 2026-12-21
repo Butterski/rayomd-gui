@@ -44,6 +44,7 @@ struct PreviewReady {
     std::shared_ptr<const pdf::PdfFile> pdf;
     // An EPUB's or DOCX's layout; nullptr when it could not be made, and for a PDF.
     std::shared_ptr<const doc::Layout> layout;
+    std::shared_ptr<const doc::PageMap> map;   // a DOCX's places in the Markdown
     // Only laid out in another width (RequestLayout): the text's stats, headings and errors are not set.
     bool layoutOnly = false;
     // Keys of its pages computed on the worker (BuildWorker::SetPrefetch), for
@@ -135,10 +136,11 @@ public:
     // build, again only when the file's size or modification time changed since it last did;
     // its error comes back in PreviewReady::themeError. Without one, options.theme is used as
     // given. With `headings`, PreviewReady::headings lists the text's headings. `format` is the
-    // preview's; an EPUB's sheets are `sheetWidth` points wide.
+    // preview's; an EPUB's sheets are `sheetWidth` points wide. `ghost`: what `utf8` has that the document
+    // has not, for a DOCX (PageEditor::GhostOf).
     void RequestPreview(std::string utf8, std::string sourcePath, TinyPdf::PdfOptions options, int generation,
                         std::string themeFile = {}, bool headings = false, ExportFormat format = ExportFormat::Pdf,
-                        float sheetWidth = 0);
+                        float sheetWidth = 0, doc::Ghost ghost = {});
     // The last EPUB preview laid out in another width, without a build; replaces a preview pending as
     // RequestPreview does.
     void RequestLayout(int generation, float sheetWidth);
@@ -200,6 +202,7 @@ private:
         int linkDepth = 0;
         ExportFormat format = ExportFormat::Pdf;
         float sheetWidth = 0;
+        doc::Ghost ghost;
         bool layoutOnly = false;
     };
     // Shared with the tasks posted to the UI thread, which may run after the worker is gone.

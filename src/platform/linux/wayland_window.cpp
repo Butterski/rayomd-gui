@@ -227,6 +227,7 @@ public:
     void ShowFileDialog(FileDialog kind, std::string suggestedPath,
                         std::function<void(FileDialogResult)> callback) override;
     void OpenExternally(const std::string& path) override;
+    void OpenUrl(const std::string& url) override;
     void PostToUi(std::function<void()> task) override { tasks_.Post(std::move(task)); }
     uint64_t StartTimer(int ms, std::function<void()> callback) override;
     void CancelTimer(uint64_t id) override;
@@ -1702,6 +1703,10 @@ void WaylandWindowImpl::ShowFileDialog(FileDialog kind, std::string suggestedPat
 
 void WaylandWindowImpl::OpenExternally(const std::string& path) {
     if (hooks_.openExternally) hooks_.openExternally(path);
+}
+
+void WaylandWindowImpl::OpenUrl(const std::string& url) {
+    if (hooks_.openUrl) hooks_.openUrl(url);
 }
 
 uint64_t WaylandWindowImpl::StartTimer(int ms, std::function<void()> callback) {

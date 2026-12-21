@@ -25,6 +25,7 @@ struct WindowHooks {
     std::function<void(FileDialog kind, std::string suggestedPath, std::function<void(FileDialogResult)> done)>
         showFileDialog;
     std::function<void(const std::string& path)> openExternally;
+    std::function<void(const std::string& url)> openUrl;
     std::function<std::optional<std::filesystem::path>()> omarchyThemeDir;
     std::function<std::optional<std::filesystem::path>()> omarchyUserShellToml;
 };

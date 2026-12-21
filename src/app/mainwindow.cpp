@@ -183,7 +183,7 @@ MainWindow::MainWindow(Platform& platform, const text::FontIndex* fontIndex, Hoo
     preview_ = std::make_unique<PreviewPages>(platform_, fontIndex, [this] {
         if (hooks_.requestFrame) hooks_.requestFrame();
     });
-    flow_ = std::make_unique<FlowView>(platform_, *fonts_, [this] {
+    flow_ = std::make_unique<FlowView>(platform_, *fonts_, editor_, [this] {
         if (hooks_.requestFrame) hooks_.requestFrame();
     });
     // A parsed preview starts rendering the pages in view on the worker's thread (the worker
@@ -226,6 +226,7 @@ void MainWindow::LoadSettings(const ui::SettingsFile& file) {
     export_.Load(file);
     popup_.SetWikiLinks(export_.dialect == ExportSettings::kObsidian);
     editor_.SetWikiLinks(export_.dialect == ExportSettings::kObsidian);
+    flow_->Page().SetObsidian(export_.dialect == ExportSettings::kObsidian);
     export_.imageCacheDirectory = platform_.ImageCacheDir().u8string();
 }
 
@@ -248,6 +249,7 @@ void MainWindow::SetOmarchyAvailable(bool available) {
 
 void MainWindow::SetWikiLinks(bool on) {
     editor_.SetWikiLinks(on);
+    flow_->Page().SetObsidian(on);
     if (on == popup_.WikiLinks()) return;
     popup_.SetWikiLinks(on);
     if (!on) {
@@ -368,7 +370,7 @@ void MainWindow::Frame(ui::Context& ctx) {
     if (popup_.TakeWikiLinkOpened()) RefreshNoteNames();
     // Typing, a press, the wheel or keys in the editor: it leads. A press shows its line in the
     // preview, at the caret's height (the panes start at the same y).
-    if (editor_.Revision() != revisionSeen_ || editor_.UserScrolled() || editor_.PressedThisFrame()) {
+    if ((editor_.Revision() != revisionSeen_ && !pageFocused_) || editor_.UserScrolled() || editor_.PressedThisFrame()) {
         leader_ = ScrollLeader::Editor;
     }
     if (editor_.PressedThisFrame() && !sourceMap_.Empty()) {
@@ -388,6 +390,11 @@ void MainWindow::Frame(ui::Context& ctx) {
     inFrame_ = false;
     lastEditorScroll_ = editor_.ScrollY();
     revisionSeen_ = editor_.Revision();
+    // The caret came to an empty place on the page, or left one.
+    if (export_.format == ExportSettings::kDocx && (pageFocused_ || ghost_.at != doc::kNoSource) && !previewInFlight_ && !previewDirty_ &&
+        (pageFocused_ ? flow_->Page().GhostOf().at : doc::kNoSource) != ghost_.at) {
+        previewDirty_ = true;
+    }
     // This frame's edits are all in: build them.
     MaybeStartPreview();
     if (dirty_) ctx.RequestAnimation();
@@ -740,6 +747,62 @@ void MainWindow::PreviewBar(ui::Context& ctx, RectF rect) {
                       ui::CutLeft(row, ctx.SnapToDevice(part * ExportSettings::kFormatCount)))) {
         SetFormat(format);
     }
+    if (export_.format == ExportSettings::kDocx && shownFormat_ == ExportFormat::Docx) {
+        ui::CutLeft(row, static_cast<float>(t.spacing.xxl));
+        PageTools(ctx, row);
+    }
+}
+
+void MainWindow::PageTools(ui::Context& ctx, RectF row) {
+    PageEditor& page = flow_->Page();
+    const PageEditor::State state = page.StateAt();
+    if (pageFocused_ && ctx.Pointer().pressed[0] && ctx.Hovered(row)) ctx.KeepFocus();
+    ctx.BeginDisabled(!state.editable);
+    static const std::vector<std::string> blocks = {"Text", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6", "Quote", "Code"};
+    constexpr float kBlocksWidth = 112, kGroupGap = 8;
+    using Style = PageEditor::Style;
+    using Block = PageEditor::Block;
+    if (row.w >= kBlocksWidth) {
+        int block = state.block <= Block::Code ? static_cast<int>(state.block) : 0;
+        if (ui::Dropdown(ctx, "##block", block, blocks, ui::CutLeft(row, kBlocksWidth))) {
+            page.Set(static_cast<Block>(block));
+            focusPage_ = true;
+            Dirty();
+        }
+        ui::CutLeft(row, kGroupGap);
+    }
+    const auto tool = [&](const char* id, ui::Icon icon, const char* tip, bool on) {
+        if (row.w < kIconHit) return false;
+        if (!ui::IconToggle(ctx, id, icon, ui::CutLeft(row, kIconHit), tip, on)) return false;
+        focusPage_ = true;
+        Dirty();
+        return true;
+    };
+    if (tool("##bold", ui::Icon::Bold, "Bold (Ctrl+B)", state.styles[0])) page.Toggle(Style::Bold);
+    if (tool("##italic", ui::Icon::Italic, "Italic (Ctrl+I)", state.styles[1])) page.Toggle(Style::Italic);
+    if (tool("##underline", ui::Icon::Underline, "Underline (Ctrl+U)", state.styles[2])) page.Toggle(Style::Underline);
+    if (tool("##strike", ui::Icon::Strike, "Strikethrough", state.styles[3])) page.Toggle(Style::Strike);
+    if (tool("##code", ui::Icon::Code, "Code", state.styles[4])) page.Toggle(Style::Code);
+    if (tool("##link", ui::Icon::Link, "Link (Ctrl+K)", state.link)) AskLink();
+    ui::CutLeft(row, kGroupGap);
+    if (tool("##bullets", ui::Icon::Bullets, "Bulleted list (Ctrl+Shift+8)", state.block == Block::Bullets)) page.Set(Block::Bullets);
+    if (tool("##numbers", ui::Icon::Numbers, "Numbered list (Ctrl+Shift+7)", state.block == Block::Numbers)) page.Set(Block::Numbers);
+    if (tool("##tasks", ui::Icon::Tasks, "Task list (Ctrl+Shift+9)", state.block == Block::Tasks)) page.Set(Block::Tasks);
+    ctx.EndDisabled();
+}
+
+void MainWindow::AskLink() {
+    if (pathPrompt_.open || prompt_.open) return;
+    pathPrompt_.open = true;
+    pathPrompt_.focus = true;
+    pathPrompt_.title = "Link address";
+    pathPrompt_.text = flow_->Page().LinkTarget();
+    pathPrompt_.mayBeEmpty = true;
+    pathPrompt_.onChosen = [this](std::string target) {
+        flow_->Page().SetLink(target);
+        focusPage_ = true;
+    };
+    Dirty();
 }
 
 // The rows of a page's image `widthPx` across that are in view, from its device rectangle: for a page out of
@@ -835,6 +898,27 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
         }
         previewReveal_.reset();
     }
+    // The keys for the page, and its caret kept in view.
+    if (focusPage_ && flow) {
+        ctx.SetFocus(ctx.MakeId("##flowpage"));
+        focusPage_ = false;
+    }
+    if (flow && count > 0) {
+        const float pointPx = pageW / static_cast<float>(PageWidthPt(0));
+        const uint64_t revision = editor_.Revision(), moves = flow_->Page().Moves();
+        const bool follow = flow_->Keys(ctx, rect.h / pointPx);
+        if (editor_.Revision() != revision || flow_->Page().Moves() != moves) leader_ = ScrollLeader::Preview;
+        int page = 0;
+        float top = 0, height = 0;
+        if (follow && flow_->CaretPlace(page, top, height)) {
+            const float y0 = pageTops_[static_cast<size_t>(page)] + top * pointPx, y1 = y0 + height * pointPx;
+            const float margin = std::min(48.0f, rect.h / 4), shown = scroll.Target();
+            if (y0 - margin < shown) scroll.JumpTo(y0 - margin);
+            else if (y1 + margin > shown + rect.h) scroll.JumpTo(y1 + margin - rect.h);
+            Dirty();
+        }
+    }
+    pageFocused_ = flow && flow_->Focused(ctx);
     const float targetBefore = scroll.Target();
 
     const float offset = ui::BeginScrollArea(ctx, "##preview", rect, content);
@@ -880,9 +964,29 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
     // The wheel or the thumb moved it: the preview leads.
     if (scroll.Target() != targetBefore) leader_ = ScrollLeader::Preview;
     // A double click on a page puts the editor's caret on the line shown there (the next frame).
-    // After the scroll area, so that its thumb keeps its presses.
-    const ui::Interaction pages = ctx.Interact(ctx.MakeId("##pages"), rect);
-    if (pages.pressed && pages.clickCount == 2 && !sourceMap_.Empty()) {
+    // After the scroll area, so that its thumb keeps its presses. A DOCX's page takes the pointer itself, an
+    // EPUB's its links.
+    std::vector<FlowView::PageRect> shownPages;
+    if (flow) {
+        for (const int i : visible) {
+            const size_t k = static_cast<size_t>(i);
+            shownPages.push_back({i, {pageX, rect.y - offset + pageTops_[k], pageW, pageHeights_[k]}});
+        }
+        const FlowView::Pointed pointed = flow_->Pointer(ctx, rect, shownPages);
+        if (pointed.scroll != 0) scroll.AddPixels(pointed.scroll);
+        if (pointed.page) {
+            scroll.EaseTo(PreviewYOfPage(*pointed.page) - kPageMargin, ctx.NowMs());
+            Dirty();
+        }
+        if (pointed.reveal) {
+            editor_.Select(pointed.reveal->first, pointed.reveal->second);
+            focusEditor_ = true;
+            Dirty();
+        }
+    }
+    const bool doubled = shownFormat_ != ExportFormat::Docx && ctx.Pointer().pressed[0] && ctx.Pointer().clickCount == 2 && ctx.Hovered(rect);
+    if (!flow) ctx.Interact(ctx.MakeId("##pages"), rect);
+    if (doubled && !sourceMap_.Empty()) {
         const ui::PointerInput& pointer = ctx.Pointer();
         for (const int i : visible) {
             const size_t k = static_cast<size_t>(i);
@@ -1001,11 +1105,12 @@ void MainWindow::Prompts(ui::Context& ctx) {
             {"Cancel", false, Key::None, false, true},
         };
         const int chosen = ui::EndModal(ctx, buttons, 2);
-        if (chosen == 1 || (chosen == 0 && !pathPrompt_.text.empty())) {
+        if (chosen == 1 || (chosen == 0 && (!pathPrompt_.text.empty() || pathPrompt_.mayBeEmpty))) {
             std::function<void(std::string)> onChosen = std::move(pathPrompt_.onChosen);
             std::string path = std::move(pathPrompt_.text);
+            const bool link = pathPrompt_.mayBeEmpty;
             pathPrompt_ = {};
-            focusEditor_ = true;
+            (link ? focusPage_ : focusEditor_) = true;
             Dirty();
             if (chosen == 0 && onChosen) onChosen(std::move(path));
         }
@@ -1015,6 +1120,7 @@ void MainWindow::Prompts(ui::Context& ctx) {
 void MainWindow::Shortcuts(ui::Context& ctx) {
     constexpr uint8_t ctrl = kModCtrl;
     constexpr uint8_t ctrlShift = kModCtrl | kModShift;
+    if (pageFocused_ && ctx.ConsumeKey(Key::K, ctrl)) AskLink();
     // Exact modifiers: Ctrl+Alt (AltGr) never matches.
     if (ctx.ConsumeKey(Key::O, ctrl)) Guarded(Action::OpenDialog);
     if (ctx.ConsumeKey(Key::N, ctrl)) Guarded(Action::New);
@@ -1442,6 +1548,9 @@ void MainWindow::MaybeStartPreview() {
     }
     previewDirty_ = false;
     sheetChanged_ = false;
+    // An empty paragraph or item the caret is in shows on the page only with something in it.
+    ghost_ = format == ExportFormat::Docx && pageFocused_ ? flow_->Page().GhostOf() : doc::Ghost();
+    requestedRevision_ = editor_.Revision();
     previewInFlight_ = true;
     // The one copy of the text this build makes, into the storage of an earlier build's; doc_.text
     // is synced only where it is needed (saving, exporting).
@@ -1454,12 +1563,13 @@ void MainWindow::MaybeStartPreview() {
         text.assign(head.data(), head.size());
         text.append(tail.data(), tail.size());
     }
+    if (ghost_.at != doc::kNoSource) text.insert(ghost_.at, PageEditor::kGhost);
     TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.filePath, true);
     if (export_.themeFile.empty()) options.theme = TinyPdf::PdfTheme();
     const int generation = ++requestedGeneration_;
     requestedAt_ = std::chrono::steady_clock::now();
     worker_->RequestPreview(std::move(text), doc_.filePath, std::move(options), generation, export_.themeFile,
-                            popup_.WikiLinks(), format, sheetWidth_);
+                            popup_.WikiLinks(), format, sheetWidth_, ghost_);
     if (budgetTimer_ != 0) platform_.CancelTimer(budgetTimer_);
     budgetTimer_ = platform_.StartTimer(kPreviewBudgetMs, [link = link_, generation] {
         if (!link->alive) return;
@@ -1619,7 +1729,7 @@ void MainWindow::OnPreview(PreviewReady ready) {
         if (!anchor_) anchor_ = ViewAnchor(!sameFormat || ready.format == ExportFormat::Epub);
         shownFormat_ = ready.format;
         if (ready.pdf) preview_->SetDocument(std::move(ready.pdf), ready.generation, ready.pageKeys);
-        else flow_->SetLayout(std::move(ready.layout));
+        else flow_->SetLayout(std::move(ready.layout), std::move(ready.map), requestedRevision_);
         sourceMap_ = std::move(ready.sourceMap);
         // The anchor keeps the view first; the editor, when it leads, then sets it.
         if (syncScroll_ && leader_ == ScrollLeader::Editor) syncPreviewNow_ = true;

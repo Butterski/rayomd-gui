@@ -12,6 +12,7 @@ list(APPEND RGUI_CORE_SOURCES
     app/flowview.cpp
     app/mainwindow.cpp
     app/notes.cpp
+    app/pageeditor.cpp
     app/picturestore.cpp
     app/previewpages.cpp
     app/safefile.cpp

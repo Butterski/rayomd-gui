@@ -220,6 +220,7 @@ private:
         bool focus = false;
         std::string title;
         std::string text;
+        bool mayBeEmpty = false;
         std::function<void(std::string)> onChosen;
     };
     struct Anchor {
@@ -250,6 +251,9 @@ private:
     void Options(ui::Context& ctx, ui::RectF rect);
     void OptionsContent(ui::Context& ctx, ui::RectF column, float& height);
     void PreviewBar(ui::Context& ctx, ui::RectF rect);
+    // The DOCX page's styles and blocks, in what `row` has room for.
+    void PageTools(ui::Context& ctx, ui::RectF row);
+    void AskLink();
     void PreviewPane(ui::Context& ctx, ui::RectF rect);
     // Asks preview_ for the PDF's `visible` pages and their neighbours; whether those visible show their
     // current images.
@@ -362,6 +366,10 @@ private:
     std::unique_ptr<PreviewPages> preview_;       // a PDF's pages
     std::unique_ptr<FlowView> flow_;              // an EPUB's or DOCX's
     ExportFormat shownFormat_ = ExportFormat::Pdf;
+    bool pageFocused_ = false;                    // the DOCX page has the keyboard
+    bool focusPage_ = false;                      // give it to it
+    doc::Ghost ghost_;                            // in the text of the last build started
+    uint64_t requestedRevision_ = 0;              // the editor's when it was started
     float sheetWidth_ = kSheetWidthPt;            // an EPUB's, for the pane as it is
     bool sheetChanged_ = false;                   // since the last build or layout started
     std::unique_ptr<DocumentLoader> loader_;

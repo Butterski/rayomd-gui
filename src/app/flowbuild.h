@@ -10,6 +10,7 @@
 #include "doc/epub_reader.h"
 #include "doc/fonts.h"
 #include "doc/layout.h"
+#include "doc/pagemap.h"
 #include "rayomd/tiny_pdf.h"
 
 #include <atomic>
@@ -33,11 +34,14 @@ public:
         TinyPdf::BuildResult build;
         // Nullptr when the build failed or was cancelled, or, with `error`, its parts could not be read.
         std::shared_ptr<const doc::Layout> layout;
+        // A DOCX's places in the Markdown.
+        std::shared_ptr<const doc::PageMap> map;
         std::string error;
         SourceMap sourceMap;
     };
-    // `text` as an EPUB or a DOCX, an EPUB's sheets `sheetWidth` points wide. Stops when options.cancel is set.
-    Result Build(const std::string& text, const TinyPdf::PdfOptions& options, ExportFormat format, float sheetWidth);
+    // `text` as an EPUB or a DOCX, an EPUB's sheets `sheetWidth` points wide; `ghost`: what `text` has that
+    // the document has not. Stops when options.cancel is set.
+    Result Build(const std::string& text, const TinyPdf::PdfOptions& options, ExportFormat format, float sheetWidth, doc::Ghost ghost = {});
     // The last EPUB laid out in another width; without one a Result without a layout.
     Result LayOut(float sheetWidth, const std::atomic<bool>* cancel);
 

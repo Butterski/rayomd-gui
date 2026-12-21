@@ -95,7 +95,7 @@ void FlowPainter::Lines(const doc::ChunkLayout& part, uint32_t partIndex, uint32
         const float baseline = y + (line->y + line->baseline) * scale_;
         const doc::Paragraph& paragraph = part.chunk->paragraphs[line->paragraph];
         if (paragraph.item && line->begin == paragraph.textBegin) Marker(part, partIndex, *line, x, baseline);
-        DrawLine(part, *line, x, y);
+        DrawLine(part, partIndex, *line, x, y);
     }
 }
 
@@ -197,7 +197,7 @@ void FlowPainter::DrawObject(const doc::ChunkLayout& part, const doc::Span& span
     Text(layout_.FaceOf(span), part.TextOf(span.object), span.size, 0, x + span.x * scale_, baseline - span.rise * scale_, Premultiplied(style.color));
 }
 
-void FlowPainter::DrawLine(const doc::ChunkLayout& part, const doc::Line& line, float x, float y) {
+void FlowPainter::DrawLine(const doc::ChunkLayout& part, uint32_t partIndex, const doc::Line& line, float x, float y) {
     const doc::Styles& styles = *layout_.flow->styles;
     const float baseline = y + (line.y + line.baseline) * scale_;
     for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
@@ -207,6 +207,15 @@ void FlowPainter::DrawLine(const doc::ChunkLayout& part, const doc::Line& line, 
         const doc::Face& face = layout_.FaceOf(span).First();
         const float top = baseline - (span.rise + face.Ascent() * span.size) * scale_;
         list_.FillRect(Snap(x + span.x * scale_, top, span.width * scale_, (face.Ascent() + face.Descent()) * span.size * scale_), Premultiplied(style.fill));
+    }
+    const doc::Paragraph& paragraph = part.chunk->paragraphs[line.paragraph];
+    const doc::TextPosition first{partIndex, line.paragraph, line.begin}, last{partIndex, line.paragraph, line.end};
+    if (selection_ != 0 && first < selectionEnd_ && (selectionBegin_ < last || (line.begin == line.end && selectionBegin_ < selectionEnd_ && !(last < selectionBegin_)))) {
+        const float from = selectionBegin_ < first ? doc::XOf(layout_, part, line, line.begin) : doc::XOf(layout_, part, line, selectionBegin_.at);
+        const bool beyond = last < selectionEnd_;
+        float to = doc::XOf(layout_, part, line, beyond ? line.end : selectionEnd_.at);
+        if (beyond && line.end == paragraph.textEnd) to += line.height * 0.25f;   // the paragraph's end is selected too
+        if (to > from) list_.FillRect(Snap(x + from * scale_, y + line.y * scale_, (to - from) * scale_, line.height * scale_), selection_);
     }
     for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
         const doc::Span& span = part.spans[i];

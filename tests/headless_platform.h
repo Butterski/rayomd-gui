@@ -65,6 +65,7 @@ public:
     };
     std::vector<DialogRequest> dialogs;
     std::vector<std::string> openedExternally;
+    std::vector<std::string> openedUrls;
     std::string title;
     Cursor cursor = Cursor::Arrow;
     gfx::RectI textInputRect{};
@@ -130,6 +131,7 @@ public:
     void ShowFileDialog(FileDialog kind, std::string suggestedPath,
                         std::function<void(FileDialogResult)> callback) override;
     void OpenExternally(const std::string& path) override { openedExternally.push_back(path); }
+    void OpenUrl(const std::string& url) override { openedUrls.push_back(url); }
 
     void PostToUi(std::function<void()> task) override;
     uint64_t StartTimer(int ms, std::function<void()> callback) override;

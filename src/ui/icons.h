@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The interface icons: stroked SVG paths from Omawrite and Hype (MIT, third_party/omarchy/), and
-// four of ours (the window controls and insert), rasterized into alpha masks per device size.
+// ours (the window controls, insert and the page's toolbar), rasterized into alpha masks per device
+// size.
 #pragma once
 
 #include <cstddef>
@@ -10,8 +11,12 @@
 
 namespace rgui::ui {
 
-enum class Icon : uint8_t { Open, Save, Export, Options, ChevronDown, Check, Close, Maximize, Minimize, Insert };
-inline constexpr int kIconCount = 10;
+enum class Icon : uint8_t {
+    Open, Save, Export, Options, ChevronDown, Check, Close, Maximize, Minimize, Insert,
+    // The page's toolbar.
+    Bold, Italic, Underline, Strike, Code, Link, Bullets, Numbers, Tasks,
+};
+inline constexpr int kIconCount = 19;
 
 // An icon's source: the path in a `grid` x `grid` box, stroked `stroke` grid units wide with
 // round caps and joins.

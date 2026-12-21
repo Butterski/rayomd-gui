@@ -69,7 +69,8 @@ struct FlowBuilder::Document {
 FlowBuilder::FlowBuilder(doc::FontLibrary& fonts) : fonts_(fonts) {}
 FlowBuilder::~FlowBuilder() = default;
 
-FlowBuilder::Result FlowBuilder::Build(const std::string& text, const TinyPdf::PdfOptions& options, ExportFormat format, float sheetWidth) {
+FlowBuilder::Result FlowBuilder::Build(const std::string& text, const TinyPdf::PdfOptions& options, ExportFormat format, float sheetWidth,
+                                       doc::Ghost ghost) {
     Result result;
     std::vector<TinyPdf::Internal::PackageEntry> entries;
     std::shared_ptr<const doc::Flow> flow;
@@ -95,8 +96,18 @@ FlowBuilder::Result FlowBuilder::Build(const std::string& text, const TinyPdf::P
         params.sheetWidth = sheetWidth;
         result.layout = document->layouter.LayOut(flow, params, options.cancel);
     }
-    if (result.layout) result.sourceMap = SourceMapOf(*result.layout, format == ExportFormat::Docx ? flow->sources : document->sources);
-    else if (options.cancel && options.cancel->load(std::memory_order_relaxed)) result.build.error = TinyPdf::BuildError::Cancelled;
+    if (result.layout && format == ExportFormat::Docx) result.map = std::make_shared<const doc::PageMap>(result.layout, ghost);
+    if (result.layout) {
+        std::vector<doc::Source> sources = format == ExportFormat::Docx ? flow->sources : document->sources;
+        if (ghost.at != doc::kNoSource) {
+            const auto without = [&](size_t& at) { at = at <= ghost.at ? at : std::max(ghost.at, at - ghost.bytes); };
+            for (doc::Source& source : sources) {
+                without(source.source);
+                without(source.sourceEnd);
+            }
+        }
+        result.sourceMap = SourceMapOf(*result.layout, sources);
+    } else if (options.cancel && options.cancel->load(std::memory_order_relaxed)) result.build.error = TinyPdf::BuildError::Cancelled;
     return result;
 }
 
