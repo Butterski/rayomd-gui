@@ -25,6 +25,7 @@ inline constexpr uint32_t kNone = 0xFFFFFFFFu;
 // An object (a picture, a formula, a note reference) stands in the text as this character, U+FFFC.
 inline constexpr char kObject[] = "\xEF\xBF\xBC";
 inline constexpr size_t kObjectBytes = 3;
+inline constexpr uint32_t kEndnotes = 0x40000000u;
 
 // ---- styles -------------------------------------------------------------------------------------
 
@@ -76,6 +77,7 @@ struct ParagraphStyle {
     bool keepLines = false;
     bool widowControl = true;
     bool breakBefore = false;  // starts a page
+    bool contextual = false;   // no `before` and `after` against a neighbour of the same `name`
     bool preserve = false;     // white space as written, no wrapping at the end of a line's spaces (<pre>)
     float line = 1;
     float left = 0;            // indents within the container
@@ -85,11 +87,12 @@ struct ParagraphStyle {
     float after = 0;
     uint16_t tabs = 0;         // Styles::tabs
     uint16_t mark = 0;         // Styles::chars: an empty paragraph's text would have it
+    uint16_t name = 0;         // the same for paragraphs of one named style (a DOCX's)
 
     bool operator==(const ParagraphStyle& o) const {
         return role == o.role && level == o.level && align == o.align && rule == o.rule && keepNext == o.keepNext &&
                keepLines == o.keepLines && widowControl == o.widowControl && breakBefore == o.breakBefore &&
-               preserve == o.preserve && line == o.line && left == o.left && right == o.right && first == o.first &&
+               contextual == o.contextual && name == o.name && preserve == o.preserve && line == o.line && left == o.left && right == o.right && first == o.first &&
                before == o.before && after == o.after && tabs == o.tabs && mark == o.mark;
     }
 };
@@ -194,8 +197,11 @@ struct Box {
     uint8_t alert = 0;         // a GitHub alert's or callout's kind
     bool keepNext = false;
     bool keepTogether = false;
+    bool foot = false;         // set at the bottom of its page's text area (a frame), the flow goes on without it
 };
 
+// `borders` are what is drawn where cells meet, decided already; neighbours may both name the edge
+// between them.
 struct Cell {
     uint32_t column = 0;
     uint32_t span = 1;         // columns
@@ -239,20 +245,27 @@ struct Anchor {
     uint32_t paragraph = 0;    // Chunk::paragraphs, the one it stands at or before
 };
 
+inline constexpr uint16_t kMarkStyle = 0xFFFF;   // ListLevel::style: that of the paragraph's mark
+
 // How the lists of a document count: a definition and level for each of the numbers paragraphs name.
 struct ListLevel {
     bool ordered = false;
     int start = 1;
     std::string text;          // a bullet, or an ordered level's pattern: "%1." with "%N" for level N
     uint8_t format = 0;        // 0 decimal, 1 lower letters, 2 upper letters, 3 lower roman, 4 upper roman
-    float indent = 0;          // the text's left edge
-    float hanging = 0;         // the marker starts this far before it
-    uint16_t style = 0;        // Styles::chars
+    float indent = 0;          // the text's left edge, for information: paragraphs have it in their style
+    uint16_t style = kMarkStyle;   // Styles::chars, its size the paragraph's
 };
 struct ListDefinition {
     uint32_t counter = 0;      // instances with the same counter go on from each other
     bool restart[9] = {};      // levels at which this instance starts over at their `start`
     std::vector<ListLevel> levels;
+};
+
+// Where a section of a DOCX ends: after node `node`, its w:sectPr at `markup` in the chunk's.
+struct SectionEnd {
+    uint32_t node = 0;
+    uint32_t markup = 0;
 };
 
 struct Chunk {
@@ -269,6 +282,7 @@ struct Chunk {
     std::vector<Link> links;
     std::vector<Anchor> anchors;
     std::vector<ListDefinition> lists;   // an EPUB's, whose markup numbers no lists
+    std::vector<SectionEnd> sectionEnds;
     size_t markup = 0;         // bytes of the markup it was read from
     bool joins = false;        // its last block may join the next chunk's first (Word's bordered paragraphs)
 
@@ -289,7 +303,11 @@ struct Section {
     float footerAt = 36;       // from its bottom edge
     uint32_t header = kNone;   // Flow::bands
     uint32_t footer = kNone;
-    bool restart = false;      // pages count from 1 again
+    uint32_t firstHeader = kNone;   // of its first page, where `titlePage`
+    uint32_t firstFooter = kNone;
+    bool titlePage = false;
+    bool continuous = false;   // starts on the page the section before ends on
+    int restart = -1;          // its first page's number, when not the next one
 };
 
 // A top-level block of the Markdown and the part of the body's markup it became (of an EPUB: of the
@@ -327,8 +345,9 @@ struct Flow {
     std::vector<Section> sections;             // at least one when paged
     std::vector<std::shared_ptr<const Chunk>> bands;   // headers and footers
     std::vector<uint32_t> sheets;              // the first chunk of each chapter
-    std::unordered_map<uint32_t, std::shared_ptr<const Chunk>> notes;   // by id
-    bool notesAtFoot = false;                  // at the foot of their reference's page, else after the text
+    // By id (Object::id): a DOCX's endnotes from kEndnotes on, set after the text, as an EPUB's; its
+    // footnotes below, set at the foot of their reference's page.
+    std::unordered_map<uint32_t, std::shared_ptr<const Chunk>> notes;
     std::vector<ListDefinition> lists;         // by Paragraph::list, but where the chunk has its own
     std::vector<Media> media;
     std::vector<EmbeddedFont> fonts;
