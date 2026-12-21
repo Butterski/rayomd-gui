@@ -1297,9 +1297,9 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     const auto points = [&](const Length& length, float percentOf) {
         switch (length.unit) {
         case Unit::Points: return length.value;
-        case Unit::Em: return Clamped(length.value * style.size, -kMaxLength, kMaxLength);
-        case Unit::Rem: return Clamped(length.value * rootSize, -kMaxLength, kMaxLength);
-        case Unit::Percent: return Clamped(length.value * percentOf / 100, -kMaxLength, kMaxLength);
+        case Unit::Em: return Clamped(double{length.value} * style.size, -kMaxLength, kMaxLength);
+        case Unit::Rem: return Clamped(double{length.value} * rootSize, -kMaxLength, kMaxLength);
+        case Unit::Percent: return Clamped(double{length.value} * percentOf / 100, -kMaxLength, kMaxLength);
         default: return 0.0f;
         }
     };
