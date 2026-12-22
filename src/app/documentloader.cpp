@@ -112,11 +112,13 @@ void CopyImageBeside(const fs::path& source, const fs::path& document, ImageCopi
     copied.status = "Cannot copy " + shown + ": no free name in images/";
 }
 
-DocumentLoader::DocumentLoader(Platform& platform, Callback onLoaded, ImageCallback onImage, NotesCallback onNotes)
+DocumentLoader::DocumentLoader(Platform& platform, Callback onLoaded, ImageCallback onImage, NotesCallback onNotes,
+                               MediaCallback onMedia)
     : platform_(platform), callbacks_(std::make_shared<Callbacks>()) {
     callbacks_->onLoaded = std::move(onLoaded);
     callbacks_->onImage = std::move(onImage);
     callbacks_->onNotes = std::move(onNotes);
+    callbacks_->onMedia = std::move(onMedia);
     thread_ = std::thread([this] { Run(); });
 }
 
@@ -133,10 +135,11 @@ DocumentLoader::~DocumentLoader() {
     callbacks_->alive = false;
 }
 
-uint64_t DocumentLoader::Load(std::string path) {
+uint64_t DocumentLoader::Load(std::string path, fs::path mediaCache) {
     Request request;
     request.id = ++nextId_;
     request.path = std::move(path);
+    request.mediaCache = std::move(mediaCache);
     const uint64_t id = request.id;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -154,6 +157,19 @@ uint64_t DocumentLoader::CopyImage(std::string source, std::string documentPath)
         std::lock_guard<std::mutex> lock(mutex_);
         if (copies_.size() >= kMaxPendingCopies) return 0;
         request.id = ++nextId_;
+        copies_.push_back(std::move(request));
+    }
+    wake_.notify_one();
+    return nextId_;
+}
+
+uint64_t DocumentLoader::CopyMediaOf(std::shared_ptr<const MediaFolder> media, std::string documentPath) {
+    Request request;
+    request.id = ++nextId_;
+    request.media = std::move(media);
+    request.documentPath = std::move(documentPath);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
         copies_.push_back(std::move(request));
     }
     wake_.notify_one();
@@ -200,6 +216,17 @@ void DocumentLoader::Run() {
             });
             continue;
         }
+        if (copy && request.media) {
+            MediaCopied copied;
+            copied.id = request.id;
+            copied.ok = CopyMedia(request.media->Path(), fs::u8path(request.documentPath), copied.renamed, copied.error);
+            // The document holds the folder; let go here before it hears, so that it goes when it says.
+            request.media.reset();
+            platform_.PostToUi([callbacks = callbacks_, copied = std::move(copied)]() mutable {
+                if (callbacks->alive && callbacks->onMedia) callbacks->onMedia(std::move(copied));
+            });
+            continue;
+        }
         if (copy) {
             ImageCopied copied;
             copied.id = request.id;
@@ -212,7 +239,7 @@ void DocumentLoader::Run() {
         }
         DocumentLoaded loaded;
         loaded.id = request.id;
-        loaded.ok = loaded.document.Open(request.path, loaded.status);
+        loaded.ok = loaded.document.Open(request.path, loaded.status, request.mediaCache);
         if (loaded.ok) loaded.stats = loaded.document.Stats();
         loaded.path = std::move(request.path);
         platform_.PostToUi([callbacks = callbacks_, loaded = std::move(loaded)]() mutable {

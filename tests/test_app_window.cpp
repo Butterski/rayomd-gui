@@ -582,7 +582,7 @@ RGUI_TEST("app.save_and_export") {
     const fs::path dropped = h.dir / "dropped.markdown";
     RayoMd::File::WriteAll(dropped, "Dropped\n");
     h.app->OnDropFile(h.dir.u8string() + "/picture.GIF");
-    CHECK_EQ(w.ShownStatus(&kind), std::string("Not a Markdown, text, PDF or image file: picture.GIF"));
+    CHECK_EQ(w.ShownStatus(&kind), std::string("Not a Markdown, text, PDF, EPUB, DOCX or image file: picture.GIF"));
     CHECK(kind == StatusKind::Warning);
     h.app->OnDropFile(dropped.u8string());
     CHECK(h.WaitLoaded());

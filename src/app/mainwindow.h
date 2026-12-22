@@ -57,6 +57,7 @@
 #include "app/documentloader.h"
 #include "app/editorpopup.h"
 #include "app/exportsettings.h"
+#include "app/flowview.h"
 #include "app/platform.h"
 #include "app/previewpages.h"
 #include "app/sourcemap.h"
@@ -86,15 +87,21 @@ constexpr float kPreviewZoomLadder[] = {0.5f, 0.67f, 0.75f, 0.9f, 1.0f, 1.1f, 1.
 constexpr int kPreviewZoomCount = 10;
 constexpr int kPreviewZoomDefault = 4;
 
+// An EPUB's sheets: pixels a point at zoom 1 (CSS's), and their widest, some 75 characters of text.
+constexpr float kSheetPixels = 4.0f / 3.0f;
+constexpr float kSheetWidthPt = 552;
+
 enum class StatusKind : uint8_t { Info, Warning, Error };
 
 class MainWindow {
 public:
     // A preview build running longer is cancelled.
     static constexpr int kPreviewBudgetMs = 10000;
+    static constexpr int kStatusHoldMs = 4000;
     static constexpr float kHeaderHeight = 36;
     static constexpr float kFooterHeight = 32;
     static constexpr float kOptionsWidth = 300;
+    static constexpr float kPreviewBarHeight = 40;
     static constexpr float kResizeEdge = 6;
 
     struct Hooks {
@@ -133,7 +140,8 @@ public:
     // .svg on a saved document are copied into its `images` folder (CopyImageBeside, on the
     // loader's thread) and linked at the caret; an unsaved document gets a status message.
     void DropFile(const std::string& path);
-    // The status line; a preview's status gives way to the PDF theme's error and to the notice.
+    // The status line; a preview's status gives way to the PDF theme's error and to the notice, and waits
+    // kStatusHoldMs behind what the user's own action said.
     void SetStatus(std::string text, StatusKind kind, bool fromPreview = false);
     // A lasting warning (the interface font, an unreadable Omarchy theme) shown instead of a
     // preview's status; empty clears it.
@@ -170,6 +178,8 @@ public:
     float PreviewScroll() const { return previewOffset_; }
     // The screen x of the pages' left edge (the last frame's layout).
     float PageX() const { return pageX_; }
+    // Where the window shows a place on a preview page, given in points from the page's corner.
+    ui::RectF OnScreen(int page, float x, float y) const;
     // The preview's content y (logical px, the last frame's layout) of a page position (page
     // index + the fraction of the page above the point); 0 without pages.
     float PreviewYOfPage(double page) const;
@@ -196,6 +206,11 @@ public:
     EditorPopup& Popup() { return popup_; }
     ExportSettings& Export() { return export_; }
     PreviewPages& Preview() { return *preview_; }
+    FlowView& Flow() { return *flow_; }
+    // The format of the preview shown: that of the options once its first build has come.
+    ExportFormat ShownFormat() const { return shownFormat_; }
+    // Previews, and exports, `format` (ExportSettings::Format) from now on.
+    void SetFormat(int format);
 
 private:
     enum class Action : uint8_t { Close, OpenDialog, OpenPath, New };
@@ -209,11 +224,13 @@ private:
         bool focus = false;
         std::string title;
         std::string text;
+        bool mayBeEmpty = false;
         std::function<void(std::string)> onChosen;
     };
     struct Anchor {
         int page = 0;
         float fraction = 0;
+        double line = -1;   // the editor's line shown there, which goes before the page where pages reflow
     };
     // Shared with platform callbacks, which may come after the window is gone.
     struct Link {
@@ -237,7 +254,18 @@ private:
     void Footer(ui::Context& ctx, ui::RectF rect);
     void Options(ui::Context& ctx, ui::RectF rect);
     void OptionsContent(ui::Context& ctx, ui::RectF column, float& height);
+    void PreviewBar(ui::Context& ctx, ui::RectF rect);
+    // The DOCX page's styles and blocks, in what `row` has room for.
+    void PageTools(ui::Context& ctx, ui::RectF row);
+    void AskLink();
     void PreviewPane(ui::Context& ctx, ui::RectF rect);
+    // Asks preview_ for the PDF's `visible` pages and their neighbours; whether those visible show their
+    // current images.
+    bool RequestPages(ui::Context& ctx, ui::RectF rect, const std::vector<int>& visible, float pageX, float offset, int widthPx);
+    // The pages of the preview shown, whatever its format.
+    int PageCount() const;
+    double PageWidthPt(int page) const;
+    double PageHeightPt(int page) const;
     // Draws strips_, the strips of the page at `page` (`device` on the device), those in `view`.
     void DrawStrips(ui::Context& ctx, ui::RectF page, const gfx::RectI& device, const gfx::RectI& view);
     void Prompts(ui::Context& ctx);
@@ -287,12 +315,14 @@ private:
     void OnLoaded(DocumentLoaded loaded);
     void OnNotesListed(NotesListed listed);
     void OnImageCopied(ImageCopied copied);
+    void OnMediaCopied(MediaCopied copied);
     void OnDocumentChanged(DocumentChange change);
     // A reload's result (reloadId_): into the editor when the document is still unmodified.
     void OnReloaded(DocumentLoaded loaded);
 
-    // The page at the top of the preview and how far into it the view is, by the last frame.
-    std::optional<Anchor> ViewAnchor() const;
+    // The page at the top of the preview and how far into it the view is, by the last frame, with its
+    // line for `byLine`.
+    std::optional<Anchor> ViewAnchor(bool byLine) const;
     // The scroll sync's mapping, on the last frame's layout: the preview's offset that shows the
     // editor's top line where line 0 shows at the preview's top, and the editor's scroll for a
     // preview offset. The last screenful of either brings the other to its end.
@@ -326,6 +356,8 @@ private:
     std::string status_;
     StatusKind statusKind_ = StatusKind::Info;
     bool statusFromPreview_ = false;
+    double statusHeldUntil_ = 0;    // the clock of Platform::NowMs
+    std::string laterStatus_;       // a preview's, shown from then on
     std::string notice_;
 
     // Prompts and exports.
@@ -335,8 +367,18 @@ private:
     std::map<std::string, std::string> exportTargets_;
 
     // Preview.
+    std::unique_ptr<text::FontIndex> ownIndex_;   // when the window was given none
+    std::unique_ptr<doc::FontLibrary> fonts_;     // of EPUB and DOCX pages: outlives the worker and the view
     std::unique_ptr<BuildWorker> worker_;
-    std::unique_ptr<PreviewPages> preview_;
+    std::unique_ptr<PreviewPages> preview_;       // a PDF's pages
+    std::unique_ptr<FlowView> flow_;              // an EPUB's or DOCX's
+    ExportFormat shownFormat_ = ExportFormat::Pdf;
+    bool pageFocused_ = false;                    // the DOCX page has the keyboard
+    bool focusPage_ = false;                      // give it to it
+    doc::Ghost ghost_;                            // in the text of the last build started
+    uint64_t requestedRevision_ = 0;              // the editor's when it was started
+    float sheetWidth_ = kSheetWidthPt;            // an EPUB's, for the pane as it is
+    bool sheetChanged_ = false;                   // since the last build or layout started
     std::unique_ptr<DocumentLoader> loader_;
     bool previewDirty_ = false;     // changed since the last build started
     bool previewInFlight_ = false;  // a build was started and its result has not come back
@@ -349,6 +391,14 @@ private:
     bool loading_ = false;
     uint64_t loadId_ = 0;           // the open whose result is wanted
     uint64_t reloadId_ = 0;         // the reload whose result is wanted
+    // A converted document's save, waiting for its pictures.
+    struct MediaSave {
+        uint64_t id = 0;
+        std::shared_ptr<const MediaFolder> media;
+        std::string path;
+        std::function<void()> then;
+    };
+    MediaSave savingMedia_;
     uint64_t reloads_ = 0;
     uint64_t watchGeneration_ = 0;  // the worker's WatchDocument generation
     int requestedGeneration_ = 0;
@@ -367,6 +417,7 @@ private:
     std::vector<float> pageHeights_;
     float pageWidth_ = 0;
     float pageX_ = 0;                 // the pages' left edge on screen
+    float previewTop_ = 0;            // and the pane's top
     float previewOffset_ = 0;
     float previewZoomWheel_ = 0;
     std::vector<PreviewPages::Want> wanted_;   // the last frame's, kept for its allocation

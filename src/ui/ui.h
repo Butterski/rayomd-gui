@@ -223,6 +223,9 @@ public:
     Id FocusedId() const { return focused_; }
     void SetFocus(Id id) { focused_ = id; }
     void ClearFocus() { focused_ = 0; }
+    // A press of this frame leaves the focus where it is (a toolbar's): without this a press on anything
+    // that does not take the focus takes it away.
+    void KeepFocus() { anyPressTaken_ = true; }
     // True when a widget of this layer may take keys: no modal sits above it.
     bool KeysAllowed() const;
     bool IsHot(Id id) const { return id != 0 && hot_ == id; }

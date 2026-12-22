@@ -21,6 +21,9 @@ char* rgui_file_uri(const char* path);
  * SA_NOCLDWAIT). */
 pid_t rgui_open_externally(const char* path);
 
+/* The same for a web or mail address (http://, https://, mailto:; -1 for any other). */
+pid_t rgui_open_url(const char* url);
+
 #ifdef __cplusplus
 }
 #endif

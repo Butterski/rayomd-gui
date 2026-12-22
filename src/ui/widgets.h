@@ -26,6 +26,14 @@ enum class IconStyle : uint8_t {
 bool IconButton(Context& ctx, std::string_view id, Icon icon, RectF rect, std::string_view tooltip,
                 IconStyle style = IconStyle::Muted);
 
+// The same as a switch: `on` draws it on the selected fill in the text colour. True when clicked.
+bool IconToggle(Context& ctx, std::string_view id, Icon icon, RectF rect, std::string_view tooltip, bool on);
+
+// ---- Segmented ----
+// `count` labels side by side in one control, equal in width, the selected one filled; Left and Right step
+// it while it has the focus. True when `selected` changed.
+bool Segmented(Context& ctx, std::string_view id, int& selected, const char* const* labels, int count, RectF rect);
+
 // A tooltip for widget `owner` once it has been hot for 400 ms: above `anchor`, centred, kept
 // inside the window (below it when there is no room above); tooltip tokens, a 1 px border,
 // body-small text, padding sm vertically and md horizontally.

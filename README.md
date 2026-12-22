@@ -6,10 +6,10 @@
 
 # RayoMD GUI
 
-**Markdown on the left, the real PDF on the right, updated as you type.**<br>
+**Markdown on the left; the PDF, the EPUB or the Word pages on the right, updated as you type.**<br>
 A native desktop app for Omarchy, Wayland desktops and Windows. No browser. No Qt. No Electron.
 
-<a href="https://github.com/Butterski/rayomd-gui/releases/latest"><img alt="Version: 1.4.0" src="https://img.shields.io/badge/version-1.4.0-informational?style=for-the-badge"></a>
+<a href="https://github.com/Butterski/rayomd-gui/releases/latest"><img alt="Version: 2.0.0" src="https://img.shields.io/badge/version-2.0.0-informational?style=for-the-badge"></a>
 <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=for-the-badge"></a>
 <a href="https://omarchy.org"><img alt="Made for Omarchy" src="https://img.shields.io/badge/made%20for-Omarchy-7aa2f7?style=for-the-badge"></a>
 
@@ -25,7 +25,7 @@ A native desktop app for Omarchy, Wayland desktops and Windows. No browser. No Q
 [Performance](#performance) ·
 [Building](#building)
 
-<img src="assets/screenshot-math-toc.png" alt="RayoMD GUI: the Markdown source of tester.md on the left, its PDF with a table of contents, formulas and highlighted code in the middle, the export options on the right">
+<img src="assets/screenshot-math-toc.png" alt="RayoMD GUI: the Markdown source of tester.md on the left, its PDF with a table of contents, formulas and highlighted code in the middle, the switch between PDF, EPUB and DOCX above it, the export options on the right">
 
 </div>
 
@@ -34,11 +34,15 @@ A native desktop app for Omarchy, Wayland desktops and Windows. No browser. No Q
 > is built for Linux, Arch Linux and Windows and published as a
 > [release](https://github.com/Butterski/rayomd-gui/releases/latest).
 
-RayoMD GUI is the desktop app of [RayoMD](https://github.com/Butterski/rayomd): write Markdown,
-see the PDF as you type, export it as that PDF, an EPUB e-book or a Word document. It runs on its
-own small toolkit, drawn by its own software renderer: on Linux the program needs only the C
-library, on Windows only system DLLs. The preview is not an imitation of the PDF but the PDF
-itself, the bytes the engine just built in memory, drawn by the app's own PDF renderer.
+RayoMD GUI is the desktop app of [RayoMD](https://github.com/Butterski/rayomd): write Markdown and
+see the PDF, the EPUB e-book or the Word document it becomes as you type, then export it. The Word
+pages are an editor too: click on them and write, and the Markdown follows. Word and EPUB files open
+the same way, as Markdown.
+
+It runs on its own small toolkit, drawn by its own software renderer: on Linux the program needs only
+the C library, on Windows only system DLLs. The previews are the exports themselves: what the engine
+just built in memory, drawn by the app's own PDF renderer, EPUB reader and Word layout, not by a browser
+or an office suite.
 
 ## Highlights
 
@@ -47,15 +51,15 @@ itself, the bytes the engine just built in memory, drawn by the app's own PDF re
 <td width="33%" valign="top">
 
 ### Live
-A keystroke reaches the preview in about **2 ms** in `tester.md`. No waiting timer, and a slow
-build never holds up typing.
+A keystroke reaches the PDF preview in about **2 ms** in `tester.md`, the EPUB and Word ones in
+**1 ms**. No waiting timer, and a slow build never holds up typing.
 
 </td>
 <td width="33%" valign="top">
 
-### The real PDF
-The preview shows the PDF Export writes, **0.5/255** from poppler's rendering on average over 51
-test pages.
+### Edit on the page
+The Word view takes the caret: type, format, split and join paragraphs, lists and table cells where
+you read them. One document, one undo history, two ways in.
 
 </td>
 <td width="33%" valign="top">
@@ -70,15 +74,15 @@ apps. 23 Omarchy themes are built in for other desktops.
 <td valign="top">
 
 ### Small
-A **1.5 MB** Linux download and a 1.9 MB Windows download. No browser engine, toolkit or runtime
-to install.
+A **2.1 MB** Linux download and a 2.5 MB Windows download, with the three viewers. No browser engine,
+toolkit or runtime to install.
 
 </td>
 <td valign="top">
 
-### Every export option
-Styles, margins, page sizes, PDF themes, tables of contents, page numbers, code colours,
-**PDF/A-3b**, **PDF/UA-1**, **EPUB 3** e-books and **DOCX** Word documents.
+### Three formats, both ways
+**PDF** (also PDF/A-3b and PDF/UA-1), **EPUB 3** and **DOCX**, with styles, themes, contents and
+notes. Word and EPUB files open as Markdown, with their pictures.
 
 </td>
 <td valign="top">
@@ -101,8 +105,8 @@ While the repository is private, download the assets with a logged-in
 <summary><b>Omarchy and Arch Linux</b>: the package</summary>
 
 ```sh
-gh release download v1.4.0 --repo Butterski/rayomd-gui --pattern '*.pkg.tar.zst'
-sudo pacman -U rayomd-gui-1.4.0-1-x86_64.pkg.tar.zst
+gh release download v2.0.0 --repo Butterski/rayomd-gui --pattern '*.pkg.tar.zst'
+sudo pacman -U rayomd-gui-2.0.0-1-x86_64.pkg.tar.zst
 rayomd-gui notes.md
 ```
 
@@ -114,16 +118,16 @@ It installs the program, its menu entry and its icons.
 <summary><b>Other Linux</b>: glibc 2.34 or newer and a Wayland desktop</summary>
 
 ```sh
-gh release download v1.4.0 --repo Butterski/rayomd-gui --pattern '*-linux-x64.tar.gz'
-tar -xzf rayomd-gui-1.4.0-linux-x64.tar.gz
-./rayomd-gui-1.4.0-linux-x64/rayomd-gui notes.md
+gh release download v2.0.0 --repo Butterski/rayomd-gui --pattern '*-linux-x64.tar.gz'
+tar -xzf rayomd-gui-2.0.0-linux-x64.tar.gz
+./rayomd-gui-2.0.0-linux-x64/rayomd-gui notes.md
 ```
 
 For the application menu, put the program on your `PATH` and copy its menu entry and icons:
 
 ```sh
-install -Dm755 rayomd-gui-1.4.0-linux-x64/rayomd-gui ~/.local/bin/rayomd-gui
-cp -r rayomd-gui-1.4.0-linux-x64/share/. ~/.local/share/
+install -Dm755 rayomd-gui-2.0.0-linux-x64/rayomd-gui ~/.local/bin/rayomd-gui
+cp -r rayomd-gui-2.0.0-linux-x64/share/. ~/.local/share/
 ```
 
 </details>
@@ -131,7 +135,7 @@ cp -r rayomd-gui-1.4.0-linux-x64/share/. ~/.local/share/
 <details>
 <summary><b>Windows</b>: <code>rayomd-gui.exe</code></summary>
 
-Download `rayomd-gui-1.4.0-windows-x64.zip` from the
+Download `rayomd-gui-2.0.0-windows-x64.zip` from the
 [release page](https://github.com/Butterski/rayomd-gui/releases/latest), unpack it and
 start `rayomd-gui.exe`, or drop a Markdown file on it.
 
@@ -152,11 +156,11 @@ Windows and the tests: [Building](#building).
 
 </details>
 
-| Package | Size, 1.3.4 | For |
+| Package | Size, 2.0.0 | For |
 |---|---:|---|
-| `rayomd-gui-<version>-1-x86_64.pkg.tar.zst` | 1,624 KB | Omarchy and Arch Linux: `pacman -U` |
-| `rayomd-gui-<version>-linux-x64.tar.gz` | 1,534 KB | Linux with glibc 2.34 or newer: the program, its menu entry and icons |
-| `rayomd-gui-<version>-windows-x64.zip` | 1,935 KB | Windows x64: one `rayomd-gui.exe` |
+| `rayomd-gui-<version>-1-x86_64.pkg.tar.zst` | 2,190 KB | Omarchy and Arch Linux: `pacman -U` |
+| `rayomd-gui-<version>-linux-x64.tar.gz` | 2,120 KB | Linux with glibc 2.34 or newer: the program, its menu entry and icons |
+| `rayomd-gui-<version>-windows-x64.zip` | 2,420 KB | Windows x64: one `rayomd-gui.exe` |
 
 <p align="right"><a href="#readme-top">back to top ↑</a></p>
 
@@ -164,16 +168,24 @@ Windows and the tests: [Building](#building).
 
 ### Editor and preview
 
-The editor is on the left, the PDF on the right. A change goes to the engine at the end of the
-frame that made it, and what you type while a build runs goes into the next one. Pages that did
-not change keep their images, and a page with a large picture draws again in about 2 ms. A page
-far taller than it is wide (a custom 210 × 5080 mm page, 14,400 points, the engine's tallest) is
-drawn in strips of 2,048 rows, only the ones in view and next to them: its top shows as fast as an
-A4 page does.
+The editor is on the left, the document on the right, as PDF, EPUB or DOCX: the switch above it
+chooses, and Export writes what it shows. A change goes to the engine at the end of the frame that
+made it, and what you type while a build runs goes into the next one.
+
+- **PDF:** the file Export writes, **0.5/255** from poppler's rendering on average over 51 test pages.
+  Pages that did not change keep their images, and a page with a large picture draws again in about
+  2 ms. A page far taller than it is wide (a custom 210 × 5080 mm page, 14,400 points, the engine's
+  tallest) is drawn in strips of 2,048 rows, only the ones in view and next to them: its top shows as
+  fast as an A4 page does.
+- **EPUB:** the chapters as an e-reader flows them, as wide as the pane allows up to a comfortable
+  line; `Ctrl+wheel` changes the text's size. Links open with a click.
+- **DOCX:** Word's pages, with its headers, footers, notes, lists, tables and formulas, laid out by
+  Word's rules. In a comparison with LibreOffice, 15 test documents of up to 53 pages came out with the same
+  number of pages and nearly all the same line breaks, most lines within half a point.
 
 The two panes stay together. A click in the editor shows its line in the preview, marked for a
-moment by a bar beside it, and a double click on a page puts the caret on the Markdown line that
-made it. With *Sync scrolling* (on by default, in the options' Interface section), scrolling
+moment by a bar beside it, and a double click on a PDF or EPUB page puts the caret on the Markdown line
+that made it; a Word page has the caret itself. With *Sync scrolling* (on by default, in the options' Interface section), scrolling
 either pane brings the other to the same place.
 
 The Markdown shows in the theme's colours as you type: headings, list, quote and table markers,
@@ -197,13 +209,13 @@ names alone); type to filter, Enter or a click picks, Escape closes. An
 image dropped on a saved document (PNG, JPEG or SVG) is copied into an `images` folder beside it,
 never over an existing file, and linked at the caret.
 
-<img src="assets/screenshot-links-images.png" alt="Links and images: the Markdown on the left, the PDF page with a photo, reference links and quotes on the right">
+<img src="assets/screenshot-epub.png" alt="The EPUB view: a note with a list, a tip, a table and a formula, its Markdown on the left, the e-book's chapter on the right">
 
 | Keys | Action |
 |---|---|
 | `Ctrl+O` / `Ctrl+N` | Open / new document |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
-| `Ctrl+E` / `Ctrl+Shift+E` | Export (PDF, EPUB or DOCX, as the options say) / export to another file |
+| `Ctrl+E` / `Ctrl+Shift+E` | Export (PDF, EPUB or DOCX, whichever is shown) / export to another file |
 | `Ctrl+,` | Show or hide the options |
 | `Ctrl+I` | Insert a page break, table, callout, diagram, math, code, front matter… at the caret |
 | `Enter` / `Shift+Enter` | New line, continuing a list or quote / plain new line |
@@ -211,13 +223,13 @@ never over an existing file, and linked at the caret.
 | `Up`, `Down`, `Enter`, `Esc` | Move in, pick from, close the list at the caret |
 | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Editor text size up, down, back (`Ctrl+0` also resets the preview zoom) |
 | `Ctrl+wheel` | Zoom the preview |
-| Double click on a page | Put the editor's caret on the line it shows |
+| Double click on a PDF or EPUB page | Put the editor's caret on the line it shows |
 | `Ctrl+Q` | Quit |
 
 Every action that would lose unsaved text asks first. Files dropped on the window open: `.md`,
-`.markdown`, `.txt` and `.pdf`; `.png`, `.jpg`, `.jpeg` and `.svg` go into the document's
-`images` folder (save a new document first). A reversible RayoMD PDF, exported with its Markdown
-source embedded, opens as that source, checked byte for byte.
+`.markdown`, `.txt`, `.docx`, `.epub` and `.pdf`; `.png`, `.jpg`, `.jpeg` and `.svg` go into the
+document's `images` folder (save a new document first). A reversible RayoMD PDF, exported with its
+Markdown source embedded, opens as that source, checked byte for byte.
 
 The open file is followed on disk, so an agent or another editor can write it while you watch
 the preview: within a second of a change (a rewrite, or a new file renamed over it), focused or
@@ -225,11 +237,52 @@ not, a document without unsaved edits reloads, the caret on its text and the pre
 `Ctrl+Z` brings back the text before the reload. A document with unsaved edits is never replaced:
 the status line says the file changed on disk, as it says when the file is deleted.
 
+### Writing on the Word page
+
+<img src="assets/screenshot-docx.png" alt="The DOCX view being edited: a selected word on the page, the paragraph style list and the formatting tools above it, the same words selected in the Markdown on the left">
+
+With DOCX chosen, click on the page and write. What you type is what shows: a `*`, a `#` or a `<` stays
+that character, escaped in the Markdown only where it would be read as syntax. Everything else is an
+edit of the Markdown as well, as small as it can be, in the same undo history as the editor's.
+
+- **Paragraphs:** Enter splits them and Backspace joins them. Enter also continues lists and quotes,
+  renumbers the items after it, and on an empty item ends the list. `Shift+Enter` breaks the line. In a
+  table, `Tab` goes to the next cell and, past the last one, adds a row.
+- **Blocks as you type them:** `# `, `- `, `1. `, `> ` and `[ ] ` at the start of a paragraph become
+  what they mean in Markdown, `---` and ```` ``` ```` with Enter too.
+- **Formatting:** the tools above the page and their keys: paragraph style, bold, italic, underline,
+  strikethrough, code, links, bulleted, numbered and task lists. They work from the Markdown side as
+  well, on what is selected there.
+- **Selections** are the same on both sides. Copied text goes to other programs as plain text and, pasted
+  on the page, keeps its styles, links and lists; text from elsewhere is read as Markdown.
+- A click on a task's box ticks it. A double click on a formula or a picture shows it in the Markdown,
+  where it is written. `Ctrl` and a click follow a link.
+
+| Keys on the page | Action |
+|---|---|
+| `Ctrl+B`, `Ctrl+I`, `Ctrl+U` | Bold, italic, underline |
+| `Ctrl+K` | Link: its address, empty to remove it |
+| `Ctrl+1` … `Ctrl+6` | Heading of that level, again for a paragraph |
+| `Ctrl+Shift+7`, `8`, `9` | Numbered, bulleted, task list |
+| `Tab` / `Shift+Tab` | Next / previous cell; list item in / out |
+| `Ctrl+Z`, `Ctrl+Y` | Undo, redo, in both panes |
+
+### Opening Word and EPUB files
+
+A `.docx` or `.epub` opens as a new Markdown document shown in its own format: headings, lists with
+their numbers, tasks, quotes, tables, code, links, footnotes, formulas (Office Math and MathML as TeX)
+and pictures. `Ctrl+S` saves the Markdown, by default beside the original, and copies the pictures into
+`images` there, never over a file that is another's; `Ctrl+E` exports it as DOCX, EPUB or PDF again. The
+original changes only if you export over it.
+
+Markdown holds what a document says, not all of how it looks: fonts, colours, exact spacing, headers and
+footers, comments and tracked changes stay behind.
+
 ### Export options
 
-The engine's export options, in the panel on the right (`Ctrl+,`):
+The engine's export options, in the panel on the right (`Ctrl+,`), those of the format shown:
 
-<img src="assets/screenshot-options.png" alt="A new document with the options panel: style, margins, page size, PDF theme, table of contents, page numbers, code highlighting, PDF/A-3b, PDF/UA-1, compression and the interface theme">
+<img src="assets/screenshot-options.png" alt="The options panel beside a Word document in a light theme: Markdown dialect, style, margins, page size, footnotes, theme file, contents, page breaks, code colours, diagrams, linked notes">
 
 - **Document:** the Markdown dialect (GitHub's, or Obsidian's: callouts with titles,
   `==highlights==`, `%%comments%%`, `[[wiki links]]` and `![[images]]`), style (Elegant, Modern,
@@ -246,13 +299,11 @@ The engine's export options, in the panel on the right (`Ctrl+,`):
   a new page before each heading of the top levels, page numbers, code coloured as on GitHub, and
   ` ```mermaid ` blocks drawn as diagrams (fifteen of Mermaid's types, from flowcharts to git
   graphs).
-- **Output:** the format, PDF, EPUB or DOCX: an EPUB is the same document as chapters, split at
-  page breaks, that e-readers reflow (page size, margins, style and page numbers do not apply); a
-  DOCX is a Word document in Word's styles, with Word's lists, notes, table of contents and
-  equations, to edit further (Word lays out its pages). The preview shows the PDF. PDF/A-3b,
-  PDF/UA-1, compression, faster image encoding and the Markdown source embedded (PDF only), a PDF
-  theme's font files embedded (EPUB whole, DOCX its TrueType faces; many font licences forbid it),
-  URL images (Windows), opening the file after export.
+- **Output:** PDF/A-3b, PDF/UA-1, compression, faster image encoding and the Markdown source embedded
+  (PDF only), a PDF theme's font files embedded (EPUB whole, DOCX its TrueType faces; many font
+  licences forbid it), URL images (Windows), opening the file after export. An EPUB is the document as
+  chapters, split at page breaks; a DOCX is a Word document in Word's styles, with Word's lists, notes,
+  table of contents and equations.
 - **Black text for printing:** text, links and code in black, fills and diagrams in light greys,
   for a black-and-white printer; images keep their colours.
 - **Linked notes:** the export is a book of the note and the notes it links to, 1 to 3 links
@@ -296,8 +347,12 @@ on GitHub's runners (the CI runs of 2026-10-19 and 2026-10-20).
 | The same, 8 copies (42 KB, 40 pages) | 1.9 / 2.8 ms (3.2 / 3.8) |
 | The same, 70 copies (364 KB, 350 pages) | 3.7 / 5.3 ms (9.3 / 11.0) |
 | The same, 700 copies (3.6 MB, 3,500 pages; the build worker's part is 17 ms; p99 is the first keystroke after a whole build) | 19 / 40 ms (75 / 102) |
+| Keystroke to the EPUB / DOCX preview, typed in the editor, `tester.md`, median / p99 (2026-12-21) | **0.7 / 1.2 ms**, **0.7 / 1.0 ms** |
+| The same, 8 copies; 70 copies (364 KB, 281 Word pages); 700 copies (2,801 pages), medians | 1.5, 1.4 ms; 7.5, 6.7 ms; 76, 63 ms |
+| Keystroke on the Word page to the page, the same documents, medians | 0.7 ms; 1.5 ms; 6.7 ms; 62 ms |
 | One keystroke in a 1 MiB document, editor and drawing, median / p99 | 0.15 / 0.20 ms (1.3.4: 0.17 / 0.20) |
 | A frame while the preview / the editor scrolls, 1788×1097 window, 40 pages, median / p99 | 3.1 / 4.0 ms, 3.1 / 3.8 ms (1.3.4: 3.0 / 3.8, 3.1 / 3.7) |
+| The same while an EPUB / a Word document scrolls (2026-12-21) | 2.3 / 3.1 ms, 2.2 / 2.8 ms (the PDF in that run: 2.1 / 3.1) |
 | Syntax colours of a 10 MiB document (363,111 lines): its first scan, or after a fence typed at its top | 85 frames of at most 0.18 ms, 15 ms in all |
 | Syntax colours' memory and size | 2 bytes a line (0.8 MiB for 10 MiB) and the lines in view; 48 KB of program |
 | Frames on Windows runners | one at each refresh of their 64 Hz display (15.6 ms apart) |
@@ -312,7 +367,7 @@ animated scrolling used to wait on a 16 ms timer, which the system clock's 15.6 
 into 31 ms; frames now come at each refresh of the display. A keystroke is quicker with syntax
 colours than without them in 1.3.4: each colour's glyphs cover only their own tiles of the
 compositor, where a row's text used to span the pane. The tests `bench.preview_latency`,
-`bench.typing`, `bench.scroll` and `bench.highlight` print these numbers (`RGUI_SYNTAX_COLORS=0`
+`bench.flow_latency` (EPUB and DOCX), `bench.typing`, `bench.scroll` and `bench.highlight` print these numbers (`RGUI_SYNTAX_COLORS=0`
 runs the first three without syntax colours), `pdf.golden` and `pdf.preview_strips` the page
 renders', `win32.frame_pacer` the Windows frame rate; `--snapshot` prints the startup ones.
 
@@ -323,6 +378,11 @@ renders', `win32.frame_pacer` the Windows frame rate; `--snapshot` prints the st
 > not render is in its [README](https://github.com/Butterski/rayomd#features) and
 > [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support).
 
+- The Word view shows the pages Word makes of the DOCX when the document's fonts are installed; without
+  them their stand-ins may break lines elsewhere. It is for RayoMD's documents and what opens as
+  Markdown: Word's own drawings, charts and fields show as their results or not at all.
+- The EPUB view reads the CSS that e-books use for text, tables and pictures; scripts, audio, video and
+  fixed-layout books are not shown.
 - The editor colours a Markdown subset, its rules in `src/ui/markdownhighlight.h`: inline syntax
   never spans lines, indented code and HTML blocks are not recognised, and fenced code takes one
   colour, not its language's.

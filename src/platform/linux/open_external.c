@@ -66,19 +66,14 @@ char* rgui_file_uri(const char* path) {
     return uri;
 }
 
-pid_t rgui_open_externally(const char* path) {
-    char* uri = rgui_file_uri(path);
-    if (!uri) return -1;
+/* xdg-open of `uri`, which begins with a scheme. */
+static pid_t open_uri(char* uri) {
     pid_t pid = -1;
     posix_spawnattr_t attr;
     posix_spawn_file_actions_t actions;
-    if (posix_spawnattr_init(&attr) != 0) {
-        free(uri);
-        return -1;
-    }
+    if (posix_spawnattr_init(&attr) != 0) return -1;
     if (posix_spawn_file_actions_init(&actions) != 0) {
         posix_spawnattr_destroy(&attr);
-        free(uri);
         return -1;
     }
     sigset_t none;
@@ -97,6 +92,22 @@ pid_t rgui_open_externally(const char* path) {
     if (ok && posix_spawnp(&pid, "xdg-open", &actions, &attr, argv, environ) != 0) pid = -1;
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
+    return pid;
+}
+
+pid_t rgui_open_externally(const char* path) {
+    char* uri = rgui_file_uri(path);
+    if (!uri) return -1;
+    const pid_t pid = open_uri(uri);
+    free(uri);
+    return pid;
+}
+
+pid_t rgui_open_url(const char* url) {
+    if (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0 && strncmp(url, "mailto:", 7) != 0) return -1;
+    char* uri = strdup(url);
+    if (!uri) return -1;
+    const pid_t pid = open_uri(uri);
     free(uri);
     return pid;
 }

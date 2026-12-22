@@ -31,6 +31,13 @@ inline std::filesystem::path FreshDir(const char* group, const char* name) {
 
 inline std::string TesterPath() { return std::string(SourceDir()) + "/external/rayomd/tester.md"; }
 
+// The fonts of EPUB and DOCX pages, the system's.
+inline doc::FontLibrary& DocFonts() {
+    static text::FontIndex index;
+    static doc::FontLibrary fonts(index);
+    return fonts;
+}
+
 // Whether the interface font the app tests draw with is installed.
 inline bool HaveFonts() {
     static const bool have = [] {

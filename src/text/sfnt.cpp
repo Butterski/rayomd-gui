@@ -242,6 +242,49 @@ bool ReadFaceInfo(const uint8_t* data, size_t size, uint32_t faceIndex, FaceInfo
     return true;
 }
 
+namespace {
+
+LineMetrics ReadLineMetrics(const uint8_t* data, const Directory& dir, uint16_t unitsPerEm) {
+    LineMetrics lines;
+    if (dir.hhea.length >= 10) {
+        const uint8_t* const hhea = data + dir.hhea.offset;
+        lines.ascender = I16(hhea + 4);
+        lines.descender = I16(hhea + 6);
+        lines.lineGap = I16(hhea + 8);
+    }
+    const uint8_t* const os2 = data + dir.os2.offset;
+    if (dir.os2.length >= 74 && lines.ascender == 0 && lines.descender == 0) {
+        lines.ascender = I16(os2 + 68);
+        lines.descender = I16(os2 + 70);
+        lines.lineGap = I16(os2 + 72);
+    }
+    if (lines.ascender == 0 && lines.descender == 0) {
+        lines.ascender = static_cast<int16_t>(unitsPerEm * 4 / 5);
+        lines.descender = static_cast<int16_t>(-(unitsPerEm / 5));
+    }
+    lines.winAscent = static_cast<uint16_t>(lines.ascender > 0 ? lines.ascender : 0);
+    lines.winDescent = static_cast<uint16_t>(lines.descender < 0 ? -lines.descender : 0);
+    if (dir.os2.length >= 78 && (U16(os2 + 74) != 0 || U16(os2 + 76) != 0)) {
+        lines.winAscent = U16(os2 + 74);
+        lines.winDescent = U16(os2 + 76);
+    }
+    lines.underline = static_cast<int16_t>(-(unitsPerEm / 9));
+    lines.underlineThickness = static_cast<int16_t>(unitsPerEm / 18);
+    lines.strike = static_cast<int16_t>(unitsPerEm / 4);
+    lines.strikeThickness = lines.underlineThickness;
+    if (dir.post.length >= 12 && I16(data + dir.post.offset + 10) > 0) {
+        lines.underline = I16(data + dir.post.offset + 8);
+        lines.underlineThickness = I16(data + dir.post.offset + 10);
+    }
+    if (dir.os2.length >= 30 && I16(os2 + 26) > 0 && I16(os2 + 28) > 0) {
+        lines.strikeThickness = I16(os2 + 26);
+        lines.strike = I16(os2 + 28);
+    }
+    return lines;
+}
+
+} // namespace
+
 bool FontFace::Open(const uint8_t* data, size_t size, uint32_t faceIndex) {
     *this = FontFace();
     Directory dir;
@@ -296,6 +339,7 @@ bool FontFace::Open(const uint8_t* data, size_t size, uint32_t faceIndex) {
         }
     }
     if (dir.post.length >= 16) face.fixedPitch_ = U32(data + dir.post.offset + 12) != 0;
+    face.lines_ = ReadLineMetrics(data, dir, unitsPerEm);
 
     if (dir.cmap.length >= 4) {
         const uint8_t* const cmap = data + dir.cmap.offset;
@@ -379,6 +423,22 @@ uint16_t FontFace::GlyphForCodePoint(uint32_t cp) const {
         glyph = value > 0xFFFF ? 0 : static_cast<uint32_t>(value);
     }
     return glyph < glyphCount_ ? static_cast<uint16_t>(glyph) : 0;
+}
+
+void FontFace::CodePages(uint64_t (&pages)[kCodePageWords]) const {
+    const uint8_t* const base = data_ + cmapOffset_;
+    const auto add = [&](uint32_t first, uint32_t last) {
+        if (last > 0x10FFFF) last = 0x10FFFF;
+        for (uint32_t page = first >> 8; first <= last && page <= last >> 8; page++) pages[page / 64] |= 1ull << (page % 64);
+    };
+    if (cmapFormat_ == 4) {
+        for (uint32_t i = 0; i < cmapCount_; i++) {
+            const uint16_t start = U16(base + 16 + 2 * cmapCount_ + 2 * i);
+            if (start != 0xFFFF) add(start, U16(base + 14 + 2 * i));
+        }
+    } else if (cmapFormat_ == 12) {
+        for (uint32_t i = 0; i < cmapCount_; i++) add(U32(base + 16 + 12ull * i), U32(base + 20 + 12ull * i));
+    }
 }
 
 uint16_t FontFace::AdvanceWidth(uint16_t glyph) const {

@@ -11,7 +11,13 @@ list(APPEND RGUI_TEST_SOURCES
     fuzz/fuzz_fontconf.cpp
     fuzz/fuzz_settings.cpp
     fuzz/fuzz_markdown.cpp
-    fuzz/fuzz_highlight.cpp)
+    fuzz/fuzz_highlight.cpp
+    fuzz/fuzz_package.cpp
+    fuzz/fuzz_picture.cpp
+    fuzz/fuzz_css.cpp
+    fuzz/fuzz_epub.cpp
+    fuzz/fuzz_docx.cpp
+    fuzz/fuzz_formula.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND RGUI_TEST_SOURCES
         fuzz/fuzz_xkb.cpp

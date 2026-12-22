@@ -3,12 +3,19 @@
 // <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few
 // export variants), the font programs embedded in them plus two system fonts, the JPEG test
 // data and the JPEGs inside the PDFs, the bundled Omarchy themes and the theme fixtures,
-// fontconfig files, a settings file, Markdown for the editor's helpers, the XKB keymaps and
-// Compose fixture, D-Bus messages built with our encoder, and Wayland event streams for every
-// event of every object FuzzWlWire makes.
+// an EPUB and a DOCX the engine builds, EPUB chapters and style sheets, pictures of every type,
+// fontconfig files, a settings file, Markdown for the editor's helpers, DOCX bodies, the XKB keymaps and
+// Compose fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder, and Wayland
+// event streams for every event of every object FuzzWlWire makes.
 #include "harness.h"
 
+#include "common/crc32.h"
 #include "common/file_io.h"
+#include "core/docx.h"
+#include "core/epub.h"
+#include "core/flate.h"
+#include "core/math_parser.h"
+#include "core/omml.h"
 #include "pdf/reader.h"
 #include "platform/linux/dbus_wire.h"
 #include "platform/linux/wl_wire.h"
@@ -237,6 +244,49 @@ void Dbus() {
     Write("dbus", "credentials", message(RGUI_DBUS_METHOD_RETURN, nullptr, nullptr, nullptr, "a{sv}", Take(b), 4));
 }
 
+// Office Math as the engine and Word write it, and MathML, each after the byte that picks the reader.
+void Formulas() {
+    const char* const tex[] = {
+        "x=\\frac{-b\\pm\\sqrt[3]{b^2-4ac}}{2a}",
+        "\\sum_{i=1}^n\\int_0^1 f'(x)\\,dx\\ne\\lim_{x\\to 0}\\sin^2 x",
+        "\\left(\\hat{a}\\middle|\\overline{bc}\\right]\\binom{n}{k}\\underbrace{a+b}_{n}\\xrightarrow[a]{b}",
+        "\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}=\\begin{cases}1&\\text{if }x\\\\0&\\boxed{y}\\end{cases}",
+        "\\begin{aligned}a&=\\mathbf{b}\\tag{1}\\\\&=\\mathbb{R}\\phantom{x}\\cancel{y}\\end{aligned}",
+    };
+    int number = 0;
+    for (const char* formula : tex) {
+        std::string omml(1, '\0');
+        TinyPdf::Internal::MathParseResult parsed;
+        TinyPdf::Internal::AppendOmml(omml, formula, true, parsed);
+        Write("formula", "engine-" + std::to_string(number++), omml);
+    }
+    Write("formula", "word", std::string(1, '\0') +
+          "<m:oMath><m:eqArr><m:eqArrPr><m:maxDist m:val=\"1\"/><m:ctrlPr/></m:eqArrPr><m:e><m:r><m:rPr>"
+          "<m:scr m:val=\"fraktur\"/>"
+          "</m:rPr><w:rPr><w:i/></w:rPr><m:t>a&amp;=b</m:t></m:r><m:sPre><m:sub/><m:sup><m:r><m:t>2</m:t></m:r>"
+          "</m:sup><m:e>"
+          "<m:groupChr><m:e><m:r><m:t>\xF0\x9D\x91\xA5</m:t></m:r></m:e></m:groupChr></m:e></m:sPre><m:r><m:t>"
+          "#1</m:t></m:r></m:e>"
+          "</m:eqArr></m:oMath>");
+    Write("formula", "mathjax", "\1<math display=\"block\"><munderover><mo movablelimits=\"true\">&#x2211;</mo>"
+          "<mi>i</mi><mn>9</mn>"
+          "</munderover><mrow><mo stretchy=\"true\" form=\"prefix\">{</mo>"
+          "<mtable columnalign=\"right left\" displaystyle=\"true\">"
+          "<mlabeledtr><mtd><mtext>(1)</mtext></mtd><mtd><mfrac linethickness=\"0\"><mi>a</mi><mi>b</mi>"
+          "</mfrac></mtd></mlabeledtr>"
+          "</mtable></mrow><mspace width=\"1em\"/></math>");
+    Write("formula", "katex", "\1<math><semantics><mrow><mover accent=\"true\"><mi>x</mi><mo>^</mo></mover><mi>"
+          "sin</mi><mo>&#x2061;</mo>"
+          "<mo fence=\"true\">(</mo><mroot><mi mathvariant=\"bold\">y</mi><mn>1,2</mn></mroot>"
+          "<mo fence=\"true\">)</mo></mrow>"
+          "<annotation encoding=\"application/x-tex\">\\hat x</annotation></semantics></math>");
+    Write("formula", "mathml", "\1<math><mfenced open=\"[\" separators=\";,\"><mi>a</mi><mi>b</mi></mfenced>"
+          "<mmultiscripts><mi>X</mi>"
+          "<mi>c</mi><none/><mprescripts/><mi>d</mi><mi>e</mi></mmultiscripts><menclose notation=\"box top\">"
+          "<mphantom><mi>z</mi>"
+          "</mphantom></menclose></math>");
+}
+
 // One event with plausible arguments for its signature.
 void PutEvent(std::string& out, uint32_t id, const rgui_wl_message& m, int& fds) {
     std::string args;
@@ -282,6 +332,160 @@ void Wayland() {
     Write("wl_wire", "all", std::string(1, static_cast<char>(allFds)) + all);
 }
 
+// A PNG whose rows, every pass of them when interlaced, are all zero but for a run of `value`.
+std::string Png(uint32_t width, uint32_t height, int depth, int color, bool interlaced, char value) {
+    const auto put32 = [](std::string& out, uint32_t v) {
+        for (int shift = 24; shift >= 0; shift -= 8) out += static_cast<char>(v >> shift & 0xFF);
+    };
+    const uint32_t channels = color == 2 ? 3 : color == 4 ? 2 : color == 6 ? 4 : 1;
+    static constexpr uint32_t kPasses[8][4] = {{0, 0, 1, 1}, {0, 0, 8, 8}, {4, 0, 8, 8}, {0, 4, 4, 8},
+                                               {2, 0, 4, 4}, {0, 2, 2, 4}, {1, 0, 2, 2}, {0, 1, 1, 2}};
+    std::string raw;
+    for (int pass = interlaced ? 1 : 0; pass < (interlaced ? 8 : 1); pass++) {
+        const uint32_t* const p = kPasses[pass];
+        const uint32_t columns = (width + p[2] - 1 - p[0]) / p[2], rows = (height + p[3] - 1 - p[1]) / p[3];
+        const size_t bytes = (static_cast<size_t>(columns) * channels * static_cast<uint32_t>(depth) + 7) / 8;
+        for (uint32_t y = 0; y < rows && columns != 0; y++) {
+            raw += static_cast<char>(y % 5);   // every filter
+            raw.append(bytes - bytes / 2, '\0').append(bytes / 2, value);
+        }
+    }
+    std::vector<uint8_t> packed(RayoMd::Flate::ZlibBound(raw.size()));
+    RayoMd::Flate::Scratch scratch;
+    packed.resize(RayoMd::Flate::ZlibCompress(raw, packed.data(), scratch));
+    std::string out("\x89PNG\r\n\x1A\n", 8);
+    const auto chunk = [&](const char* type, const std::string& body) {
+        put32(out, static_cast<uint32_t>(body.size()));
+        const size_t at = out.size();
+        out += type;
+        out += body;
+        put32(out, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(out.data()) + at, out.size() - at));
+    };
+    std::string header;
+    put32(header, width);
+    put32(header, height);
+    for (const int v : {depth, color, 0, 0, interlaced ? 1 : 0}) header += static_cast<char>(v);
+    chunk("IHDR", header);
+    if (color == 3) {
+        std::string palette;   // a colour for each index the filters can add up to
+        for (int i = 0; i < 3 << depth; i++) palette += static_cast<char>(i * 85);
+        chunk("PLTE", palette);
+    }
+    if (color == 3 || color == 0) chunk("tRNS", std::string("\0\1", 2));
+    chunk("IDAT", std::string(packed.begin(), packed.end()));
+    chunk("IEND", {});
+    return out;
+}
+
+// A 5 x 9 frame on an 8 x 10 screen, its codes three bits: literals of the colours 0 to 3, the table
+// cleared before the codes grow.
+std::string Gif(bool interlaced, bool transparent) {
+    std::string out("GIF89a\x08\0\x0A\0\x81\0\0\0\0\0\xFF\0\0\0\xFF\0\0\0\xFF", 25);
+    if (transparent) out += std::string("\x21\xF9\x04\x01\0\0\x02\0", 8);
+    out += std::string("\x2C\x01\0\x01\0\x05\0\x09\0", 9) + static_cast<char>(interlaced ? 0x40 : 0) + '\x02';
+    std::string codes;
+    uint32_t buffer = 0;
+    unsigned count = 0;
+    const auto put = [&](uint32_t code) {
+        buffer |= code << count;
+        for (count += 3; count >= 8; count -= 8, buffer >>= 8) codes += static_cast<char>(buffer & 0xFF);
+    };
+    for (uint32_t i = 0; i < 45; i++) {
+        if (i % 2 == 0) put(4);
+        put(i * 7 / 3 % 4);
+    }
+    put(5);
+    codes += static_cast<char>(buffer & 0xFF);
+    out += static_cast<char>(codes.size());
+    return out + codes + '\0' + '\x3B';
+}
+
+// Packages the engine builds, and pictures: the JPEG test data, PNGs of every kind, GIFs, an SVG.
+void Packages(const fs::path& source) {
+    const std::string markdown =
+        "---\ntitle: Seeds & \"parts\"\n---\n# One\n\nText *and* **bold** `code` [link](https://example.com), $x^2$.[^1]\n\n"
+        "- a\n- [x] b\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```c\nint a;\n```\n\n$$\\frac{1}{2}$$\n\n[^1]: A note.\n";
+    std::string bytes;
+    if (TinyPdf::BuildEpub(markdown, TinyPdf::PdfOptions(), bytes).Ok()) Write("package", "small.epub", bytes);
+    if (TinyPdf::BuildDocx(markdown, TinyPdf::PdfOptions(), bytes).Ok()) Write("package", "small.docx", bytes);
+
+    CopyDir("picture", source / "tests/data/jpeg", ".jpg");
+    static constexpr int kKinds[][2] = {{0, 1}, {0, 8}, {0, 16}, {2, 8}, {2, 16}, {3, 2}, {3, 8}, {4, 8}, {6, 8}, {6, 16}};
+    for (const auto& kind : kKinds) {
+        for (const bool interlaced : {false, true}) {
+            const std::string name = std::to_string(kind[0]) + "-" + std::to_string(kind[1]) + (interlaced ? "-adam7.png" : ".png");
+            Write("picture", name, Png(19, 11, kind[1], kind[0], interlaced, kind[0] == 3 ? '\1' : '\x5A'));
+        }
+    }
+    Write("picture", "plain.gif", Gif(false, false));
+    Write("picture", "interlaced.gif", Gif(true, true));
+    Write("picture", "drawing.svg", "<?xml version=\"1.0\"?><!-- a --><!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+}
+
+// Style sheets, and what FuzzEpub takes: a byte (even: Markdown, odd: a chapter), then the text, a chapter's
+// style sheet after a NUL.
+void Epubs(const fs::path& source) {
+    const std::string tester = Read(source / "external/rayomd/tester.md");
+    Write("epub", "tester.md", ' ' + tester);
+    Write("epub", "blocks.md",
+          "\"# A\n\ntext[^1] **b** `c` <u>u</u>\n\n- a\n  1. b\n- [x] c\n\n> [!NOTE]\n> q\n\n```diff\n+a\n-b\n```\n\n"
+          "| a | b |\n|:-:|--:|\n| $x$ | y |\n\n$$\nx^2\n$$\n\n\\pagebreak\n\n[to](#a)\n\n[^1]: note\n");
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    TinyPdf::Internal::BuildEpubEntries(tester, TinyPdf::PdfOptions(), entries);
+    std::string css;
+    for (const auto& entry : entries) {
+        if (entry.name == "OEBPS/style.css") css = entry.Bytes();
+    }
+    Write("css", "engine.css", css);
+    for (const auto& entry : entries) {
+        const std::string& text = entry.Bytes();
+        const size_t body = text.find("<body>");
+        if (entry.name.compare(0, 7, "OEBPS/c") != 0 || body == std::string::npos) continue;
+        const size_t end = text.find("</body>", body);
+        Write("epub", entry.name.substr(6), '!' + text.substr(body + 6, end - body - 6) + '\0' + css);
+    }
+    const std::string foreign =
+        "@media screen{p.a,#i>td{margin:1em auto 2% -3px!important;font:italic bold 12px/1.4 \"A B\",serif}}@font-face{font-family:F;"
+        "src:url(f.ttf)}table{border-collapse:collapse;border:2px solid rgb(1,2,3)}td~td,b:hover{color:red}"
+        "div.m{margin:1em;width:50%}[epub|type~=note]{display:block;background:#abc8;white-space:pre-wrap}li{list-style:square}";
+    Write("css", "foreign.css", foreign);
+    Write("epub", "foreign.xhtml",
+          "#<div class=\"m\">a<p class=\"a\" id=\"i\">b&nbsp;<a href=\"#n\" epub:type=\"noteref\">1</a><br/></p>c</div><font size=\"+1\" color=\"red\">d</font>"
+          "<table border=\"1\" cellpadding=\"2\"><caption>t</caption><tr><td rowspan=\"3\">e</td><td colspan=\"2\">f</td></tr><tr><td>g</td></tr></table>"
+          "<ol start=\"3\" type=\"i\"><li>h<ul><li value=\"2\"><p>i</p></li></ul></li></ol><pre>j\n\tk</pre><hr width=\"30%\"/>"
+          "<img src=\"x.png\" width=\"50%\"/><svg><image xlink:href=\"y.png\"/></svg><math><mi>z</mi></math><ruby>l<rt>m</rt></ruby>"
+          "<aside id=\"n\" epub:type=\"footnote\"><p><a href=\"#i\">1</a>. note</p></aside>" +
+              std::string(1, '\0') + foreign);
+}
+
+// What FuzzDocx takes: a byte (even: Markdown, odd: the content of a w:body), then the text.
+void Docxs(const fs::path& source) {
+    const std::string tester = Read(source / "external/rayomd/tester.md");
+    Write("docx", "tester.md", ' ' + tester);
+    Write("docx", "blocks.md",
+          "\"# A\n\ntext[^1] **b** `c` <u>u</u>\n\n- a\n  1. b\n- [x] c\n\n> [!NOTE]\n> q\n\n> - l\n\n```diff\n+a\n-b\n```\n\n"
+          "| a | b |\n|:-:|--:|\n| $x$ | y |\n\n$$\nx^2\n$$\n\n\\pagebreak\n\n[to](#a) [TOC]\n\n[TOC]\n\n[^1]: note\n");
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    TinyPdf::Internal::BuildDocxEntries(tester.substr(0, 6000), TinyPdf::PdfOptions(), entries);
+    for (const auto& entry : entries) {
+        if (entry.name != "word/document.xml") continue;
+        const std::string& text = entry.Bytes();
+        const size_t body = text.find("<w:body>") + 8;
+        Write("docx", "body.xml", '!' + text.substr(body, text.find("<w:sectPr", body) - body));
+    }
+    Write("docx", "word.xml",
+          "#<w:p><w:pPr><w:pStyle w:val=\"H\"/></w:pPr><w:bookmarkStart w:id=\"0\" w:name=\"b\"/><w:r><w:t>Title</w:t></w:r></w:p>"
+          "<w:p><w:pPr><w:pStyle w:val=\"Q\"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val=\"0A69D9\"/></w:rPr><w:t>Note</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"Q\"/></w:pPr>"
+          "<w:r><w:t>q</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"C\"/></w:pPr><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>"
+          "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"1\"/><w:numId w:val=\"2\"/></w:numPr></w:pPr><w:hyperlink r:id=\"l\"><w:r><w:t>li</w:t></w:r></w:hyperlink>"
+          "<w:hyperlink w:anchor=\"b\"><w:r><w:rPr><w:i/><w:vertAlign w:val=\"superscript\"/></w:rPr><w:t>nk</w:t></w:r></w:hyperlink></w:p>"
+          "<w:tbl><w:tblPr><w:tblStyle w:val=\"T\"/></w:tblPr><w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr><w:p><w:r><w:t>c|</w:t></w:r></w:p></w:tc></w:tr>"
+          "<w:tr><w:tc><w:tcPr><w:vMerge w:val=\"restart\"/></w:tcPr><w:p/></w:tc><w:tc><w:p><w:r><w:footnoteReference w:id=\"1\"/><w:br w:type=\"page\"/></w:r></w:p></w:tc></w:tr></w:tbl>"
+          "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/><w:instrText>HYPERLINK \\l \"b\"</w:instrText><w:fldChar w:fldCharType=\"separate\"/><w:t>f</w:t><w:fldChar w:fldCharType=\"end\"/>"
+          "<w:drawing><wp:inline><wp:extent cx=\"9525\" cy=\"99525\"/><wp:docPr descr=\"pie;\"/><a:blip r:embed=\"i\"/></wp:inline></w:drawing></w:r>"
+          "<w:pPr><w:sectPr/></w:pPr><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p>");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -299,6 +503,7 @@ int main(int argc, char** argv) {
         const std::string bytes = Read(font);
         if (!bytes.empty()) Write("font", fs::path(font).filename().string(), bytes);
     }
+    Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");
     Write("settings", "settings.ini",
@@ -324,6 +529,9 @@ int main(int argc, char** argv) {
     CopyDir("xkb", source / "tests/data/xkb", ".xkb");
     Write("compose", "Compose", Read(source / "tests/data/xkb/compose/Compose"));
     Write("compose", "self.Compose", Read(source / "tests/data/xkb/compose/locale/self.Compose"));
+    Epubs(source);
+    Formulas();
+    Docxs(source);
     Dbus();
     Wayland();
     std::printf("rgui-fuzz-seeds: %d files in %s\n", g_written, g_out.string().c_str());

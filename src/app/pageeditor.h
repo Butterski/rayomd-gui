@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+// Editing a document on its DOCX page. The Markdown in the text editor stays the only document: the page
+// shows the editor's caret and selection, and every edit made on it is an edit of the Markdown through the
+// editor, in its one undo history, as small as it can be: what is typed is what shows, a character that
+// Markdown would read as syntax gets a backslash; Enter, Backspace and Delete split and join paragraphs,
+// items, quotes and code lines; styles are set as the fewest delimiters that say them.
+//
+// Where the caret is on the page, and what a key means there, is told by a PageMap of the pages shown. Text
+// typed where the page is plain goes in at once, however long the next build takes; what needs a map of
+// the text as it is now waits for it, in order.
+#pragma once
+
+#include "doc/markdown.h"
+#include "doc/pagemap.h"
+#include "ui/texteditor.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace rgui {
+
+class PageEditor {
+public:
+    enum class Style : uint8_t { Bold, Italic, Underline, Strike, Code };
+    enum class Block : uint8_t { Body, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Quote, Code, Bullets, Numbers, Tasks };
+    // What the toolbar shows of the text at the caret, or of all the selected text.
+    struct State {
+        bool editable = false;
+        bool styled = false;        // styles and links show there
+        bool styles[5] = {};        // by Style
+        bool link = false;
+        Block block = Block::Body;
+    };
+
+    explicit PageEditor(ui::TextEditor& editor) : editor_(editor) {}
+
+    // Obsidian's dialect: == and [[ are syntax too.
+    void SetObsidian(bool on) { obsidian_ = on; }
+    // The pages shown: a map of the editor's text at `revision`; nullptr for none.
+    void SetMap(std::shared_ptr<const doc::PageMap> map, uint64_t revision);
+    const std::shared_ptr<const doc::PageMap>& Map() const { return map_; }
+    // Whether the map is of the text as it is now.
+    bool Current() const { return map_ && revision_ == editor_.Revision(); }
+    // What the text to be built needs at the caret so that the page has a place for it: an empty paragraph
+    // or list item is no text of a Markdown document. ZERO WIDTH SPACE, which the page does not show.
+    static constexpr std::string_view kGhost = "\xE2\x80\x8B";
+    doc::Ghost GhostOf() const;
+
+    // ---- the caret and the selection, on the page ----
+    // Takes over what changed in the editor; does what waited for a map. Each frame, before the events.
+    void Sync(ui::Context* ctx);
+    // Invalid when the caret has no place on the page.
+    doc::TextPosition Caret() const { return caret_; }
+    // False without one.
+    bool Selection(doc::TextPosition& begin, doc::TextPosition& end) const;
+    // Counts the moves the user made on the page (not those of the editor's own caret).
+    uint64_t Moves() const { return moves_; }
+
+    // ---- input ----
+    // A key press; false for one the page does not use. `view`: the pane's height in points, for Page Up
+    // and Page Down.
+    bool Key(rgui::Key key, uint8_t mods, ui::Context* ctx, float view);
+    void Type(std::string_view text);
+    void Paste(std::string text);
+    // The pointer went down on `p`, or moved there with the button held.
+    void Press(const doc::TextPosition& p, int clicks, bool extend);
+    void Drag(const doc::TextPosition& p);
+
+    void Toggle(Style style);
+    void Set(Block block);
+    // The link around the caret or at the selection: its target, empty for none; and setting it (empty
+    // removes it). Without a selection the text of a new link is its target.
+    std::string LinkTarget() const;
+    void SetLink(std::string_view target);
+    // Ticks the task whose box is at `p`; false when there is none.
+    bool ToggleTask(const doc::TextPosition& p);
+    State StateAt() const;
+    // The next cell of the table the caret is in (the one before for -1); past the last one a new row.
+    bool MoveCell(int by);
+
+private:
+    using Position = doc::TextPosition;
+    using Replacement = ui::TextEditor::Replacement;
+    struct Event {
+        enum class Kind : uint8_t { Key, Text, Paste, Style, Block, Link };
+        Kind kind = Kind::Key;
+        rgui::Key key = rgui::Key::None;
+        uint8_t mods = 0;
+        float view = 0;
+        std::string text;
+        Style style = Style::Bold;
+        Block block = Block::Body;
+    };
+    // A paragraph of the page and its place in the Markdown.
+    struct Paragraph {
+        Position at;                // its start on the page
+        uint32_t textEnd = 0;
+        size_t begin = 0;           // its content
+        size_t end = 0;
+        size_t lineStart = 0;       // of the line `begin` is on
+        std::string prefix;         // the line up to `begin`: quotes, indentation, markers
+        const doc::ParagraphStyle* style = nullptr;
+        bool cell = false;
+        bool code = false;
+        bool styled = false;        // shows styles and links: not code, nor a heading, whose text is all alike
+        bool item = false;          // has a list marker or a task box
+        bool empty = false;         // shows nothing
+        bool whole = false;         // a rule, a picture or a formula that is a block: text goes beside it
+    };
+
+    void Do(Event event, ui::Context* ctx);
+    void Settle();
+    bool Waiting(Event event);      // puts it in the queue when it cannot be done now
+    void Again(std::string text, Event::Kind kind);
+    void Take();                    // the caret, the selection and what is around them from the editor and the map
+    void MoveTo(Position to, bool extend, float x = -1);
+    uint32_t FirstAt(const Position& p) const;
+    bool SourceBetween(const Position& from, const Position& to, size_t& begin, size_t& end) const;
+    bool Find(const Position& p, Paragraph& out) const;
+    Position ParagraphStart(const Position& p) const;
+    bool NextParagraph(const Position& p, Position& next) const;
+    bool PreviousParagraph(const Position& p, Position& previous) const;
+
+    void TypeNow(std::string_view text);
+    bool TypeStyled(std::string_view text);
+    bool AutoBlock(size_t at);
+    // The Markdown that shows `text` at `at`; `back`: how many bytes before `at` it replaces, `behind`: how many
+    // after it the caret is behind. Empty when the paragraph was written anew; false when the page has to be
+    // current first.
+    bool Written(size_t at, std::string_view text, std::string& written, size_t& back, size_t& behind);
+    void EnterNow(bool soft);
+    void EraseNow(bool forward, bool word);
+    bool EraseSelection();
+    void EraseRange(const Position& from, const Position& to);
+    bool RemoveMarker(const Paragraph& p);
+    void Join(const Paragraph& first, const Paragraph& second);
+    void SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits = {});
+    void PasteNow(std::string text);
+    void PasteSpans(const Paragraph& p, std::vector<doc::InlineSpan> copied);
+    void PasteBlocks(const Paragraph& p, std::string_view text);
+    static std::string Paragraphs(std::string_view text);
+    void CopySelection(ui::Context& ctx);
+    void ToggleNow(Style style);
+    void SetNow(Block block);
+    void SetLinkNow(std::string_view target);
+    bool Indent(bool outdent);
+
+    size_t EndOf(const Paragraph& p) const;
+    std::string TextOf(const Paragraph& p, uint32_t from, uint32_t to) const;
+    std::vector<doc::InlineSpan> Spans(const Paragraph& p, uint32_t from, uint32_t to) const;
+    // The Markdown of a paragraph's content with [from, to) of its text replaced by nothing or styled anew.
+    std::string Written(const std::vector<doc::InlineSpan>& spans, const Paragraph& p) const;
+    std::string Written(std::vector<doc::InlineSpan> before, std::vector<doc::InlineSpan> after, const Paragraph& p, size_t& caret) const;
+    bool Styled(const Position& p, uint32_t at, Style style) const;
+    std::string Copy(size_t begin, size_t end) const { return editor_.Buffer().Copy(begin, end - begin); }
+    size_t LineStart(size_t at) const;
+    size_t LineEnd(size_t at) const;
+    // The place around `at` that inline Markdown is read in: a table's cell, or the line after its markers.
+    void Around(size_t at, size_t& begin, size_t& end) const;
+    void Apply(std::vector<Replacement> replacements, size_t caret) { Apply(std::move(replacements), caret, caret); }
+    void Apply(std::vector<Replacement> replacements, size_t anchor, size_t caret);
+
+    ui::TextEditor& editor_;
+    bool obsidian_ = false;
+    std::shared_ptr<const doc::PageMap> map_;
+    uint64_t revision_ = 0;
+    std::vector<Event> queue_;
+    uint64_t moves_ = 0;
+
+    // On the page, and the editor's offsets they were taken from.
+    Position caret_, anchor_;
+    size_t caretSource_ = doc::kNoSource, anchorSource_ = doc::kNoSource;
+    uint64_t takenRevision_ = ~uint64_t(0);
+    const doc::PageMap* takenMap_ = nullptr;
+    float x_ = -1;                  // where Up and Down want to be on the page, points
+    bool dragging_ = false;
+    int dragClicks_ = 1;
+    Position dragBegin_, dragEnd_;  // the word or paragraph a double or triple click took
+
+    // What is known around the caret until the next map: the text [plainBegin_, plainEnd_) shows as it is
+    // written, and what kind of paragraph it is in.
+    size_t plainBegin_ = doc::kNoSource, plainEnd_ = doc::kNoSource;
+    bool inCode_ = false;           // a code block or inline code: nothing in it is syntax
+    bool inCodeBlock_ = false;
+    bool inCell_ = false;
+    // Styles to turn on or off for the text typed next.
+    bool pending_[5] = {};
+    // Delimiters put behind a space typed at a style's end go back behind the next word: "**a** |" + "b" is
+    // "**a b|**".
+    size_t heldAt_ = doc::kNoSource;
+    std::string held_;
+    // What was copied last: as text; for a paste on the page, a paragraph's text in its styles, or paragraphs
+    // as Markdown, or whether it is code.
+    std::string copied_, copiedMarkdown_;
+    std::vector<doc::InlineSpan> copiedSpans_;
+    bool copiedCode_ = false;
+    bool copiedTable_ = false;
+};
+
+} // namespace rgui

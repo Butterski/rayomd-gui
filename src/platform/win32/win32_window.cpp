@@ -216,8 +216,10 @@ struct DialogSpec {
 DialogSpec DialogFor(FileDialog kind) {
     switch (kind) {
     case FileDialog::OpenDocument:
-        return {L"Open Markdown or RayoMD PDF",
+        return {L"Open a document",
+                L"Documents (*.md;*.markdown;*.txt;*.docx;*.epub;*.pdf)\0*.md;*.markdown;*.txt;*.docx;*.epub;*.pdf\0"
                 L"Markdown (*.md;*.markdown;*.txt)\0*.md;*.markdown;*.txt\0"
+                L"Word document (*.docx)\0*.docx\0EPUB (*.epub)\0*.epub\0"
                 L"RayoMD PDF (*.pdf)\0*.pdf\0All files (*.*)\0*.*\0",
                 nullptr, false};
     case FileDialog::SaveMarkdown:
@@ -717,15 +719,32 @@ void Win32Window::RunDialog(FileDialog kind, const std::string& suggestedPath,
 }
 
 void Win32Window::OpenExternally(const std::string& path) {
-    // Always the PDF handler, whatever the file is called: a target named .hta or .bat must not
-    // run its handler on our bytes. No error dialogs of the shell's own.
+    // The handler of what was exported, whatever the file is called: a target named .hta or .bat must
+    // not run its handler on our bytes. No error dialogs of the shell's own.
     const std::wstring wide = Widen(path);
+    const auto ends = [&wide](const wchar_t* extension) {
+        const size_t length = std::wcslen(extension);
+        return wide.size() > length && CompareStringOrdinal(wide.c_str() + wide.size() - length, -1, extension, -1, TRUE) == CSTR_EQUAL;
+    };
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof info;
     info.fMask = SEE_MASK_CLASSNAME | SEE_MASK_FLAG_NO_UI;
     info.lpVerb = L"open";
     info.lpFile = wide.c_str();
-    info.lpClass = L".pdf";
+    info.lpClass = ends(L".epub") ? L".epub" : ends(L".docx") ? L".docx" : L".pdf";
+    info.nShow = SW_SHOWNORMAL;
+    ShellExecuteExW(&info);
+}
+
+void Win32Window::OpenUrl(const std::string& url) {
+    const bool web = url.compare(0, 8, "https://") == 0 || url.compare(0, 7, "http://") == 0;
+    if (!web && url.compare(0, 7, "mailto:") != 0) return;
+    const std::wstring wide = Widen(url);
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof info;
+    info.fMask = SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = L"open";
+    info.lpFile = wide.c_str();
     info.nShow = SW_SHOWNORMAL;
     ShellExecuteExW(&info);
 }

@@ -101,28 +101,31 @@ RGUI_TEST("bench.scroll") {
     std::string text;
     for (int i = 0; i < 8; i++) text += tester;
 
-    rgui::test::AppHarness h("scroll", "bench-scroll");
-    const fs::path file = h.dir / "doc.md";
-    CHECK(RayoMd::File::WriteAll(file, text));
-    h.platform.UseRealClock();
     const char* syntaxEnv = std::getenv("RGUI_SYNTAX_COLORS");
     const bool syntax = !(syntaxEnv && std::string_view(syntaxEnv) == "0");
-    h.Start(syntax ? "ui.theme=tokyo-night\n" : "ui.theme=tokyo-night\nui.syntaxColors=false\n", file.u8string());
     constexpr int kWidth = 1788, kHeight = 1097;
-    h.app->OnResize(kWidth, kHeight, 1.0);
-    if (!h.Settle(120000)) {
-        CHECK(false);
-        return;
+    std::printf("bench.scroll: %dx%d, %zu-byte document, a notch every 50 ms, 60 frames a second, syntax colours %s:\n", kWidth, kHeight,
+                text.size(), syntax ? "on" : "off");
+    static const char* const kFormats[] = {"PDF", "EPUB", "DOCX"};
+    for (int format = 0; format < 3; format++) {
+        rgui::test::AppHarness h("scroll", "bench-scroll");
+        const fs::path file = h.dir / "doc.md";
+        CHECK(RayoMd::File::WriteAll(file, text));
+        h.platform.UseRealClock();
+        h.Start("ui.theme=tokyo-night\nexport.format=" + std::to_string(format) + (syntax ? "\n" : "\nui.syntaxColors=false\n"), file.u8string());
+        h.app->OnResize(kWidth, kHeight, 1.0);
+        if (!h.Settle(120000)) {
+            CHECK(false);
+            return;
+        }
+        const ScrollResult preview = Scroll(h, kWidth * 0.75f, kHeight * 0.5f, 1.0f);
+        CHECK(h.Window().PreviewScroll() > 0);
+        std::printf("  %-4s preview: frame p50 %.2f ms, p99 %.2f ms, max %.2f ms; %d of %zu frames with a page not yet drawn\n",
+                    kFormats[format], Percentile(preview.frameMs, 0.5), Percentile(preview.frameMs, 0.99), Percentile(preview.frameMs, 1.0),
+                    preview.unsettledFrames, preview.frameMs.size());
+        if (format > 0) continue;
+        const ScrollResult editor = Scroll(h, kWidth * 0.25f, kHeight * 0.5f, 1.0f);
+        std::printf("  editor:       frame p50 %.2f ms, p99 %.2f ms, max %.2f ms\n", Percentile(editor.frameMs, 0.5),
+                    Percentile(editor.frameMs, 0.99), Percentile(editor.frameMs, 1.0));
     }
-    const ScrollResult preview = Scroll(h, kWidth * 0.75f, kHeight * 0.5f, 1.0f);
-    const ScrollResult editor = Scroll(h, kWidth * 0.25f, kHeight * 0.5f, 1.0f);
-    CHECK(h.Window().PreviewScroll() > 0);
-    std::printf("bench.scroll: %dx%d, %zu-byte document, %d pages, a notch every 50 ms, 60 frames a second, syntax "
-                "colours %s:\n",
-                kWidth, kHeight, text.size(), h.Window().Preview().PageCount(), syntax ? "on" : "off");
-    std::printf("  preview: frame p50 %.2f ms, p99 %.2f ms, max %.2f ms; %d of %zu frames with a page not yet drawn\n",
-                Percentile(preview.frameMs, 0.5), Percentile(preview.frameMs, 0.99),
-                Percentile(preview.frameMs, 1.0), preview.unsettledFrames, preview.frameMs.size());
-    std::printf("  editor:  frame p50 %.2f ms, p99 %.2f ms, max %.2f ms\n", Percentile(editor.frameMs, 0.5),
-                Percentile(editor.frameMs, 0.99), Percentile(editor.frameMs, 1.0));
 }

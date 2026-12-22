@@ -44,6 +44,20 @@ struct TableSpan {
     uint32_t length = 0;
 };
 
+// What lines of a font's text are made of, in font units (y up, descender and lineGap as the table
+// has them).
+struct LineMetrics {
+    int16_t ascender = 0;          // hhea's; OS/2's typo ones where hhea has none
+    int16_t descender = 0;
+    int16_t lineGap = 0;
+    uint16_t winAscent = 0;        // OS/2's usWinAscent and usWinDescent; hhea's without OS/2
+    uint16_t winDescent = 0;
+    int16_t underline = 0;         // the middle of the underline, below the baseline negative
+    int16_t underlineThickness = 0;
+    int16_t strike = 0;            // the middle of the strikeout
+    int16_t strikeThickness = 0;
+};
+
 class FontFace final : public GlyphSource {
 public:
     enum class Outlines : uint8_t { TrueType, Cff };
@@ -62,6 +76,7 @@ public:
     int16_t Ascender() const { return ascender_; }
     int16_t Descender() const { return descender_; }
     int16_t LineGap() const { return lineGap_; }
+    const LineMetrics& Lines() const { return lines_; }
     uint16_t Weight() const { return weight_; }
     bool Italic() const { return italic_; }
     bool FixedPitch() const { return fixedPitch_; }
@@ -71,6 +86,9 @@ public:
     // (0,6), (3,1), (0,3) that is format 4 or 12.
     uint16_t GlyphForCodePoint(uint32_t codePoint) const;
     bool HasCmap() const { return cmapFormat_ != 0; }
+    // Sets bit p of `pages` for every p for which the cmap may map a code point of [256 p, 256 p + 255].
+    static constexpr size_t kCodePageWords = 0x1100 / 64;
+    void CodePages(uint64_t (&pages)[kCodePageWords]) const;
     // hmtx's advance width (the last long metric for glyphs past numberOfHMetrics), 0 without.
     uint16_t AdvanceWidth(uint16_t glyph) const;
 
@@ -98,6 +116,7 @@ private:
     int16_t ascender_ = 0;
     int16_t descender_ = 0;
     int16_t lineGap_ = 0;
+    LineMetrics lines_;
     uint16_t weight_ = 400;
     uint16_t macStyle_ = 0;
     bool italic_ = false;

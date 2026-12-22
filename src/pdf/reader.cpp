@@ -188,7 +188,7 @@ private:
 namespace {
 
 const PdfValue& Null() {
-    static const PdfValue kNull;
+    static const PdfValue kNull{};
     return kNull;
 }
 

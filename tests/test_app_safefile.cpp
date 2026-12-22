@@ -2,6 +2,7 @@
 // Safe file I/O (app/safefile.h) and its users: documents, exports, settings, theme files. A
 // shared folder may hold files of another user planted where the app writes, or FIFOs where it
 // reads; none of them may redirect a write, take over a file's permissions or hang the app.
+#include "app_harness.h"
 #include "headless_platform.h"
 #include "runner.h"
 
@@ -356,7 +357,7 @@ RGUI_TEST("app.safefile.planted_names") {
     rgui::test::HeadlessPlatform platform;
     std::vector<rgui::ExportFinished> exports;
     rgui::BuildWorker worker(
-        platform, nullptr, [&](rgui::ExportFinished done) { exports.push_back(std::move(done)); },
+        platform, rgui::test::DocFonts(), nullptr, [&](rgui::ExportFinished done) { exports.push_back(std::move(done)); },
         [](const std::string&, const TinyPdf::PdfOptions&, std::string& out) {
             out = "%PDF-1.7 exported";
             TinyPdf::BuildResult result;

@@ -117,6 +117,19 @@ SourceMap SourceMap::FromEngine(const std::vector<TinyPdf::SourceBlock>& blocks,
     return map;
 }
 
+SourceMap SourceMap::FromSpans(std::vector<SourceSpan> spans, double pages) {
+    SourceMap map;
+    map.pages_ = pages;
+    size_t kept = 0;
+    for (const SourceSpan& span : spans) {
+        if (kept > 0 && (span.begin < spans[kept - 1].end || span.start < spans[kept - 1].start)) continue;
+        spans[kept++] = span;
+    }
+    spans.resize(kept);
+    map.spans_ = std::move(spans);
+    return map;
+}
+
 // The knots, in (line, page position): (0, 0), then (Lb, start) and (Le, stop) of each span, then
 // (LineCount, pages_); a line between two knots maps linearly.
 double SourceMap::PageOfLine(const ui::TextBuffer& buffer, double line) const {

@@ -30,6 +30,12 @@ const Harness kHarnesses[] = {
     {"settings", rgui::fuzz::FuzzSettings},
     {"markdown", rgui::fuzz::FuzzMarkdown},
     {"highlight", rgui::fuzz::FuzzHighlight},
+    {"package", rgui::fuzz::FuzzPackage},
+    {"picture", rgui::fuzz::FuzzPicture},
+    {"css", rgui::fuzz::FuzzCss},
+    {"epub", rgui::fuzz::FuzzEpub},
+    {"docx", rgui::fuzz::FuzzDocx},
+    {"formula", rgui::fuzz::FuzzFormula},
 #if defined(__linux__)
     {"xkb", rgui::fuzz::FuzzXkb},
     {"compose", rgui::fuzz::FuzzCompose},

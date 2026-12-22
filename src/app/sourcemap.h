@@ -31,6 +31,9 @@ public:
     // block that goes back in the text or the pages is dropped.
     static SourceMap FromEngine(const std::vector<TinyPdf::SourceBlock>& blocks, std::string_view text,
                                 const std::vector<double>& pageHeightsPt);
+    // Of `spans`, in the order of the text and of the pages (one that goes back is dropped), on
+    // `pages` pages.
+    static SourceMap FromSpans(std::vector<SourceSpan> spans, double pages);
     bool Empty() const { return spans_.empty(); }
     const std::vector<SourceSpan>& Spans() const { return spans_; }
     // The page position showing fractional line `line` of `buffer`, whose text may have changed

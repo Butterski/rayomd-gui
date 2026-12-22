@@ -3,6 +3,7 @@
 
 #include "app/themeselect.h"
 #include "pdf/reader.h"
+#include "text/fontindex.h"
 #include "ui/settingsfile.h"
 #include "ui/widgets.h"
 
@@ -31,13 +32,9 @@ constexpr const char* kEmbedTooltip =
 constexpr const char* kPageNumbersTooltip =
     "The page number at the foot of every page. A PDF theme with footer-center = {page} / {pages} "
     "shows \"3 / 12\" instead.";
-constexpr const char* kFormatTooltip =
-    "EPUB: chapters at page breaks, which e-readers reflow; page size, margins, style and page numbers "
-    "do not apply. DOCX: a Word document in Word's styles to edit further, whose pages Word lays out. "
-    "PDF/A, PDF/UA, compression and the embedded source apply to PDFs only; the preview shows the PDF.";
 constexpr const char* kEmbedFontsTooltip =
-    "Puts the PDF theme's font files into the EPUB whole, or its TrueType faces into the DOCX, which "
-    "many font licences forbid. A PDF embeds only the glyphs it uses.";
+    "Puts the theme's font files into the EPUB whole, or its TrueType faces into the DOCX, which "
+    "many font licences forbid.";
 
 const ui::Rgba kWhite{255, 255, 255, 255};
 
@@ -51,7 +48,7 @@ std::string Count(uint32_t n, const char* word) {
 
 const char* DialogTitle(FileDialog kind) {
     switch (kind) {
-    case FileDialog::OpenDocument: return "Open Markdown or RayoMD PDF";
+    case FileDialog::OpenDocument: return "Open a document";
     case FileDialog::SaveMarkdown: return "Save Markdown";
     case FileDialog::ExportPdf: return "Export PDF";
     case FileDialog::ExportEpub: return "Export EPUB";
@@ -172,13 +169,21 @@ MainWindow::MainWindow(Platform& platform, const text::FontIndex* fontIndex, Hoo
         MarkPreviewDirty();
     });
     export_.imageCacheDirectory = platform_.ImageCacheDir().u8string();
+    if (!fontIndex) {
+        ownIndex_ = std::make_unique<text::FontIndex>();
+        ownIndex_->Start();
+    }
+    fonts_ = std::make_unique<doc::FontLibrary>(fontIndex ? *fontIndex : *ownIndex_);
     worker_ = std::make_unique<BuildWorker>(
-        platform_, [this](PreviewReady ready) { OnPreview(std::move(ready)); },
+        platform_, *fonts_, [this](PreviewReady ready) { OnPreview(std::move(ready)); },
         [this](ExportFinished finished) { OnExport(std::move(finished)); }, std::move(build));
     // A note the preview embeds changed on disk: build it again.
     worker_->SetOnEmbedsChanged([this] { MarkPreviewDirty(); });
     worker_->SetOnDocumentChanged([this](DocumentChange change) { OnDocumentChanged(change); });
     preview_ = std::make_unique<PreviewPages>(platform_, fontIndex, [this] {
+        if (hooks_.requestFrame) hooks_.requestFrame();
+    });
+    flow_ = std::make_unique<FlowView>(platform_, *fonts_, editor_, [this] {
         if (hooks_.requestFrame) hooks_.requestFrame();
     });
     // A parsed preview starts rendering the pages in view on the worker's thread (the worker
@@ -189,7 +194,8 @@ MainWindow::MainWindow(Platform& platform, const text::FontIndex* fontIndex, Hoo
     loader_ = std::make_unique<DocumentLoader>(
         platform_, [this](DocumentLoaded loaded) { OnLoaded(std::move(loaded)); },
         [this](ImageCopied copied) { OnImageCopied(std::move(copied)); },
-        [this](NotesListed listed) { OnNotesListed(std::move(listed)); });
+        [this](NotesListed listed) { OnNotesListed(std::move(listed)); },
+        [this](MediaCopied copied) { OnMediaCopied(std::move(copied)); });
     SetOmarchyAvailable(platform_.OmarchyThemeDir().has_value());
 }
 
@@ -201,6 +207,7 @@ MainWindow::~MainWindow() {
     loader_.reset();
     worker_.reset();
     preview_.reset();
+    flow_.reset();
 }
 
 // ---- Settings ----
@@ -220,6 +227,7 @@ void MainWindow::LoadSettings(const ui::SettingsFile& file) {
     export_.Load(file);
     popup_.SetWikiLinks(export_.dialect == ExportSettings::kObsidian);
     editor_.SetWikiLinks(export_.dialect == ExportSettings::kObsidian);
+    flow_->Page().SetObsidian(export_.dialect == ExportSettings::kObsidian);
     export_.imageCacheDirectory = platform_.ImageCacheDir().u8string();
 }
 
@@ -242,6 +250,7 @@ void MainWindow::SetOmarchyAvailable(bool available) {
 
 void MainWindow::SetWikiLinks(bool on) {
     editor_.SetWikiLinks(on);
+    flow_->Page().SetObsidian(on);
     if (on == popup_.WikiLinks()) return;
     popup_.SetWikiLinks(on);
     if (!on) {
@@ -266,10 +275,19 @@ void MainWindow::SetSyncScroll(bool on) {
 // ---- Status ----
 
 void MainWindow::SetStatus(std::string text, StatusKind kind, bool fromPreview) {
+    Dirty();
+    const double now = platform_.NowMs();
+    if (fromPreview && kind == StatusKind::Info && !status_.empty() && now < statusHeldUntil_) {
+        laterStatus_ = std::move(text);
+        return;
+    }
+    laterStatus_.clear();
+    // What is only on its way ("Opening ...") says nothing once it is done.
+    const bool passing = text.size() >= 3 && text.compare(text.size() - 3, 3, "\xE2\x80\xA6") == 0;
+    statusHeldUntil_ = fromPreview || passing ? 0 : now + kStatusHoldMs;
     status_ = std::move(text);
     statusKind_ = kind;
     statusFromPreview_ = fromPreview;
-    Dirty();
 }
 
 void MainWindow::SetNotice(std::string text) {
@@ -282,7 +300,7 @@ std::string MainWindow::ShownStatus(StatusKind* kind) const {
     std::string shown = status_;
     if (statusFromPreview_ || status_.empty()) {
         if (!export_.themeError.empty()) {
-            shown = "PDF theme: " + export_.themeError;
+            shown = "Theme file: " + export_.themeError;
             shownKind = StatusKind::Warning;
         } else if (!notice_.empty()) {
             shown = notice_;
@@ -321,7 +339,8 @@ void MainWindow::Frame(ui::Context& ctx) {
     const float split = ui::Splitter(ctx, "##split", win, splitRatio_, &splitMoved);
     if (splitMoved) hooks_.settingsChanged();
     const RectF editorRect{win.x, win.y, std::max(0.0f, split - 3 - win.x), win.h};
-    const RectF previewRect{split + 4, win.y, std::max(0.0f, win.Right() - split - 4), win.h};
+    RectF previewRect{split + 4, win.y, std::max(0.0f, win.Right() - split - 4), win.h};
+    const RectF barRect = ui::CutTop(previewRect, kPreviewBarHeight);
     ctx.FillRect({split - 3, win.y, 3, win.h}, colors.windowBackground);
     ctx.FillRect({split + 1, win.y, 3, win.h}, colors.previewBackground);
 
@@ -338,7 +357,7 @@ void MainWindow::Frame(ui::Context& ctx) {
             const float rowTop = editor_.ScrollYOfLine(static_cast<double>(line));
             const float view = editor_.ViewHeight();
             if (!(syncScroll_ && rowTop >= shown + 0.1f * view && rowTop + editor_.LineHeight() <= shown + 0.9f * view)) {
-                editor_.ScrollTo(rowTop - (editorReveal_->viewY - ui::kEditorPadTop), true, ctx.NowMs());
+                editor_.ScrollTo(rowTop - (editorReveal_->viewY + kPreviewBarHeight - ui::kEditorPadTop), true, ctx.NowMs());
             }
         }
         editorReveal_.reset();
@@ -361,17 +380,18 @@ void MainWindow::Frame(ui::Context& ctx) {
     if (popup_.TakeWikiLinkOpened()) RefreshNoteNames();
     // Typing, a press, the wheel or keys in the editor: it leads. A press shows its line in the
     // preview, at the caret's height (the panes start at the same y).
-    if (editor_.Revision() != revisionSeen_ || editor_.UserScrolled() || editor_.PressedThisFrame()) {
+    if ((editor_.Revision() != revisionSeen_ && !pageFocused_) || editor_.UserScrolled() || editor_.PressedThisFrame()) {
         leader_ = ScrollLeader::Editor;
     }
     if (editor_.PressedThisFrame() && !sourceMap_.Empty()) {
         const ui::TextBuffer& buffer = editor_.Buffer();
-        previewReveal_ = PreviewReveal{
-            sourceMap_.PageOfLine(buffer, static_cast<double>(buffer.LineOf(editor_.Caret()))), editor_.CaretRect().y};
+        previewReveal_ = PreviewReveal{sourceMap_.PageOfLine(buffer, static_cast<double>(buffer.LineOf(editor_.Caret()))),
+                                       editor_.CaretRect().y - kPreviewBarHeight};
     }
     if (syncScroll_ && leader_ == ScrollLeader::Editor && editor_.ScrollY() != lastEditorScroll_ && !sourceMap_.Empty()) {
         syncPreviewNow_ = true;
     }
+    PreviewBar(ctx, barRect);
     PreviewPane(ctx, previewRect);
 
     Prompts(ctx);
@@ -380,6 +400,11 @@ void MainWindow::Frame(ui::Context& ctx) {
     inFrame_ = false;
     lastEditorScroll_ = editor_.ScrollY();
     revisionSeen_ = editor_.Revision();
+    // The caret came to an empty place on the page, or left one.
+    if (export_.format == ExportSettings::kDocx && (pageFocused_ || ghost_.at != doc::kNoSource) && !previewInFlight_ && !previewDirty_ &&
+        (pageFocused_ ? flow_->Page().GhostOf().at : doc::kNoSource) != ghost_.at) {
+        previewDirty_ = true;
+    }
     // This frame's edits are all in: build them.
     MaybeStartPreview();
     if (dirty_) ctx.RequestAnimation();
@@ -477,6 +502,10 @@ void MainWindow::Footer(ui::Context& ctx, RectF rect) {
     const float countsX = rect.Right() - kFooterMargin - countsWidth;
     ctx.DrawTextInRect(counts, {countsX, rect.y, countsWidth, rect.h}, small, t.colors.mutedText);
 
+    if (!laterStatus_.empty()) {
+        if (ctx.NowMs() >= statusHeldUntil_) SetStatus(std::move(laterStatus_), StatusKind::Info, true);
+        else ctx.WakeAt(statusHeldUntil_);
+    }
     StatusKind kind = StatusKind::Info;
     const std::string status = ShownStatus(&kind);
     if (!status.empty()) {
@@ -530,9 +559,11 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
     static const std::vector<std::string> embeds = Names(ExportSettings::kEmbedsNames, ExportSettings::kEmbedsCount);
     static const std::vector<std::string> linked =
         Names(ExportSettings::kLinkedNotesNames, ExportSettings::kLinkedNotesCount);
-    static const std::vector<std::string> formats = Names(ExportSettings::kFormatNames, ExportSettings::kFormatCount);
     bool exportOnly = false;  // an option the preview does not use changed
     const bool obsidian = export_.dialect == ExportSettings::kObsidian;
+    // Only what the format has: an EPUB has no pages, and what makes a PDF a PDF is a PDF's.
+    const bool pdf = export_.format == ExportSettings::kPdf;
+    const bool paged = export_.format != ExportSettings::kEpub;
 
     // Document.
     ui::SectionHeader(ctx, "Document", column, true);
@@ -565,38 +596,40 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
         }
     }
     ctx.EndDisabled();
-    changed |= ui::Dropdown(ctx, "##style", export_.style, styles, labeled("Style"));
-    changed |= ui::Dropdown(ctx, "##margin", export_.margin, margins, labeled("Margins"));
-    if (export_.margin == ExportSettings::kCustomMargin) {
-        changed |= ui::NumberField(ctx, "##marginInches", export_.customMarginInches, ExportSettings::kMinMarginInches,
-                                   ExportSettings::kMaxMarginInches, 0.05, 2, " in", number(labeled("")));
-    }
-    changed |= ui::Dropdown(ctx, "##pageSize", export_.pageSize, sizes, labeled("Page size"));
-    const bool custom = export_.pageSize == ExportSettings::kCustomPage;
-    // One long page has no landscape.
-    ctx.BeginDisabled(custom && export_.autoHeight);
-    check("Landscape", export_.landscape);
-    ctx.EndDisabled();
-    if (custom) {
-        changed |= ui::NumberField(ctx, "##pageWidth", export_.customWidthMm, ExportSettings::kMinPageMm,
-                                   ExportSettings::kMaxPageMm, 1, 1, " mm", number(labeled("Width")));
-        ctx.BeginDisabled(export_.autoHeight);
-        changed |= ui::NumberField(ctx, "##pageHeight", export_.customHeightMm, ExportSettings::kMinPageMm,
-                                   ExportSettings::kMaxPageMm, 1, 1, " mm", number(labeled("Height")));
+    if (paged) {
+        changed |= ui::Dropdown(ctx, "##style", export_.style, styles, labeled("Style"));
+        changed |= ui::Dropdown(ctx, "##margin", export_.margin, margins, labeled("Margins"));
+        if (export_.margin == ExportSettings::kCustomMargin) {
+            changed |= ui::NumberField(ctx, "##marginInches", export_.customMarginInches, ExportSettings::kMinMarginInches,
+                                       ExportSettings::kMaxMarginInches, 0.05, 2, " in", number(labeled("")));
+        }
+        changed |= ui::Dropdown(ctx, "##pageSize", export_.pageSize, sizes, labeled("Page size"));
+        const bool custom = export_.pageSize == ExportSettings::kCustomPage;
+        // One long page has no landscape.
+        ctx.BeginDisabled(custom && export_.autoHeight);
+        check("Landscape", export_.landscape);
         ctx.EndDisabled();
-        check("Auto height", export_.autoHeight);
+        if (custom) {
+            changed |= ui::NumberField(ctx, "##pageWidth", export_.customWidthMm, ExportSettings::kMinPageMm,
+                                       ExportSettings::kMaxPageMm, 1, 1, " mm", number(labeled("Width")));
+            ctx.BeginDisabled(export_.autoHeight);
+            changed |= ui::NumberField(ctx, "##pageHeight", export_.customHeightMm, ExportSettings::kMinPageMm,
+                                       ExportSettings::kMaxPageMm, 1, 1, " mm", number(labeled("Height")));
+            ctx.EndDisabled();
+            check("Auto height", export_.autoHeight);
+        }
+        changed |= ui::Dropdown(ctx, "##footnotes", export_.footnotes, footnotes, labeled("Footnotes"));
     }
-    changed |= ui::Dropdown(ctx, "##footnotes", export_.footnotes, footnotes, labeled("Footnotes"));
     {
         std::string name = export_.themeFile.empty() ? std::string() : fs::u8path(export_.themeFile).filename().u8string();
-        ui::TextField(ctx, "##themeFile", name, labeled("PDF theme"), "None", true);
+        ui::TextField(ctx, "##themeFile", name, labeled("Theme file"), "None", true);
         RectF r = row();
         ui::CutLeft(r, kOptionsLabelWidth);
         const char* choose = "Choose\xE2\x80\xA6##theme";
         if (ui::Button(ctx, choose, ui::CutLeft(r, ui::ButtonWidth(ctx, choose)))) ChooseThemeFile();
         ui::CutLeft(r, static_cast<float>(t.spacing.sm));
         if (!export_.themeFile.empty() &&
-            ui::IconButton(ctx, "##clearTheme", ui::Icon::Close, ui::CutLeft(r, kIconHit), "Clear the PDF theme")) {
+            ui::IconButton(ctx, "##clearTheme", ui::Icon::Close, ui::CutLeft(r, kIconHit), "Clear the theme file")) {
             export_.themeFile.clear();
             export_.themeError.clear();
             export_.theme = TinyPdf::PdfTheme();
@@ -633,7 +666,7 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
     }
     ctx.EndDisabled();
     changed |= ui::Dropdown(ctx, "##pageBreakBefore", export_.pageBreakBefore, breaks, labeled("Page breaks"));
-    {
+    if (paged) {
         const RectF r = row();
         changed |= ui::Checkbox(ctx, "Page numbers", export_.pageNumbers, r);
         ui::Tooltip(ctx, ctx.MakeId("Page numbers"), r, kPageNumbersTooltip);
@@ -643,34 +676,20 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
 
     // Output.
     ui::SectionHeader(ctx, "Output", column);
-    {
-        const RectF r = labeled("Format");
-        exportOnly |= ui::Dropdown(ctx, "##format", export_.format, formats, r);
-        ui::Tooltip(ctx, ctx.MakeId("##format"), r, kFormatTooltip);
-    }
-    const bool pdf = export_.format == ExportSettings::kPdf;
-    // What only a PDF file has.
-    ctx.BeginDisabled(!pdf);
-    check("PDF/A-3b", export_.pdfa);
-    check("PDF/UA-1", export_.pdfua);
-    check("Compress", export_.compress);
-    check("Fast images", export_.fastImages);
-    ctx.EndDisabled();
-    check("Black text for printing", export_.blackText);
-    ctx.BeginDisabled(!pdf);
-    {
+    if (pdf) {
+        check("PDF/A-3b", export_.pdfa);
+        check("PDF/UA-1", export_.pdfua);
+        check("Compress", export_.compress);
+        check("Fast images", export_.fastImages);
         const RectF r = row();
         changed |= ui::Checkbox(ctx, "Embed Markdown source", export_.embedSource, r);
         ui::Tooltip(ctx, ctx.MakeId("Embed Markdown source"), r, kEmbedTooltip);
-    }
-    ctx.EndDisabled();
-    ctx.BeginDisabled(pdf || export_.themeFile.empty());
-    {
+    } else if (!export_.themeFile.empty()) {
         const RectF r = row();
         exportOnly |= ui::Checkbox(ctx, "Embed theme fonts", export_.embedFonts, r);
         ui::Tooltip(ctx, ctx.MakeId("Embed theme fonts"), r, kEmbedFontsTooltip);
     }
-    ctx.EndDisabled();
+    check("Black text for printing", export_.blackText);
 #ifdef _WIN32
     check("URL images", export_.urlImages);
 #endif
@@ -708,6 +727,116 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
     }
 }
 
+int MainWindow::PageCount() const {
+    return shownFormat_ == ExportFormat::Pdf ? preview_->PageCount() : flow_->PageCount();
+}
+
+double MainWindow::PageWidthPt(int page) const {
+    return shownFormat_ == ExportFormat::Pdf ? preview_->PageWidthPt(page) : flow_->PageWidthPt(page);
+}
+
+double MainWindow::PageHeightPt(int page) const {
+    return shownFormat_ == ExportFormat::Pdf ? preview_->PageHeightPt(page) : flow_->PageHeightPt(page);
+}
+
+void MainWindow::SetFormat(int format) {
+    if (format == export_.format) return;
+    export_.format = format;
+    hooks_.settingsChanged();
+    MarkPreviewDirty();
+    Dirty();
+}
+
+void MainWindow::PreviewBar(ui::Context& ctx, RectF rect) {
+    const ui::Tokens& t = ctx.GetTokens();
+    ctx.FillRect(rect, t.colors.previewBackground);
+    ctx.FillRect({rect.x, rect.Bottom() - 1, rect.w, 1}, t.colors.hairline);
+    const float height = static_cast<float>(t.spacing.controlHeight);
+    RectF row{rect.x + kPageMargin, rect.y + (rect.h - 1 - height) / 2, std::max(0.0f, rect.w - 2 * kPageMargin), height};
+    row.x = ctx.SnapToDevice(row.x);
+    row.y = ctx.SnapToDevice(row.y);
+    const float part = std::max(48.0f, ctx.TextWidth("DOCX", ctx.FontSize(t.font.body)) + 2 * static_cast<float>(t.spacing.controlPaddingX));
+    int format = export_.format;
+    if (ui::Segmented(ctx, "##format", format, ExportSettings::kFormatNames, ExportSettings::kFormatCount,
+                      ui::CutLeft(row, ctx.SnapToDevice(part * ExportSettings::kFormatCount)))) {
+        SetFormat(format);
+    }
+    if (export_.format == ExportSettings::kDocx && shownFormat_ == ExportFormat::Docx) {
+        ui::CutLeft(row, static_cast<float>(t.spacing.xxl));
+        PageTools(ctx, row);
+    }
+}
+
+void MainWindow::PageTools(ui::Context& ctx, RectF row) {
+    PageEditor& page = flow_->Page();
+    const PageEditor::State state = page.StateAt();
+    if (pageFocused_ && ctx.Pointer().pressed[0] && ctx.Hovered(row)) ctx.KeepFocus();
+    ctx.BeginDisabled(!state.editable);
+    static const std::vector<std::string> blocks = {"Text", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6", "Quote", "Code"};
+    constexpr float kBlocksWidth = 112, kGroupGap = 8;
+    using Style = PageEditor::Style;
+    using Block = PageEditor::Block;
+    if (row.w >= kBlocksWidth) {
+        int block = state.block <= Block::Code ? static_cast<int>(state.block) : 0;
+        if (ui::Dropdown(ctx, "##block", block, blocks, ui::CutLeft(row, kBlocksWidth))) {
+            page.Set(static_cast<Block>(block));
+            focusPage_ = true;
+            Dirty();
+        }
+        ui::CutLeft(row, kGroupGap);
+    }
+    const auto tool = [&](const char* id, ui::Icon icon, const char* tip, bool on) {
+        if (row.w < kIconHit) return false;
+        if (!ui::IconToggle(ctx, id, icon, ui::CutLeft(row, kIconHit), tip, on)) return false;
+        focusPage_ = true;
+        Dirty();
+        return true;
+    };
+    ctx.BeginDisabled(!state.styled);
+    if (tool("##bold", ui::Icon::Bold, "Bold (Ctrl+B)", state.styles[0])) page.Toggle(Style::Bold);
+    if (tool("##italic", ui::Icon::Italic, "Italic (Ctrl+I)", state.styles[1])) page.Toggle(Style::Italic);
+    if (tool("##underline", ui::Icon::Underline, "Underline (Ctrl+U)", state.styles[2])) page.Toggle(Style::Underline);
+    if (tool("##strike", ui::Icon::Strike, "Strikethrough", state.styles[3])) page.Toggle(Style::Strike);
+    if (tool("##code", ui::Icon::Code, "Code", state.styles[4])) page.Toggle(Style::Code);
+    if (tool("##link", ui::Icon::Link, "Link (Ctrl+K)", state.link)) AskLink();
+    ctx.EndDisabled();
+    ui::CutLeft(row, kGroupGap);
+    if (tool("##bullets", ui::Icon::Bullets, "Bulleted list (Ctrl+Shift+8)", state.block == Block::Bullets)) page.Set(Block::Bullets);
+    if (tool("##numbers", ui::Icon::Numbers, "Numbered list (Ctrl+Shift+7)", state.block == Block::Numbers)) page.Set(Block::Numbers);
+    if (tool("##tasks", ui::Icon::Tasks, "Task list (Ctrl+Shift+9)", state.block == Block::Tasks)) page.Set(Block::Tasks);
+    ctx.EndDisabled();
+}
+
+void MainWindow::AskLink() {
+    if (pathPrompt_.open || prompt_.open) return;
+    pathPrompt_.open = true;
+    pathPrompt_.focus = true;
+    pathPrompt_.title = "Link address";
+    pathPrompt_.text = flow_->Page().LinkTarget();
+    pathPrompt_.mayBeEmpty = true;
+    pathPrompt_.onChosen = [this](std::string target) {
+        flow_->Page().SetLink(target);
+        focusPage_ = true;
+    };
+    Dirty();
+}
+
+ui::RectF MainWindow::OnScreen(int page, float x, float y) const {
+    if (page < 0 || static_cast<size_t>(page) >= pageTops_.size()) return {};
+    const float scale = pageWidth_ / static_cast<float>(PageWidthPt(page));
+    return {pageX_ + x * scale, previewTop_ - previewOffset_ + pageTops_[static_cast<size_t>(page)] + y * scale, scale, scale};
+}
+
+// The rows of a page's image `widthPx` across that are in view, from its device rectangle: for a page out of
+// view, an empty range at its edge nearest the view.
+static PreviewPages::Want WantOf(int page, const gfx::RectI& d, const gfx::RectI& view, int widthPx) {
+    const int64_t height = std::max(0, d.Height()), width = std::max(1, d.Width());
+    const auto row = [&](int at) {
+        return static_cast<int>(std::min<int64_t>(std::max<int64_t>(at - d.y0, 0), height) * widthPx / width);
+    };
+    return PreviewPages::Want{page, row(view.y0), row(view.y1)};
+}
+
 void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
     const ui::Tokens& t = ctx.GetTokens();
     ctx.FillRect(rect, t.colors.previewBackground);
@@ -726,19 +855,28 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
     }
     zoom = std::min(std::max(zoom, 0), kPreviewZoomCount - 1);
     if (zoom != previewZoom_) {
-        if (!anchor_) anchor_ = ViewAnchor();
+        if (!anchor_) anchor_ = ViewAnchor(false);
         previewZoom_ = zoom;
         hooks_.settingsChanged();
     }
 
-    // The layout: pages centred, (pane width - 32) x zoom wide, 16 px around and between them.
-    const int count = preview_->PageCount();
-    const float pageW = std::max(16.0f, ctx.SnapToDevice((rect.w - 2 * kPageMargin) * kPreviewZoomLadder[previewZoom_]));
+    // The layout: pages centred, (pane width - 32) x zoom wide, 16 px around and between them. An EPUB's
+    // sheets reflow: the zoom is their text's size, and they are as wide as the pane lets them.
+    const int count = PageCount();
+    const bool flow = shownFormat_ != ExportFormat::Pdf;
+    float pageW = std::max(16.0f, ctx.SnapToDevice((rect.w - 2 * kPageMargin) * kPreviewZoomLadder[previewZoom_]));
+    const float sheetScale = kSheetPixels * kPreviewZoomLadder[previewZoom_];
+    const float sheet = std::max(120.0f, std::min(kSheetWidthPt, (rect.w - 2 * kPageMargin) / sheetScale));
+    if (sheet > sheetWidth_ + 0.25f || sheet < sheetWidth_ - 0.25f) {
+        sheetWidth_ = sheet;
+        sheetChanged_ = true;
+    }
+    if (shownFormat_ == ExportFormat::Epub && count > 0) pageW = ctx.SnapToDevice(static_cast<float>(PageWidthPt(0)) * sheetScale);
     pageTops_.resize(static_cast<size_t>(count));
     pageHeights_.resize(static_cast<size_t>(count));
     float y = kPageMargin;
     for (int i = 0; i < count; i++) {
-        const double ratio = preview_->PageHeightPt(i) / preview_->PageWidthPt(i);
+        const double ratio = PageHeightPt(i) / PageWidthPt(i);
         const float h = std::max(1.0f, ctx.SnapToDevice(static_cast<float>(pageW * ratio)));
         pageTops_[static_cast<size_t>(i)] = y;
         pageHeights_[static_cast<size_t>(i)] = h;
@@ -752,7 +890,8 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
     if (anchor_ && count > 0) {
         const int page = std::min(anchor_->page, count - 1);
         const size_t i = static_cast<size_t>(page);
-        const float target = page == anchor_->page ? pageTops_[i] + anchor_->fraction * pageHeights_[i] : content;
+        float target = page == anchor_->page ? pageTops_[i] + anchor_->fraction * pageHeights_[i] : content;
+        if (anchor_->line >= 0 && !sourceMap_.Empty()) target = PreviewYOfPage(sourceMap_.PageOfLine(editor_.Buffer(), anchor_->line));
         ui::SmoothScroll& scroll = ui::ScrollAreaScroll(ctx, "##preview");
         scroll.SetMax(content - rect.h);
         scroll.JumpTo(target);
@@ -781,28 +920,42 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
         }
         previewReveal_.reset();
     }
+    // The keys for the page, and its caret kept in view.
+    if (focusPage_ && flow) {
+        ctx.SetFocus(ctx.MakeId("##flowpage"));
+        focusPage_ = false;
+    }
+    if (flow && count > 0) {
+        const float pointPx = pageW / static_cast<float>(PageWidthPt(0));
+        const uint64_t revision = editor_.Revision(), moves = flow_->Page().Moves();
+        const bool follow = flow_->Keys(ctx, rect, rect.h / pointPx);
+        if (editor_.Revision() != revision || flow_->Page().Moves() != moves) leader_ = ScrollLeader::Preview;
+        int page = 0;
+        float top = 0, height = 0;
+        if (follow && flow_->CaretPlace(page, top, height)) {
+            const float y0 = pageTops_[static_cast<size_t>(page)] + top * pointPx, y1 = y0 + height * pointPx;
+            const float margin = std::min(48.0f, rect.h / 4), shown = scroll.Target();
+            if (y0 - margin < shown) scroll.JumpTo(y0 - margin);
+            else if (y1 + margin > shown + rect.h) scroll.JumpTo(y1 + margin - rect.h);
+            Dirty();
+        }
+    }
+    pageFocused_ = flow && flow_->Focused(ctx);
     const float targetBefore = scroll.Target();
 
     const float offset = ui::BeginScrollArea(ctx, "##preview", rect, content);
     previewOffset_ = offset;
     const float pageX = ctx.SnapToDevice(rect.x + (rect.w - pageW) / 2);
     pageX_ = pageX;
+    previewTop_ = rect.y;
     // The page of the jump marker, while it shows.
     const int flashIndex =
         ctx.NowMs() < flashUntil_ && count > 0 ? static_cast<int>(Within(flashPage_, 0, count - 1)) : -1;
     const int widthPx = std::max(1, static_cast<int>(pageW * ctx.Scale() + 0.5));
-    // The rows of a page's image at widthPx in view, from its device rectangle: for a page out
-    // of view, an empty range at its edge nearest the view.
     const gfx::RectI view = ctx.ToDevice(rect);
-    const auto want = [&](int i, const gfx::RectI& d) {
-        const int64_t height = std::max(0, d.Height()), width = std::max(1, d.Width());
-        const auto row = [&](int at) {
-            return static_cast<int>(std::min<int64_t>(std::max<int64_t>(at - d.y0, 0), height) * widthPx / width);
-        };
-        return PreviewPages::Want{i, row(view.y0), row(view.y1)};
-    };
     std::vector<int> visible;
     wanted_.clear();
+    if (flow) flow_->BeginFrame();
     for (int i = 0; i < count; i++) {
         const size_t k = static_cast<size_t>(i);
         const float top = rect.y - offset + pageTops_[k];
@@ -812,15 +965,21 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
         const RectF page{pageX, top, pageW, pageHeights_[k]};
         ctx.StrokeRect({page.x - 1, page.y - 1, page.w + 2, page.h + 2}, 1, t.colors.hairline);
         ctx.FillRect(page, kWhite);
-        if (const gfx::Image* image = preview_->Image(i)) ctx.DrawImage(*image, page);
-        const gfx::RectI device = ctx.ToDevice(page);
-        preview_->Strips(i, strips_);
-        if (!strips_.empty()) DrawStrips(ctx, page, device, view);
-        wanted_.push_back(want(i, device));
+        if (flow) {
+            ctx.PushClip(page);
+            flow_->DrawPage(ctx, i, page);
+            ctx.PopClip();
+        } else {
+            if (const gfx::Image* image = preview_->Image(i)) ctx.DrawImage(*image, page);
+            const gfx::RectI device = ctx.ToDevice(page);
+            preview_->Strips(i, strips_);
+            if (!strips_.empty()) DrawStrips(ctx, page, device, view);
+            wanted_.push_back(WantOf(i, device, view, widthPx));
+        }
         if (i == flashIndex) {
             // A bar in the page's left margin beside the line, 16 points high (at least 12 px).
             const float at = static_cast<float>(Within(flashPage_ - i, 0, 1)) * pageHeights_[k];
-            const float pointPx = static_cast<float>(pageW / preview_->PageWidthPt(i));
+            const float pointPx = static_cast<float>(pageW / PageWidthPt(i));
             ctx.FillRect({pageX + 6, top + at - 2, 4, std::max(12.0f, 16 * pointPx)}, t.colors.accent);
         }
     }
@@ -828,9 +987,29 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
     // The wheel or the thumb moved it: the preview leads.
     if (scroll.Target() != targetBefore) leader_ = ScrollLeader::Preview;
     // A double click on a page puts the editor's caret on the line shown there (the next frame).
-    // After the scroll area, so that its thumb keeps its presses.
-    const ui::Interaction pages = ctx.Interact(ctx.MakeId("##pages"), rect);
-    if (pages.pressed && pages.clickCount == 2 && !sourceMap_.Empty()) {
+    // After the scroll area, so that its thumb keeps its presses. A DOCX's page takes the pointer itself, an
+    // EPUB's its links.
+    std::vector<FlowView::PageRect> shownPages;
+    if (flow) {
+        for (const int i : visible) {
+            const size_t k = static_cast<size_t>(i);
+            shownPages.push_back({i, {pageX, rect.y - offset + pageTops_[k], pageW, pageHeights_[k]}});
+        }
+        const FlowView::Pointed pointed = flow_->Pointer(ctx, rect, shownPages);
+        if (pointed.scroll != 0) scroll.AddPixels(pointed.scroll);
+        if (pointed.page) {
+            scroll.EaseTo(PreviewYOfPage(*pointed.page) - kPageMargin, ctx.NowMs());
+            Dirty();
+        }
+        if (pointed.reveal) {
+            editor_.Select(pointed.reveal->first, pointed.reveal->second);
+            focusEditor_ = true;
+            Dirty();
+        }
+    }
+    const bool doubled = shownFormat_ != ExportFormat::Docx && ctx.Pointer().pressed[0] && ctx.Pointer().clickCount == 2 && ctx.Hovered(rect);
+    if (!flow) ctx.Interact(ctx.MakeId("##pages"), rect);
+    if (doubled && !sourceMap_.Empty()) {
         const ui::PointerInput& pointer = ctx.Pointer();
         for (const int i : visible) {
             const size_t k = static_cast<size_t>(i);
@@ -845,6 +1024,21 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
         }
     }
 
+    // The newest build is on screen, and nothing asked for is on its way.
+    const bool newest = count > 0 && !visible.empty() && !previewDirty_ && !previewInFlight_ && !loading_ &&
+                        shownGeneration_ == requestedGeneration_ && shownFormat_ == WorkerFormat(export_.format);
+    settled_ = flow ? newest && flow_->Settled() && !(shownFormat_ == ExportFormat::Epub && sheetChanged_)
+                    : RequestPages(ctx, rect, visible, pageX, offset, widthPx) && newest;
+    // The preview leads: the editor follows in the next frame.
+    if (syncScroll_ && leader_ == ScrollLeader::Preview && !sourceMap_.Empty() && offset != lastPreviewOffset_) {
+        editorScrollNext_ = EditorScrollForPreview(offset);
+        Dirty();
+    }
+    lastPreviewOffset_ = offset;
+}
+
+bool MainWindow::RequestPages(ui::Context& ctx, RectF rect, const std::vector<int>& visible, float pageX, float offset, int widthPx) {
+    const gfx::RectI view = ctx.ToDevice(rect);
     // The visible pages, the one nearest the middle of the view first, then their neighbours.
     const float middle = offset + rect.h / 2;
     std::stable_sort(wanted_.begin(), wanted_.end(), [&](const PreviewPages::Want& a, const PreviewPages::Want& b) {
@@ -859,30 +1053,23 @@ void MainWindow::PreviewPane(ui::Context& ctx, RectF rect) {
     if (!visible.empty()) {
         const auto neighbour = [&](int i) {
             const size_t k = static_cast<size_t>(i);
-            wanted_.push_back(want(i, ctx.ToDevice({pageX, rect.y - offset + pageTops_[k], pageW, pageHeights_[k]})));
+            wanted_.push_back(WantOf(i, ctx.ToDevice({pageX, rect.y - offset + pageTops_[k], pageWidth_, pageHeights_[k]}), view, widthPx));
         };
         for (int d = 1; d <= 2; d++) {
             if (visible.front() - d >= 0) neighbour(visible.front() - d);
-            if (visible.back() + d < count) neighbour(visible.back() + d);
+            if (visible.back() + d < PageCount()) neighbour(visible.back() + d);
         }
     }
     // Images the cache had are drawn in the next frame: this one is not settled.
     const bool assigned = preview_->Request(wanted_, widthPx);
     if (assigned) Dirty();
 
-    bool current = count > 0 && !visible.empty() && !assigned && !previewDirty_ && !previewInFlight_ && !loading_ &&
-                   shownGeneration_ == requestedGeneration_ && preview_->Generation() == shownGeneration_;
+    bool current = !assigned && preview_->Generation() == shownGeneration_;
     for (size_t v = 0; v < shown; v++) {
         const PreviewPages::Want& w = wanted_[v];
         current = current && preview_->Current(w.page, widthPx, w.top, w.bottom);
     }
-    settled_ = current;
-    // The preview leads: the editor follows in the next frame.
-    if (syncScroll_ && leader_ == ScrollLeader::Preview && !sourceMap_.Empty() && offset != lastPreviewOffset_) {
-        editorScrollNext_ = EditorScrollForPreview(offset);
-        Dirty();
-    }
-    lastPreviewOffset_ = offset;
+    return current;
 }
 
 void MainWindow::DrawStrips(ui::Context& ctx, RectF page, const gfx::RectI& device, const gfx::RectI& view) {
@@ -941,11 +1128,12 @@ void MainWindow::Prompts(ui::Context& ctx) {
             {"Cancel", false, Key::None, false, true},
         };
         const int chosen = ui::EndModal(ctx, buttons, 2);
-        if (chosen == 1 || (chosen == 0 && !pathPrompt_.text.empty())) {
+        if (chosen == 1 || (chosen == 0 && (!pathPrompt_.text.empty() || pathPrompt_.mayBeEmpty))) {
             std::function<void(std::string)> onChosen = std::move(pathPrompt_.onChosen);
             std::string path = std::move(pathPrompt_.text);
+            const bool link = pathPrompt_.mayBeEmpty;
             pathPrompt_ = {};
-            focusEditor_ = true;
+            (link ? focusPage_ : focusEditor_) = true;
             Dirty();
             if (chosen == 0 && onChosen) onChosen(std::move(path));
         }
@@ -955,6 +1143,7 @@ void MainWindow::Prompts(ui::Context& ctx) {
 void MainWindow::Shortcuts(ui::Context& ctx) {
     constexpr uint8_t ctrl = kModCtrl;
     constexpr uint8_t ctrlShift = kModCtrl | kModShift;
+    if (pageFocused_ && ctx.ConsumeKey(Key::K, ctrl)) AskLink();
     // Exact modifiers: Ctrl+Alt (AltGr) never matches.
     if (ctx.ConsumeKey(Key::O, ctrl)) Guarded(Action::OpenDialog);
     if (ctx.ConsumeKey(Key::N, ctrl)) Guarded(Action::New);
@@ -998,10 +1187,11 @@ void MainWindow::DropFile(const std::string& path) {
     const std::string ext = LowerExtension(path);
     const std::string name = fs::u8path(path).filename().u8string();
     if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".svg") {
-        if (doc_.filePath.empty()) {
+        const std::string document = doc_.SourcePath();
+        if (document.empty()) {
             SetStatus("Save the document first: a dropped image goes into the images folder beside it",
                       StatusKind::Warning);
-        } else if (loader_->CopyImage(path, doc_.filePath) == 0) {
+        } else if (loader_->CopyImage(path, document) == 0) {
             SetStatus("Cannot copy " + name + ": too many images are being copied", StatusKind::Warning);
         } else {
             SetStatus("Copying " + name + "\xE2\x80\xA6", StatusKind::Info);
@@ -1009,8 +1199,8 @@ void MainWindow::DropFile(const std::string& path) {
         if (hooks_.requestFrame) hooks_.requestFrame();
         return;
     }
-    if (ext != ".md" && ext != ".markdown" && ext != ".txt" && ext != ".pdf") {
-        SetStatus("Not a Markdown, text, PDF or image file: " + name, StatusKind::Warning);
+    if (ext != ".md" && ext != ".markdown" && ext != ".txt" && ext != ".pdf" && !IsConvertible(fs::u8path(path))) {
+        SetStatus("Not a Markdown, text, PDF, EPUB, DOCX or image file: " + name, StatusKind::Warning);
         if (hooks_.requestFrame) hooks_.requestFrame();
         return;
     }
@@ -1062,7 +1252,7 @@ void MainWindow::NewDocument() {
     stats_ = DocumentStats();
     ResetSourceSync();
     std::string().swap(spareText_);   // sized for the document before
-    exportTargets_.erase(std::string());
+    for (const char* extension : {".pdf", ".epub", ".docx"}) exportTargets_.erase(extension);
     SetStatus({}, StatusKind::Info);
     focusEditor_ = true;
     PreviewNow();
@@ -1073,7 +1263,10 @@ void MainWindow::Open(const std::string& path) {
     DropPreviewBuild();
     loading_ = true;
     reloadId_ = 0;
-    loadId_ = loader_->Load(path);
+    // Beside the images' cache.
+    fs::path cache = platform_.ImageCacheDir();
+    if (!cache.empty()) cache = cache.parent_path() / "opened";
+    loadId_ = loader_->Load(path, std::move(cache));
     SetStatus("Opening " + fs::u8path(path).filename().u8string() + "\xE2\x80\xA6", StatusKind::Info);
     if (hooks_.requestFrame) hooks_.requestFrame();
 }
@@ -1104,9 +1297,18 @@ void MainWindow::OnLoaded(DocumentLoaded loaded) {
     stats_ = loaded.stats;
     ResetSourceSync();
     std::string().swap(spareText_);   // sized for the document before
-    exportTargets_.erase(std::string());
+    for (const char* extension : {".pdf", ".epub", ".docx"}) exportTargets_.erase(extension);
     Remember(loaded.path);
     SetStatus(loaded.status, StatusKind::Info);
+    // A converted document is shown as what it was.
+    const std::string extension = LowerExtension(doc_.origin);
+    if (extension == ".epub" || extension == ".docx") {
+        const int format = extension == ".epub" ? ExportSettings::kEpub : ExportSettings::kDocx;
+        if (export_.format != format) {
+            export_.format = format;
+            hooks_.settingsChanged();
+        }
+    }
     focusEditor_ = true;
     PreviewNow();
     if (hooks_.requestFrame) hooks_.requestFrame();
@@ -1204,7 +1406,7 @@ void MainWindow::OnReloaded(DocumentLoaded loaded) {
 void MainWindow::OnImageCopied(ImageCopied copied) {
     if (!copied.ok) {
         SetStatus(std::move(copied.status), StatusKind::Error);
-    } else if (copied.documentPath != doc_.filePath || loading_) {
+    } else if (copied.documentPath != doc_.SourcePath() || loading_) {
         // Another document is open now: the copy stays, the link is not put into it.
         SetStatus(copied.status + "; the document changed, so no link was inserted", StatusKind::Warning);
     } else {
@@ -1224,9 +1426,45 @@ void MainWindow::Save(bool ask, std::function<void()> then) {
         if (SaveTo(doc_.filePath) && then) then();
         return;
     }
-    AskPath(FileDialog::SaveMarkdown, SuggestedSavePath(), [this, then = std::move(then)](std::string path) {
-        if (SaveTo(path) && then) then();
+    AskPath(FileDialog::SaveMarkdown, SuggestedSavePath(), [this, then = std::move(then)](std::string path) mutable {
+        if (!doc_.media) {
+            if (SaveTo(path) && then) then();
+            return;
+        }
+        // A converted document's pictures first, beside the file: the text saved links to them there.
+        savingMedia_.id = loader_->CopyMediaOf(doc_.media, path);
+        savingMedia_.media = doc_.media;
+        savingMedia_.path = std::move(path);
+        savingMedia_.then = std::move(then);
+        SetStatus("Saving the pictures\xE2\x80\xA6", StatusKind::Info);
     });
+}
+
+void MainWindow::OnMediaCopied(MediaCopied copied) {
+    if (copied.id != savingMedia_.id) return;
+    const MediaSave save = std::move(savingMedia_);
+    savingMedia_ = {};
+    if (hooks_.requestFrame) hooks_.requestFrame();
+    if (save.media != doc_.media) return;   // another document is open now
+    if (!copied.ok) {
+        SetStatus("Cannot save the pictures of " + doc_.displayName + ": " + copied.error, StatusKind::Error);
+        return;
+    }
+    if (!copied.renamed.empty()) {
+        const std::string old = editor_.CopyText();
+        const std::string text = WithRenamedMedia(old, copied.renamed);
+        if (text != old) {
+            const size_t start = CommonPrefix(old, text);
+            const size_t end = CommonSuffix(old, text, std::min(old.size(), text.size()) - start);
+            const size_t caret = editor_.Caret(), anchor = editor_.Anchor();
+            const auto keep = [&](size_t at) {
+                return at <= start ? at : at >= old.size() - end ? at - old.size() + text.size() : start;
+            };
+            editor_.Replace(start, old.size() - start - end, std::string_view(text).substr(start, text.size() - start - end), 0);
+            editor_.Select(keep(anchor), keep(caret));
+        }
+    }
+    if (SaveTo(save.path) && save.then) save.then();
 }
 
 bool MainWindow::SaveTo(const std::string& path) {
@@ -1251,7 +1489,7 @@ void MainWindow::Export(bool ask) {
     const ExportFormat format = WorkerFormat(export_.format);
     const char* extension = export_.Extension();
     // A target for each document and format: an EPUB or DOCX export never goes to the PDF's file.
-    const std::string key = doc_.filePath + extension;
+    const std::string key = (doc_.filePath.empty() ? doc_.origin : doc_.filePath) + extension;
     const auto found = exportTargets_.find(key);
     if (!ask && found != exportTargets_.end()) {
         StartExport(found->second, format);
@@ -1267,11 +1505,11 @@ void MainWindow::Export(bool ask) {
 
 void MainWindow::StartExport(const std::string& path, ExportFormat format) {
     SyncText();
-    TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.filePath, false);
+    TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.SourcePath(), false);
     if (export_.themeFile.empty()) options.theme = TinyPdf::PdfTheme();
     // The worker reads the theme file; the preview build in flight, if any, waits for this.
-    worker_->RequestExport(doc_.text, doc_.filePath, std::move(options), WithExtension(path, FormatExtension(format)),
-                           export_.openAfterExport, export_.themeFile, export_.LinkDepth(), format);
+    worker_->RequestExport(doc_.text, doc_.SourcePath(), std::move(options), WithExtension(path, FormatExtension(format)),
+                           export_.openAfterExport, export_.themeFile, doc_.filePath.empty() ? 0 : export_.LinkDepth(), format);
 }
 
 void MainWindow::ChooseThemeFile() {
@@ -1370,8 +1608,21 @@ void MainWindow::PreviewNow() {
 }
 
 void MainWindow::MaybeStartPreview() {
-    if (!previewDirty_ || previewInFlight_ || loading_) return;
+    if (previewInFlight_ || loading_) return;
+    const ExportFormat format = WorkerFormat(export_.format);
+    if (!previewDirty_) {
+        // The pane has another width: the EPUB shown is only laid out again.
+        if (!sheetChanged_ || format != ExportFormat::Epub || shownFormat_ != format) return;
+        sheetChanged_ = false;
+        previewInFlight_ = true;
+        worker_->RequestLayout(++requestedGeneration_, sheetWidth_);
+        return;
+    }
     previewDirty_ = false;
+    sheetChanged_ = false;
+    // An empty paragraph or item the caret is in shows on the page only with something in it.
+    ghost_ = format == ExportFormat::Docx && pageFocused_ ? flow_->Page().GhostOf() : doc::Ghost();
+    requestedRevision_ = editor_.Revision();
     previewInFlight_ = true;
     // The one copy of the text this build makes, into the storage of an earlier build's; doc_.text
     // is synced only where it is needed (saving, exporting).
@@ -1384,12 +1635,13 @@ void MainWindow::MaybeStartPreview() {
         text.assign(head.data(), head.size());
         text.append(tail.data(), tail.size());
     }
-    TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.filePath, true);
+    if (ghost_.at != doc::kNoSource) text.insert(ghost_.at, PageEditor::kGhost);
+    TinyPdf::PdfOptions options = export_.ToPdfOptions(doc_.SourcePath(), true);
     if (export_.themeFile.empty()) options.theme = TinyPdf::PdfTheme();
     const int generation = ++requestedGeneration_;
     requestedAt_ = std::chrono::steady_clock::now();
-    worker_->RequestPreview(std::move(text), doc_.filePath, std::move(options), generation, export_.themeFile,
-                            popup_.WikiLinks());
+    worker_->RequestPreview(std::move(text), doc_.SourcePath(), std::move(options), generation, export_.themeFile,
+                            popup_.WikiLinks(), format, sheetWidth_, ghost_);
     if (budgetTimer_ != 0) platform_.CancelTimer(budgetTimer_);
     budgetTimer_ = platform_.StartTimer(kPreviewBudgetMs, [link = link_, generation] {
         if (!link->alive) return;
@@ -1399,6 +1651,7 @@ void MainWindow::MaybeStartPreview() {
         // Not built again before the next change.
         window.worker_->CancelPreview();
         window.SetStatus("Preview stopped: the document takes too long to build", StatusKind::Warning);
+        window.statusHeldUntil_ = 0;   // the next preview's word is the last on it
         if (window.hooks_.requestFrame) window.hooks_.requestFrame();
     });
 }
@@ -1431,6 +1684,7 @@ std::string MainWindow::SuggestedFolder() const {
 
 std::string MainWindow::SuggestedSavePath() const {
     if (!doc_.filePath.empty()) return doc_.filePath;
+    if (!doc_.origin.empty()) return (fs::u8path(doc_.origin).parent_path() / fs::u8path(doc_.displayName)).u8string();
     const fs::path dir = lastDirectory_.empty() ? platform_.DocumentsDir() : fs::u8path(lastDirectory_);
     return (dir / fs::u8path(doc_.displayName)).u8string();
 }
@@ -1440,12 +1694,16 @@ std::string MainWindow::SuggestedExportPath() const {
         const fs::path source = fs::u8path(doc_.filePath);
         return (source.parent_path() / source.stem()).u8string() + export_.Extension();
     }
+    if (!doc_.origin.empty()) {
+        const fs::path source = fs::u8path(doc_.origin);
+        return (source.parent_path() / source.stem()).u8string() + export_.Extension();
+    }
     return (platform_.DocumentsDir() / fs::u8path(doc_.displayName).stem()).u8string() + export_.Extension();
 }
 
 // ---- Results ----
 
-std::optional<MainWindow::Anchor> MainWindow::ViewAnchor() const {
+std::optional<MainWindow::Anchor> MainWindow::ViewAnchor(bool byLine) const {
     if (pageTops_.empty()) return std::nullopt;
     // The first page whose bottom margin reaches below the top of the view.
     size_t i = 0;
@@ -1453,6 +1711,7 @@ std::optional<MainWindow::Anchor> MainWindow::ViewAnchor() const {
     Anchor anchor;
     anchor.page = static_cast<int>(i);
     anchor.fraction = pageHeights_[i] > 0 ? (previewOffset_ - pageTops_[i]) / pageHeights_[i] : 0;
+    if (byLine && previewOffset_ > kPageMargin) anchor.line = sourceMap_.LineOfPage(editor_.Buffer(), PageOfPreviewY(previewOffset_));
     return anchor;
 }
 
@@ -1533,28 +1792,37 @@ void MainWindow::OnPreview(PreviewReady ready) {
         return;
     }
     shownGeneration_ = ready.generation;
-    shownBuildMs_ = ready.ms;
-    if (ready.generation == requestedGeneration_) trace_.buildRequested = requestedAt_;
-    trace_.shown = std::chrono::steady_clock::now();
-    stats_ = ready.stats;
-    if (popup_.WikiLinks()) popup_.SetHeadings(std::move(ready.headings));
-    if (ready.themeFile == export_.themeFile) export_.themeError = std::move(ready.themeError);
-    if (ready.pdf) {
-        // Keep the view on the page at its top, at the same place within it.
-        if (!anchor_) anchor_ = ViewAnchor();
-        preview_->SetDocument(std::move(ready.pdf), ready.generation, ready.pageKeys);
+    if (!ready.layoutOnly) {
+        shownBuildMs_ = ready.ms;
+        if (ready.generation == requestedGeneration_) trace_.buildRequested = requestedAt_;
+        trace_.shown = std::chrono::steady_clock::now();
+        stats_ = ready.stats;
+        if (popup_.WikiLinks()) popup_.SetHeadings(std::move(ready.headings));
+        if (ready.themeFile == export_.themeFile) export_.themeError = std::move(ready.themeError);
+    }
+    if (ready.pdf || ready.layout) {
+        // Keep the view on the page at its top, at the same place within it; on the same line where the
+        // pages are others.
+        const bool sameFormat = ready.format == shownFormat_;
+        if (!anchor_) anchor_ = ViewAnchor(!sameFormat || ready.format == ExportFormat::Epub);
+        shownFormat_ = ready.format;
+        if (ready.pdf) preview_->SetDocument(std::move(ready.pdf), ready.generation, ready.pageKeys);
+        else flow_->SetLayout(std::move(ready.layout), std::move(ready.map), requestedRevision_);
         sourceMap_ = std::move(ready.sourceMap);
         // The anchor keeps the view first; the editor, when it leads, then sets it.
         if (syncScroll_ && leader_ == ScrollLeader::Editor) syncPreviewNow_ = true;
-        std::string status = "Preview: " + Count(ready.pages, "page") + " in " + FormatMs(ready.ms);
-        if (ready.missingCharacters > 0) status += "; " + Count(ready.missingCharacters, "character") + " missing";
-        if (ready.failedImages > 0) {
-            status += "; " + Count(ready.failedImages, "image") + " failed";
-            if (doc_.filePath.empty()) status += "; save the document to show its relative images";
+        if (!ready.layoutOnly) {
+            const char* const unit = ready.format == ExportFormat::Epub ? "chapter" : "page";
+            std::string status = "Preview: " + Count(ready.pages, unit) + " in " + FormatMs(ready.ms);
+            if (ready.missingCharacters > 0) status += "; " + Count(ready.missingCharacters, "character") + " missing";
+            if (ready.failedImages > 0) {
+                status += "; " + Count(ready.failedImages, "image") + " failed";
+                if (doc_.SourcePath().empty()) status += "; save the document to show its relative images";
+            }
+            SetStatus(std::move(status), StatusKind::Info, true);
         }
-        SetStatus(std::move(status), StatusKind::Info, true);
     } else {
-        SetStatus("Export failed: " + ready.error, StatusKind::Error, true);
+        SetStatus("Preview failed: " + ready.error, StatusKind::Error, true);
     }
     // Typed while it built: the next build starts now.
     MaybeStartPreview();

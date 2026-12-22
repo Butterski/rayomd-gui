@@ -5,6 +5,8 @@ list(APPEND RGUI_WIN32_SOURCES
     platform/win32/delay_load.cpp
     platform/win32/frame_pacer.cpp
     platform/win32/win32_window.cpp)
+list(APPEND RGUI_SMALL_SOURCES
+    platform/win32/win32_window.cpp)
 
 # System DLLs loaded on first use (delay_load.cpp): every call of these goes to its __wrap_.
 set(RGUI_WIN32_DELAY_LOADED

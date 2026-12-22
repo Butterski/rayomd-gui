@@ -6,7 +6,7 @@
 # seeds rgui-fuzz-seeds writes (made once per work dir) and the corpus a previous run left in
 # <work dir>/corpus/<harness>. Crashes, timeouts and OOMs go to <work dir>/artifacts/<harness>/;
 # the logs to <work dir>/logs/. Prints one line per harness: executions, coverage, corpus and
-# findings. Exits 1 when any harness found something.
+# findings. Exits 1 when any harness found something, or did not run.
 set -u
 if [ $# -lt 3 ]; then
     echo "usage: run_fuzzers.sh <fuzz build dir> <seconds> <work dir> [harness...]" >&2
@@ -17,7 +17,7 @@ seconds=$2
 work=$3
 shift 3
 source_dir=$(cd "$(dirname "$0")/../.." && pwd)
-harnesses=${*:-"pdf jpeg font theme fontconf settings markdown highlight xkb compose dbus wl_wire"}
+harnesses=${*:-"pdf jpeg font theme fontconf settings markdown highlight package picture css epub docx formula xkb compose dbus wl_wire"}
 
 mkdir -p "$work/logs"
 work=$(cd "$work" && pwd)
@@ -57,6 +57,11 @@ for harness in $harnesses; do
         status=1
         find "$artifacts" -type f | sed 's/^/    /'
         grep -m 3 -E 'ERROR|runtime error|fuzz invariant|SUMMARY' "$log" | sed 's/^/    /'
+    fi
+    # One that ran nothing found nothing either: a dictionary libFuzzer cannot read stops it at once.
+    if [ "${execs:-0}" -eq 0 ]; then
+        status=1
+        tail -n 5 "$log" | sed 's/^/    /'
     fi
 done
 exit $status

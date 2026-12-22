@@ -127,6 +127,35 @@ void TextEditor::Edit(size_t pos, size_t len, std::string_view bytes, Merge merg
     EnsureCaretVisible();
 }
 
+void TextEditor::ReplaceAll(std::vector<Replacement> replacements, size_t anchor, size_t caret) {
+    UndoGroup group;
+    group.caretBefore = caret_;
+    group.anchorBefore = anchor_;
+    // From the last to the first, so that no place moves before its turn.
+    for (size_t i = replacements.size(); i-- > 0;) {
+        Replacement& r = replacements[i];
+        if (r.pos > buffer_.Size()) continue;
+        r.len = std::min(r.len, buffer_.Size() - r.pos);
+        if (r.len == 0 && r.text.empty()) continue;
+        EditRecord record{r.pos, buffer_.Copy(r.pos, r.len), std::move(r.text)};
+        Apply(record.pos, record.removed.size(), record.inserted);
+        group.bytes += record.removed.size() + record.inserted.size() + sizeof(EditRecord);
+        group.edits.push_back(std::move(record));
+    }
+    EndGroup();
+    if (!group.edits.empty()) {
+        for (const UndoGroup& undone : redo_) undoBytes_ -= undone.bytes;
+        redo_.clear();
+        group.caretAfter = std::min(caret, buffer_.Size());
+        group.anchorAfter = std::min(anchor, buffer_.Size());
+        PushGroup(std::move(group));
+        TrimUndo();
+        lastMerge_ = Merge::None;
+        Changed();
+    }
+    Select(anchor, caret);
+}
+
 void TextEditor::PushGroup(UndoGroup group) {
     undoBytes_ += group.bytes;
     undo_.push_back(std::move(group));
