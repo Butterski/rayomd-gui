@@ -74,7 +74,7 @@ apps. 23 Omarchy themes are built in for other desktops.
 <td valign="top">
 
 ### Small
-A **2.1 MB** Linux download and a 2.5 MB Windows download, with the three viewers. No browser engine,
+A **2.1 MB** Linux download and a 2.7 MB Windows download, with the three viewers. No browser engine,
 toolkit or runtime to install.
 
 </td>
@@ -158,9 +158,9 @@ Windows and the tests: [Building](#building).
 
 | Package | Size, 2.0.0 | For |
 |---|---:|---|
-| `rayomd-gui-<version>-1-x86_64.pkg.tar.zst` | 2,190 KB | Omarchy and Arch Linux: `pacman -U` |
-| `rayomd-gui-<version>-linux-x64.tar.gz` | 2,120 KB | Linux with glibc 2.34 or newer: the program, its menu entry and icons |
-| `rayomd-gui-<version>-windows-x64.zip` | 2,420 KB | Windows x64: one `rayomd-gui.exe` |
+| `rayomd-gui-<version>-1-x86_64.pkg.tar.zst` | 2,202 KB | Omarchy and Arch Linux: `pacman -U` |
+| `rayomd-gui-<version>-linux-x64.tar.gz` | 2,140 KB | Linux with glibc 2.34 or newer: the program, its menu entry and icons |
+| `rayomd-gui-<version>-windows-x64.zip` | 2,663 KB | Windows x64: one `rayomd-gui.exe` |
 
 <p align="right"><a href="#readme-top">back to top ↑</a></p>
 
