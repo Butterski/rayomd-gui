@@ -259,6 +259,7 @@ RGUI_TEST("doc.css.browser_sheet") {
     CHECK_NEAR(none("code").size, 9.75, 1e-6);
     CHECK_NEAR(none("pre code").size, 9.75, 1e-6);
     CHECK_NEAR(Styled("code{font-family:monospace, monospace}")("code").size, 12, 1e-6);
+    CHECK_EQ(Styled("code{font-family:'\"A B\"', \"\", serif}")("code").family, "A B,serif");
 }
 
 RGUI_TEST("doc.css.hostile") {

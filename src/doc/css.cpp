@@ -856,11 +856,15 @@ std::string FamilyList(std::string_view text) {
             if (!name.empty() && (name.back() == '"' || name.back() == '\'')) name.remove_suffix(1);
             name = Trimmed(name);
         }
-        if (name.empty()) continue;
-        if (!list.empty()) list += ',';
+        // What a name cannot have goes, a quote too many as well; one of nothing else is none.
+        std::string clean;
         for (const char c : name) {
-            if (c != ',' && c != '\\') list += IsSpace(c) ? ' ' : c;
+            if (c != ',' && c != '\\' && c != '"') clean += IsSpace(c) ? ' ' : c;
         }
+        const std::string_view kept = Trimmed(clean);
+        if (kept.empty()) continue;
+        if (!list.empty()) list += ',';
+        list += kept;
     }
     return list;
 }
