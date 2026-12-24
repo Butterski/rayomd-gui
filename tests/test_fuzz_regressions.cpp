@@ -24,6 +24,7 @@ struct Harness {
 const Harness kHarnesses[] = {
     {"pdf", rgui::fuzz::FuzzPdf},
     {"jpeg", rgui::fuzz::FuzzJpeg},
+    {"color", rgui::fuzz::FuzzColor},
     {"font", rgui::fuzz::FuzzFont},
     {"theme", rgui::fuzz::FuzzTheme},
     {"fontconf", rgui::fuzz::FuzzFontconf},

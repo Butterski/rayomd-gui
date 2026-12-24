@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "pdf/filters.h"
+
+#include "core/pdf_read/filters.h"
+
+#include <algorithm>
+#include <limits>
+
+namespace rgui::pdf {
+namespace {
+
+namespace Filters = RayoPdf::Filters;
+using RayoPdf::StreamStatus;
+
+// Longer chains are no stream anybody writes.
+constexpr size_t kMaxFilters = 8;
+// What a byte that LZW gives costs, against one that Flate gives.
+constexpr uint64_t kLzwUnits = 4;
+
+bool Fail(std::string* reason, std::string what) {
+    if (reason) *reason = std::move(what);
+    return false;
+}
+
+ImageCodec CodecOf(std::string_view name) {
+    if (name == "DCTDecode" || name == "DCT") return ImageCodec::Dct;
+    if (name == "CCITTFaxDecode" || name == "CCF") return ImageCodec::Ccitt;
+    if (name == "JPXDecode") return ImageCodec::Jpx;
+    if (name == "JBIG2Decode") return ImageCodec::Jbig2;
+    return ImageCodec::None;
+}
+
+int IntOf(const PdfFile& file, const PdfValue& dict, std::string_view key, int fallback) {
+    const int64_t value = file.Get(dict, key).Int(fallback);
+    return static_cast<int>(std::clamp<int64_t>(value, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+}
+
+Filters::Params ReadParams(const PdfFile& file, const PdfValue& parms) {
+    Filters::Params out;
+    out.predictor = IntOf(file, parms, "Predictor", out.predictor);
+    out.colors = IntOf(file, parms, "Colors", out.colors);
+    out.bitsPerComponent = IntOf(file, parms, "BitsPerComponent", out.bitsPerComponent);
+    out.columns = IntOf(file, parms, "Columns", out.columns);
+    out.earlyChange = IntOf(file, parms, "EarlyChange", out.earlyChange);
+    return out;
+}
+
+// Undoes TIFF's predictor (2), each sample the difference to the one before it in its row; the
+// engine leaves it to images. False for a shape no image has.
+bool UndoTiffPredictor(const Filters::Params& params, std::string& data) {
+    const int bits = params.bitsPerComponent;
+    if (params.colors < 1 || params.colors > 32 || params.columns < 1 ||
+        (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16)) {
+        return false;
+    }
+    const size_t colors = static_cast<size_t>(params.colors), columns = static_cast<size_t>(params.columns);
+    const size_t samples = colors * columns, rowBytes = (samples * static_cast<size_t>(bits) + 7) / 8;
+    uint8_t* const bytes = reinterpret_cast<uint8_t*>(&data[0]);
+    for (size_t start = 0; start < data.size(); start += rowBytes) {
+        uint8_t* const row = bytes + start;
+        const size_t size = std::min(rowBytes, data.size() - start);
+        if (bits == 8) {
+            for (size_t i = colors; i < size; i++) row[i] = static_cast<uint8_t>(row[i] + row[i - colors]);
+        } else if (bits == 16) {
+            for (size_t i = 2 * colors; i + 1 < size; i += 2) {
+                const size_t left = i - 2 * colors;
+                const unsigned sum = ((row[i] + row[left]) << 8) + row[i + 1] + row[left + 1];
+                row[i] = static_cast<uint8_t>(sum >> 8);
+                row[i + 1] = static_cast<uint8_t>(sum);
+            }
+        } else {
+            const unsigned depth = static_cast<unsigned>(bits), mask = (1u << depth) - 1;
+            const auto shift = [&](size_t i) { return 8 - depth - static_cast<unsigned>(i * depth & 7); };
+            for (size_t i = colors; i < std::min(samples, size * 8 / depth); i++) {
+                const unsigned left = row[(i - colors) * depth >> 3] >> shift(i - colors);
+                uint8_t& byte = row[i * depth >> 3];
+                const unsigned sum = ((byte >> shift(i)) + left) & mask;
+                byte = static_cast<uint8_t>((byte & ~(mask << shift(i))) | sum << shift(i));
+            }
+        }
+    }
+    return true;
+}
+
+// One filter over `in`.
+bool Undo(Filters::Kind kind, Filters::Params params, std::string_view in, size_t limit, PageWork& work, std::string& out,
+          std::string* reason) {
+    const bool tiff = params.predictor == 2 && (kind == Filters::Kind::Flate || kind == Filters::Kind::Lzw);
+    if (tiff) params.predictor = 1;
+    if (kind == Filters::Kind::Lzw && limit > work.decode / kLzwUnits) limit = static_cast<size_t>(work.decode / kLzwUnits) + 1;
+    uint64_t units = work.decode;
+    const StreamStatus status = Filters::Decode(kind, params, in, out, limit, units);
+    if (!work.Decode(units + in.size() + (tiff ? out.size() : 0))) return Fail(reason, "budget");
+    if (status == StreamStatus::Corrupt && !in.empty()) return Fail(reason, "damaged");
+    return !tiff || UndoTiffPredictor(params, out) || Fail(reason, "damaged");
+}
+
+// `filters`, a name or an array of names, over the data `out` holds.
+bool UndoAll(const PdfFile& file, const PdfValue& filters, const PdfValue& parms, size_t limit, PageWork& work,
+             DecodedStream& out, std::string* reason) {
+    const bool list = filters.IsArray();
+    const size_t count = list ? filters.Array().size() : filters.IsNull() ? 0 : 1;
+    if (count > kMaxFilters) return Fail(reason, "filter:chain");
+    for (size_t i = 0; i < count; i++) {
+        const std::string_view name = (list ? file.Resolve(filters.Array()[i]) : filters).Name();
+        const PdfValue* own = &parms;
+        if (parms.IsArray()) own = i < parms.Array().size() ? &file.Resolve(parms.Array()[i]) : nullptr;
+        if (own && !own->IsDict()) own = nullptr;
+        out.codec = CodecOf(name);
+        if (out.codec != ImageCodec::None) {
+            out.parms = own;
+            return i + 1 == count || Fail(reason, "filter:chain");
+        }
+        const Filters::Kind kind = Filters::KindOf(name);
+        if (kind == Filters::Kind::Unknown || kind == Filters::Kind::Crypt) {
+            return Fail(reason, "filter:" + std::string(name.empty() ? std::string_view("?") : name));
+        }
+        auto decoded = std::make_shared<std::string>();
+        if (!Undo(kind, own ? ReadParams(file, *own) : Filters::Params(), out.data.bytes, limit, work, *decoded, reason)) {
+            return false;
+        }
+        out.data = {*decoded, decoded};
+    }
+    return true;
+}
+
+} // namespace
+
+bool DecodeStream(const PdfFile& file, const PdfValue& stream, size_t limit, PageWork& work, DecodedStream& out,
+                  std::string* reason) {
+    out = DecodedStream();
+    PdfRawStream raw;
+    if (!file.RawStream(stream, raw)) return Fail(reason, "stream");
+    static const PdfValue kNone{};
+    out.data.bytes = raw.data;
+    return UndoAll(file, raw.filter ? *raw.filter : kNone, raw.decodeParms ? *raw.decodeParms : kNone, limit, work, out, reason);
+}
+
+bool DecodeInline(const PdfFile& file, const PdfValue& dict, std::string_view data, size_t limit, PageWork& work,
+                  DecodedStream& out, std::string* reason) {
+    const auto either = [&](std::string_view full, std::string_view brief) -> const PdfValue& {
+        const PdfValue& value = file.Get(dict, full);
+        return value.IsNull() ? file.Get(dict, brief) : value;
+    };
+    out = DecodedStream();
+    out.data.bytes = data;
+    return UndoAll(file, either("Filter", "F"), either("DecodeParms", "DP"), limit, work, out, reason);
+}
+
+bool StreamCache::Load(const PdfFile& file, const PdfValue& entry, PageWork& work, PdfData& out, std::string* reason) {
+    DecodedStream decoded;
+    const PdfValue& stream = file.Resolve(entry);
+    const bool filtered = stream.IsStream() && !file.Get(stream, "Filter").IsNull();
+    PdfHash key;
+    if (filtered) {
+        key = file.ValueHash(entry);
+        if (auto found = cache_.Find(key)) {
+            out = {*found, found};
+            return true;
+        }
+    }
+    if (!DecodeStream(file, stream, kMaxContentBytes, work, decoded, reason)) return false;
+    if (decoded.codec != ImageCodec::None) return Fail(reason, "filter:image");
+    out = std::move(decoded.data);
+    if (filtered && out.owner) {
+        out.owner = cache_.Insert(key, out.owner, out.owner->capacity());
+        out.bytes = *out.owner;
+    }
+    return true;
+}
+
+StreamCache& SharedStreamCache() {
+    static StreamCache cache;
+    return cache;
+}
+
+} // namespace rgui::pdf

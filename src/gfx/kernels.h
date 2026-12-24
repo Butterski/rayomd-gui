@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The pixel and JPEG kernels. Every kernel's arithmetic is defined exactly, so the C++ scalar
 // reference and the x86-64 code (the assembly of gfx/x86_64/*.S, the intrinsics of
-// gfx/kernels_simd.cpp) produce the same bytes for every input.
+// gfx/kernels_simd.cpp and gfx/kernels_color.cpp) produce the same bytes for every input.
 // mul255(a, b) = (t + (t >> 8)) >> 8 with t = a * b + 128.
 //
 // accumulate_row: for i in [0, width): acc += cells[2i]; v = (acc << 9) - cells[2i+1] (int32,
@@ -28,6 +28,13 @@
 // transpose_pixels: dst[x * dstStride + y] = src[y * srcStride + x] for x in [0, w), y in [0, h); a negative
 //   stride, from the last row on, mirrors that side. The two do not overlap.
 // reverse_pixels: dst[i] = src[n - 1 - i] for i in [0, n). The two do not overlap.
+// rgb_to_bgra: dst[i] = 0xFF, src[3i], src[3i + 1], src[3i + 2] as 0xAARRGGBB. Reads 3n bytes.
+// cmyk_to_bgra: four inks a pixel, 0 to 255, as the colours of printing inks on paper, opaque. In
+//   unsigned 16-bit words, m(a, b) = (a b) >> 16 and mix(a, b, t) = a - m(a, t) + m(b, t): with
+//   t = 257 ink, per channel the eight solid colours of kInk (128 a level) are mixed by yellow,
+//   magenta and cyan into p, w = m(m(65535 - tc, 65535 - tm), 65535 - ty) is what the paper
+//   shows, q = m(p, 6554) + m(w, kBlack) the colour under full black, and the channel is
+//   (mix(p, q, tk) + 64) >> 7.
 #pragma once
 
 #include <cstddef>
@@ -47,6 +54,8 @@ void rgui_blend_mask_scalar(uint32_t* dst, size_t dstStride, const uint8_t* mask
 void rgui_transpose_pixels_scalar(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
                                   size_t h);
 void rgui_reverse_pixels_scalar(uint32_t* dst, const uint32_t* src, size_t n);
+void rgui_rgb_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n);
+void rgui_cmyk_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n);
 
 // The x86-64 assembly (gfx/x86_64/*.S): same signatures and results, any n including 0, any
 // pointer alignment. The avx2 variants need a CPU with AVX2.
@@ -60,7 +69,7 @@ void rgui_idct_islow_sse2(const int16_t* coefficients, uint8_t* out, size_t stri
 void rgui_ycc_to_bgra_sse2(const uint8_t* const* planes, uint32_t* dst, size_t n);
 void rgui_ycc_to_bgra_avx2(const uint8_t* const* planes, uint32_t* dst, size_t n);
 
-// The intrinsics (gfx/kernels_simd.cpp): same signatures and results, any n including 0, any
+// The intrinsics (gfx/kernels_simd.cpp, gfx/kernels_color.cpp): same signatures and results, any n including 0, any
 // pointer alignment. The avx2 variants need a CPU with AVX2.
 void rgui_bilinear_row_sse2(const uint32_t* rowA, const uint32_t* rowB, uint32_t wy1, const int32_t* xs,
                             const uint32_t* ws, size_t n, uint32_t* dst);
@@ -76,10 +85,22 @@ void rgui_transpose_pixels_avx2(const uint32_t* src, ptrdiff_t srcStride, uint32
                                 size_t h);
 void rgui_reverse_pixels_sse2(uint32_t* dst, const uint32_t* src, size_t n);
 void rgui_reverse_pixels_avx2(uint32_t* dst, const uint32_t* src, size_t n);
+void rgui_rgb_to_bgra_sse2(const uint8_t* src, uint32_t* dst, size_t n);
+void rgui_rgb_to_bgra_avx2(const uint8_t* src, uint32_t* dst, size_t n);
+void rgui_cmyk_to_bgra_sse2(const uint8_t* src, uint32_t* dst, size_t n);
+void rgui_cmyk_to_bgra_avx2(const uint8_t* src, uint32_t* dst, size_t n);
 
 } // extern "C"
 
 namespace rgui::gfx {
+
+// cmyk_to_bgra's constants, red, green and blue: the colours of solid inks as programs for print
+// show them, by cyan (4), magenta (2) and yellow (1), and what black adds to a tenth of paper.
+inline constexpr uint16_t kInk[3][8] = {
+    {255 * 128, 255 * 128, 236 * 128, 237 * 128, 0, 0, 46 * 128, 54 * 128},
+    {255 * 128, 242 * 128, 0, 28 * 128, 174 * 128, 166 * 128, 49 * 128, 54 * 128},
+    {255 * 128, 0, 140 * 128, 36 * 128, 239 * 128, 81 * 128, 146 * 128, 57 * 128}};
+inline constexpr uint16_t kBlack[3] = {1216, 704, 832};
 
 struct Kernels {
     uint32_t (*accumulateRow)(int32_t* cells, uint8_t* alpha, size_t width, uint32_t evenOdd);
@@ -93,6 +114,8 @@ struct Kernels {
     void (*transposePixels)(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
                             size_t h);
     void (*reversePixels)(uint32_t* dst, const uint32_t* src, size_t n);
+    void (*rgbToBgra)(const uint8_t* src, uint32_t* dst, size_t n);
+    void (*cmykToBgra)(const uint8_t* src, uint32_t* dst, size_t n);
     const char* isa;  // "scalar", "sse2" or "avx2"
 };
 

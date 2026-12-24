@@ -6,6 +6,7 @@ list(APPEND RGUI_TEST_SOURCES
     fuzz/harness_common.cpp
     fuzz/fuzz_pdf.cpp
     fuzz/fuzz_jpeg.cpp
+    fuzz/fuzz_color.cpp
     fuzz/fuzz_font.cpp
     fuzz/fuzz_theme.cpp
     fuzz/fuzz_fontconf.cpp

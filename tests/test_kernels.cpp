@@ -536,6 +536,61 @@ RGUI_TEST("kernels.ycc") {
     }
 }
 
+// ---- rgb_to_bgra, cmyk_to_bgra ----
+
+using SamplesFn = void (*)(const uint8_t*, uint32_t*, size_t);
+
+// `fn` against `reference` at every length and offset a loop may start and end at.
+void CheckSamples(const char* isa, SamplesFn fn, SamplesFn reference, size_t channels) {
+    Rng rng{0x2545F4914F6CDD1Dull};
+    for (int testCase = 0; testCase < kCases; testCase++) {
+        const size_t n = Length(rng, testCase);
+        std::vector<uint8_t> samples(n * channels + 1);
+        for (uint8_t& sample : samples) sample = rng.Byte();
+        Buffer src(rng, n * channels, rng.Below(32));
+        src.Put(samples.data(), n * channels);
+        std::vector<uint32_t> pixels(n + 1);
+        reference(samples.data(), pixels.data(), n);
+        Buffer dst(rng, n * 4, rng.Below(32));
+        Buffer expect = dst;
+        expect.Put(pixels.data(), n * 4);
+        fn(src.Data(), reinterpret_cast<uint32_t*>(dst.Data()), n);
+        if (!SameBytes(dst, expect)) {
+            Report(isa, testCase, "n " + std::to_string(n));
+            break;
+        }
+    }
+}
+
+RGUI_TEST("kernels.rgb") {
+    for (const auto& variant : Variants<SamplesFn>("kernels.rgb", rgui_rgb_to_bgra_sse2, rgui_rgb_to_bgra_avx2)) {
+        CheckSamples(variant.isa, variant.fn, rgui_rgb_to_bgra_scalar, 3);
+    }
+}
+
+RGUI_TEST("kernels.cmyk") {
+    for (const auto& variant : Variants<SamplesFn>("kernels.cmyk", rgui_cmyk_to_bgra_sse2, rgui_cmyk_to_bgra_avx2)) {
+        CheckSamples(variant.isa, variant.fn, rgui_cmyk_to_bgra_scalar, 4);
+        // Every magenta and yellow under 16 steps of cyan and of black.
+        std::vector<uint8_t> inks(4 << 16);
+        std::vector<uint32_t> expect(1 << 16), got(1 << 16);
+        for (uint32_t at = 0; at < 256; at++) {
+            for (uint32_t i = 0; i < (1u << 16); i++) {
+                inks[4 * i] = static_cast<uint8_t>((at & 15) * 17);
+                inks[4 * i + 1] = static_cast<uint8_t>(i >> 8);
+                inks[4 * i + 2] = static_cast<uint8_t>(i);
+                inks[4 * i + 3] = static_cast<uint8_t>((at >> 4) * 17);
+            }
+            rgui_cmyk_to_bgra_scalar(inks.data(), expect.data(), expect.size());
+            variant.fn(inks.data(), got.data(), got.size());
+            if (expect != got) {
+                Report(variant.isa, -1, "exhaustive, plane " + std::to_string(at));
+                break;
+            }
+        }
+    }
+}
+
 // ---- idct_islow ----
 
 // A dequantized block: full-range int16, only extremes, typical JPEG magnitudes, or DC only.

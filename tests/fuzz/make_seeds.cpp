@@ -2,7 +2,7 @@
 // rgui-fuzz-seeds <source dir> <out dir>: the starting corpus of every harness, in
 // <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few
 // export variants), the font programs embedded in them plus two system fonts, the JPEG test
-// data and the JPEGs inside the PDFs, the bundled Omarchy themes and the theme fixtures,
+// data and the JPEGs inside the PDFs, functions and colour spaces, the bundled Omarchy themes and the theme fixtures,
 // an EPUB and a DOCX the engine builds, EPUB chapters and style sheets, pictures of every type,
 // fontconfig files, a settings file, Markdown for the editor's helpers, DOCX bodies, the XKB keymaps and
 // Compose fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder, and Wayland
@@ -130,6 +130,25 @@ void Pdfs(const fs::path& source) {
             Extract("sourcesans", bytes);
         }
     }
+}
+
+// A function of each type, and colour spaces over them.
+void Colors() {
+    const auto stream = [](const std::string& entries, const std::string& data) {
+        return "<< " + entries + " /Length " + std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream";
+    };
+    const std::string linear = "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0 0.5 1] /N 1.7 >>";
+    const std::string sampled = stream("/FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Size [2 2] /BitsPerSample 8", "abcdefghijkl");
+    const std::string calculator = stream("/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]",
+                                          "{ 2 copy gt { exch } if dup 360 mul sin abs 3 1 roll 2 exp 0.5 add 3 -1 roll }");
+    Write("color", "exponential", linear);
+    Write("color", "sampled", sampled);
+    Write("color", "stitched", "<< /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 1 0] /Functions [2 0 R 2 0 R] >>\nendobj" + linear);
+    Write("color", "calculator", calculator);
+    Write("color", "separation", "[/Separation /Spot [/ICCBased 3 0 R] 2 0 R]\nendobj" + linear + "\nendobj" + stream("/N 3 /Alternate /DeviceRGB", ""));
+    Write("color", "device-n", "[/DeviceN [/A /B] [/Lab << /Range [-90 90 -90 90] >>] 2 0 R]\nendobj" + calculator);
+    Write("color", "indexed", "[/Indexed /DeviceCMYK 1 2 0 R]\nendobj" + stream("/Filter /ASCIIHexDecode", "00FF00FF FF00FF00>"));
+    Write("color", "filters", stream("/Filter [/A85 /LZW /RL] /DecodeParms [null << /EarlyChange 0 /Predictor 2 /Colors 3 >>]", "J..)6T`?p&~>"));
 }
 
 void Themes(const fs::path& source) {
@@ -526,6 +545,7 @@ int main(int argc, char** argv) {
         const std::string bytes = Read(font);
         if (!bytes.empty()) Write("font", fs::path(font).filename().string(), bytes);
     }
+    Colors();
     Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");

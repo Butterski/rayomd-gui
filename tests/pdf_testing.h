@@ -6,6 +6,7 @@
 #include "runner.h"
 
 #include "common/file_io.h"
+#include "core/flate.h"
 #include "pdf/renderer.h"
 #include "rayomd/tiny_pdf.h"
 #include "text/fontindex.h"
@@ -57,6 +58,14 @@ inline std::string LongMarkdown(int copies) {
     std::string out;
     for (int i = 0; i < copies; i++) out += tester + "\n\n";
     return out;
+}
+
+// `data` as a zlib stream (FlateDecode).
+inline std::string Compress(const std::string& data) {
+    std::vector<uint8_t> out(RayoMd::Flate::ZlibBound(data.size()));
+    RayoMd::Flate::Scratch scratch;
+    const size_t n = RayoMd::Flate::ZlibCompress(data, out.data(), scratch);
+    return std::string(reinterpret_cast<const char*>(out.data()), n);
 }
 
 // A stream object's body.

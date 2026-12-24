@@ -17,6 +17,7 @@ struct WorkBudget {
         Geometry,   // flattened segments and outline points
         Pixels,     // covered pixels
         Dashes,     // dashes of dashed strokes
+        Decode,     // what a job decodes, for budgets that count it (pdf/pagework.h)
     };
 
     static constexpr uint64_t kUnlimited = ~uint64_t(0);
