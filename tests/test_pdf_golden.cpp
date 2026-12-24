@@ -174,6 +174,12 @@ RGUI_TEST("pdf.golden") {
              return true;
          }},
         {"pdfua", "external/rayomd/tester.md", [](TinyPdf::PdfOptions& o) { return o.pdfua = true; }},
+        {"pdfua2", "external/rayomd/tester.md", [](TinyPdf::PdfOptions& o) { return o.pdfa = o.pdfua = o.pdfua2 = true; }},
+        {"blocks", "tests/corpus/blocks.md", none},
+        {"from-right", "tests/corpus/from_right.md", none},
+        {"from-right-pdfua", "tests/corpus/from_right.md", [](TinyPdf::PdfOptions& o) { return o.pdfua = true; }},
+        {"slides", "external/rayomd/docs/slides_marp.md", none},
+        {"long-page", "tests/corpus/blocks.md", [](TinyPdf::PdfOptions& o) { return o.pageSize.autoHeight = true; }},
         {"pdfa", "external/rayomd/tester.md", [](TinyPdf::PdfOptions& o) { return o.pdfa = true; }},
         {"toc-numbers", "external/rayomd/tester.md",
          [](TinyPdf::PdfOptions& o) {
