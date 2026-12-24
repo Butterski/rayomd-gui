@@ -100,8 +100,9 @@ public:
     void DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t color);
 
     // Clips: a rectangle intersects the current clip; a path is rasterized into an 8-bit mask
-    // over its bounds within the current clip, times any mask already there. PopClip restores
-    // what was before the matching push.
+    // over its bounds within the current clip, times any mask already there. A path that is an
+    // upright rectangle gives the same coverage without a mask, wherever its edges lie. PopClip
+    // restores what was before the matching push.
     void PushClipRect(RectI rect);
     void PushClipPath(const Path& path, const Matrix& m, FillRule rule);
     void PopClip();

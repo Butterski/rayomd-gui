@@ -372,8 +372,9 @@ RGUI_TEST("pdf.limits_dashes") {
 // masks at the page's mask limit.
 RGUI_TEST("pdf.limits_clip_stack") {
     const uint64_t page = 1200ull * 1200ull;
+    const std::string clip = "0.37 0.41 m 99.47 0.41 l 99.47 98.71 l 0.37 98.7 l h W n\n";  // no rectangle, quite
     std::string flat;
-    for (int i = 0; i < 300; i++) flat += "0.37 0.41 99.1 98.3 re W n\n";
+    for (int i = 0; i < 300; i++) flat += clip;
     flat += "0 0 1 rg 0 0 100 100 re f\n";
     // At 1200 px each clip rasterizes 1.2 M pixels: the page stops at its pixel limit, holding
     // one mask (300 before).
@@ -384,7 +385,7 @@ RGUI_TEST("pdf.limits_clip_stack") {
     CHECK(stats.maskBytes <= page);
     CHECK(ms < 1000 * kSlow);
     std::string few;
-    for (int i = 0; i < 30; i++) few += "0.37 0.41 99.1 98.3 re W n\n";
+    for (int i = 0; i < 30; i++) few += clip;
     few += "0 0 1 rg 0 0 100 100 re f\n";
     RenderStats small;
     const Image image = Render(PagePdf(few), 300, small, ms);
@@ -393,7 +394,7 @@ RGUI_TEST("pdf.limits_clip_stack") {
     CHECK((image.pixels[150 * 300] & 0xFFFFFF) == 0xFFFFFF);  // left of x = 0.37 pt
 
     std::string deep;
-    for (int i = 0; i < 100; i++) deep += "q 0.37 0.41 99.1 98.3 re W n\n";
+    for (int i = 0; i < 100; i++) deep += "q " + clip;
     deep += "0 0 1 rg 0 0 100 100 re f\n";
     for (int i = 0; i < 100; i++) deep += "Q\n";
     deep += "1 0 0 rg 0 0 100 100 re f\n";  // every clip restored
@@ -409,6 +410,18 @@ RGUI_TEST("pdf.limits_clip_stack") {
     CHECK(shallow.unknown.empty());  // q past 64 is ignored, so its clips go in place
     CHECK(shallow.maskBytes <= RenderLimits::kClipDepth * 300 * 300);
     CHECK((after.pixels[2] & 0xFFFFFF) == 0xFF0000);
+
+    // Word clips every run of its text to the page, whose edges fall between pixels: rectangles
+    // make no masks and cost no pixels.
+    std::string runs;
+    for (int i = 0; i < 3000; i++) runs += "q 0.37 0.41 99.1 98.3 re W n q 0.37 0.41 99.1 98.3 re W n 0 0 1 rg 50 50 1 1 re f Q Q\n";
+    RenderStats boxed;
+    Render(PagePdf(runs), 1200, boxed, ms);
+    Print("6000 rectangle clips", boxed, ms);
+    CHECK(boxed.unknown.empty());
+    CHECK_EQ(boxed.maskBytes, uint64_t(0));
+    CHECK(boxed.pixels <= 3000 * 14 * 14);
+    CHECK(ms < 200 * kSlow);
 
     // Two clips at one level: the intersection, as when they were pushed.
     RenderStats two;

@@ -18,9 +18,45 @@ namespace rgui::gfx {
 
 namespace {
 
+// How much of the pixels of `r` an upright rectangle covers. All rows between its first and its last are
+// alike, and so are the columns: nine values tell it, by first, between and last (a single row or column
+// is the first).
+struct Box {
+    RectI r;
+    uint8_t cover[3][3];
+
+    static int Part(int at, int first, int end) { return at == first ? 0 : at == end - 1 ? 2 : 1; }
+    uint8_t At(int x, int y) const { return cover[Part(y, r.y0, r.y1)][Part(x, r.x0, r.x1)]; }
+    // Whether it covers all of `part`, which lies in it.
+    bool Whole(const RectI& part) const {
+        for (const int y : {part.y0, part.y0 + 1, part.y1 - 1}) {
+            for (const int x : {part.x0, part.x0 + 1, part.x1 - 1}) {
+                if (x < part.x1 && y < part.y1 && At(x, y) != 255) return false;
+            }
+        }
+        return true;
+    }
+    // The part of it in `part`, times `other` there, which covers it too.
+    Box Times(const RectI& part, const Box* other) const {
+        Box out{part, {}};
+        for (int row = 0; row < 3; ++row) {
+            for (int column = 0; column < 3; ++column) {
+                const int y = row == 0 ? part.y0 : row == 1 ? part.y0 + 1 : part.y1 - 1;
+                const int x = column == 0 ? part.x0 : column == 1 ? part.x0 + 1 : part.x1 - 1;
+                if (x >= part.x1 || y >= part.y1) continue;  // no such row or column
+                const uint8_t own = At(x, y);
+                out.cover[row][column] = other ? static_cast<uint8_t>(Mul255(own, other->At(x, y))) : own;
+            }
+        }
+        return out;
+    }
+};
+
 struct ClipState {
     RectI rect;
-    int mask;  // index into Impl::masks, -1 for none
+    int mask = -1;       // index into Impl::masks, -1 for none
+    bool boxed = false;  // `box`, which has all of `rect`, does not cover all of it
+    Box box{};
 };
 
 struct MaskBuffer {
@@ -96,16 +132,13 @@ inline int RunEnd(const uint8_t* c, int i, int n, uint8_t v) {
     return i;
 }
 
-// Mul255 of 16 byte pairs: t = a b + 128 is at most 65,153 and t + (t >> 8) at most 65,407,
-// both exact in 16-bit lanes.
+// Mul255 of 16 byte pairs: with t = a b + 128, (t + (t >> 8)) >> 8 is (257 t) >> 16.
 inline __m128i Mul255x16(__m128i a, __m128i b) {
     const __m128i zero = _mm_setzero_si128();
-    const __m128i half = _mm_set1_epi16(128);
-    __m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(a, zero), _mm_unpacklo_epi8(b, zero)), half);
-    __m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(a, zero), _mm_unpackhi_epi8(b, zero)), half);
-    lo = _mm_srli_epi16(_mm_add_epi16(lo, _mm_srli_epi16(lo, 8)), 8);
-    hi = _mm_srli_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, 8)), 8);
-    return _mm_packus_epi16(lo, hi);
+    const __m128i half = _mm_set1_epi16(128), up = _mm_set1_epi16(257);
+    const __m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(a, zero), _mm_unpacklo_epi8(b, zero)), half);
+    const __m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(a, zero), _mm_unpackhi_epi8(b, zero)), half);
+    return _mm_packus_epi16(_mm_mulhi_epu16(lo, up), _mm_mulhi_epu16(hi, up));
 }
 
 // out[i] = Mul255(a[i], b[i]) for i in [0, n); out may be a.
@@ -142,6 +175,52 @@ inline void MulRowBy(const uint8_t* a, uint8_t k, uint8_t* out, int n) {
     for (; i < n; ++i) out[i] = static_cast<uint8_t>(Mul255(a[i], k));
 }
 
+// The coverage of a path that is an upright rectangle under `m`, over the pixels of `clip` it touches, as
+// the rasterizer gives it to the byte: false for any other path. `out.r` is empty when it covers none.
+bool UprightBox(const Path& path, const Matrix& m, const RectI& clip, Box& out) {
+    const std::vector<Verb>& verbs = path.Verbs();
+    if (verbs.size() < 4 || verbs.size() > 5 || path.Points().size() != 4 || verbs[0] != Verb::MoveTo ||
+        verbs[1] != Verb::LineTo || verbs[2] != Verb::LineTo || verbs[3] != Verb::LineTo ||
+        (verbs.size() == 5 && verbs[4] != Verb::Close) || clip.Empty()) {
+        return false;
+    }
+    // The corners in 24.8 from the clip's, within it, the rasterizer's rounding.
+    const int64_t right = int64_t(clip.Width()) << 8, bottom = int64_t(clip.Height()) << 8;
+    int64_t x[4], y[4];
+    for (size_t i = 0; i < 4; ++i) {
+        double px = 0, py = 0;
+        m.Apply(path.Points()[i].x, path.Points()[i].y, px, py);
+        px = static_cast<float>(px) - static_cast<double>(clip.x0);
+        py = static_cast<float>(py) - static_cast<double>(clip.y0);
+        if (!(px > -1e30 && px < 1e30 && py > -1e30 && py < 1e30)) return false;
+        x[i] = RayoMd::ExactMath::LlRound(std::clamp(px, 0.0, static_cast<double>(clip.Width())) * 256);
+        y[i] = RayoMd::ExactMath::LlRound(std::clamp(py, 0.0, static_cast<double>(clip.Height())) * 256);
+    }
+    // The sides from a corner with an even number are upright, or those from one with an odd one.
+    const size_t side = x[0] == x[1] && x[2] == x[3] && y[1] == y[2] && y[3] == y[0] ? 0 : 1;
+    if (side == 1 && !(x[1] == x[2] && x[3] == x[0] && y[0] == y[1] && y[2] == y[3])) return false;
+    const size_t left = x[side] <= x[side + 2] ? side : side + 2;
+    const int64_t x0 = x[left], x1 = std::max(x[side], x[side + 2]), top = std::min(y[0], y[2]), end = std::max(y[0], y[2]);
+    out.r = {};
+    if (x0 == x1 || top == end || x0 == right || top == bottom) return true;
+    out.r = {clip.x0 + static_cast<int>(x0 >> 8), clip.y0 + static_cast<int>(top >> 8), clip.x0 + static_cast<int>((x1 + 255) >> 8),
+             clip.y0 + static_cast<int>((end + 255) >> 8)};
+    // Of an outline whose left side runs downwards the rasterizer rounds the coverage down, else up.
+    const bool down = y[left] < y[(left + 1) & 3];
+    const auto covered = [](int64_t from, int64_t to, int64_t pixel) {
+        return std::max<int64_t>(std::min(to, (pixel + 1) << 8) - std::max(from, pixel << 8), 0);
+    };
+    for (int row = 0; row < 3; ++row) {
+        const int64_t high = row == 1 ? 256 : covered(top, end, row == 0 ? top >> 8 : (end - 1) >> 8);
+        for (int column = 0; column < 3; ++column) {
+            const int64_t wide = column == 1 ? 256 : covered(x0, x1, column == 0 ? x0 >> 8 : (x1 - 1) >> 8);
+            const int64_t area = (high * wide + (down ? 0 : 255)) >> 8;
+            out.cover[row][column] = static_cast<uint8_t>(std::min<int64_t>(area, 255));
+        }
+    }
+    return true;
+}
+
 // p[0..n) = v.
 inline void FillRun(uint32_t* p, size_t n, uint32_t v) {
     const __m128i four = _mm_set1_epi32(static_cast<int>(v));
@@ -158,7 +237,7 @@ inline void FillRun(uint32_t* p, size_t n, uint32_t v) {
 struct Canvas::Impl {
     Surface target{};
     int top = 0;                 // the device row of the target's first row
-    std::vector<ClipState> clips{{RectI{}, -1}};
+    std::vector<ClipState> clips{1};
     std::vector<MaskBuffer> masks;
     size_t maskDepth = 0;
     MaskBuffer spare;            // IntersectClipPath's new mask, swapped with the one it replaces
@@ -174,7 +253,7 @@ struct Canvas::Impl {
     struct Run {
         int at;
         int n;
-        bool fill;  // stored, else blended
+        bool fill;  // FillOver, else blended
     };
     std::vector<Run> runs;  // SolidRows'
     const Kernels& k = ActiveKernels();
@@ -190,9 +269,13 @@ struct Canvas::Impl {
     bool Spend(uint64_t pixels) { return !budget || budget->Take(budget->pixels, pixels, WorkBudget::Stop::Pixels); }
     static uint64_t Area(const RectI& r) { return static_cast<uint64_t>(r.Width()) * static_cast<uint64_t>(r.Height()); }
 
-    // Rasterizes `path` into `mask` over the part of `rect` it touches, times the mask `old`
-    // (index into masks, -1 for none) there; false (mask untouched) when it touches nothing.
-    bool RasterMask(const Path& path, const Matrix& m, FillRule rule, RectI rect, int old, MaskBuffer& mask);
+    // Rasterizes `path` into `mask` over the part of the clip it touches, times what the clip has of
+    // it; false (mask untouched) when it touches nothing.
+    bool RasterMask(const Path& path, const Matrix& m, FillRule rule, MaskBuffer& mask);
+    // Whether the clip takes nothing from `r`, which lies in its rectangle.
+    bool Clear(const RectI& r) const { return Clip().mask < 0 && (!Clip().boxed || Clip().box.Whole(r)); }
+    // Narrows `state` to `box`, which lies in its rectangle.
+    static void Narrow(ClipState& state, const Box& box);
 
     void Reserve(size_t n) {
         if (cov.size() < n) {
@@ -205,27 +288,47 @@ struct Canvas::Impl {
     // The coverage of a span in the clip, times the clip mask's row there when there is one.
     const uint8_t* Masked(const uint8_t* alpha, int y, int x0, int w) {
         const ClipState& c = Clip();
-        if (c.mask < 0) return alpha;
-        const MaskBuffer& m = masks[static_cast<size_t>(c.mask)];
-        const uint8_t* row = m.alpha.data() + static_cast<ptrdiff_t>(y - m.bounds.y0) * m.bounds.Width() +
-                             (x0 - m.bounds.x0);
-        uint8_t* out = cov.data();
-        MulRow(alpha, row, out, w);
+        if (c.mask >= 0) {
+            MulRow(alpha, MaskRow(c.mask, y, x0), cov.data(), w);
+            alpha = cov.data();
+        }
+        return c.boxed ? Boxed(c.box, alpha, y, x0, w, cov.data()) : alpha;
+    }
+
+    const uint8_t* MaskRow(int mask, int y, int x0) const {
+        const MaskBuffer& m = masks[static_cast<size_t>(mask)];
+        return m.alpha.data() + static_cast<ptrdiff_t>(y - m.bounds.y0) * m.bounds.Width() + (x0 - m.bounds.x0);
+    }
+
+    // alpha[0..w) times what `box` covers of the pixels from x0 on in row y: `alpha` itself where it
+    // covers all, else in `out`, which may be alpha.
+    static const uint8_t* Boxed(const Box& box, const uint8_t* alpha, int y, int x0, int w, uint8_t* out) {
+        const uint8_t* const cover = box.cover[Box::Part(y, box.r.y0, box.r.y1)];
+        const uint8_t first = box.At(x0, y), last = box.At(x0 + w - 1, y);
+        if (first == 255 && last == 255 && (cover[1] == 255 || w <= 2)) return alpha;
+        const uint8_t left = alpha[0], right = alpha[w - 1];
+        if (cover[1] != 255) {
+            MulRowBy(alpha, cover[1], out, w);
+        } else if (out != alpha) {
+            std::memcpy(out, alpha, static_cast<size_t>(w));
+        }
+        out[0] = static_cast<uint8_t>(Mul255(left, first));
+        out[w - 1] = static_cast<uint8_t>(Mul255(right, last));
         return out;
     }
 
     uint32_t* Dst(int y, int x) const { return target.Row(y - top) + x; }
 
-    // The runs of a row of `color` under coverage c[0..w): runs of 16 or more zeros are skipped
-    // and, for an opaque colour, runs as long of full coverage are stored (fill(start, n)); the
-    // rest is blended (blend(start, n)). Stores and skips give the bytes blend_solid gives there.
+    // The runs of a row of a colour under coverage c[0..w): runs of 16 or more zeros are skipped,
+    // runs as long of full coverage are filled (fill(start, n): FillOver); the rest is blended
+    // (blend(start, n)). Fills and skips give the bytes blend_solid gives there.
     template <typename Blend, typename Fill>
-    static void SolidRuns(int w, const uint8_t* c, bool opaque, Blend&& blend, Fill&& fill) {
+    static void SolidRuns(int w, const uint8_t* c, Blend&& blend, Fill&& fill) {
         constexpr int kMinRun = 16;
         int start = 0;
         int i = 0;
         for (;;) {
-            i = NextStop(c, i, w, opaque);
+            i = NextStop(c, i, w, true);
             if (i >= w) break;
             const uint8_t v = c[i];
             const int end = RunEnd(c, i + 1, w, v);
@@ -239,26 +342,34 @@ struct Canvas::Impl {
         if (w > start) blend(start, w - start);
     }
 
+    // p[0..n) under full coverage of `color`: stored when it is opaque.
+    void FillOver(uint32_t* p, size_t n, uint32_t color) const {
+        if ((color >> 24) == 255) {
+            FillRun(p, n, color);
+        } else {
+            k.blendOver(p, n, color);
+        }
+    }
+
     // One row of `color` under coverage c[0..w).
     void SolidRow(int y, int x0, int w, const uint8_t* c, uint32_t color) const {
         uint32_t* dst = Dst(y, x0);
         SolidRuns(
-            w, c, (color >> 24) == 255,
-            [&](int at, int n) { k.blendSolid(dst + at, c + at, static_cast<size_t>(n), color); },
-            [&](int at, int n) { FillRun(dst + at, static_cast<size_t>(n), color); });
+            w, c, [&](int at, int n) { k.blendSolid(dst + at, c + at, static_cast<size_t>(n), color); },
+            [&](int at, int n) { FillOver(dst + at, static_cast<size_t>(n), color); });
     }
 
     // Rows y .. y + count - 1 of `color` under the same coverage c[0..w): its runs found once.
     void SolidRows(int y, int count, int x0, int w, const uint8_t* c, uint32_t color) {
         runs.clear();
         SolidRuns(
-            w, c, (color >> 24) == 255, [&](int at, int n) { runs.push_back({at, n, false}); },
+            w, c, [&](int at, int n) { runs.push_back({at, n, false}); },
             [&](int at, int n) { runs.push_back({at, n, true}); });
         for (int row = y; row < y + count; ++row) {
             uint32_t* dst = Dst(row, x0);
             for (const Run& run : runs) {
                 if (run.fill) {
-                    FillRun(dst + run.at, static_cast<size_t>(run.n), color);
+                    FillOver(dst + run.at, static_cast<size_t>(run.n), color);
                 } else {
                     k.blendSolid(dst + run.at, c + run.at, static_cast<size_t>(run.n), color);
                 }
@@ -303,10 +414,10 @@ struct Canvas::Impl::SolidSink final : SpanSink {
         c.SolidRow(y, x0, w, c.Masked(alpha, y, x0, w), color);
     }
     void Rows(int y, int count, int x0, int w, const uint8_t* alpha) override {
-        if (c.Clip().mask >= 0) {
-            SpanSink::Rows(y, count, x0, w, alpha);  // the mask differs from row to row
-        } else {
+        if (c.Clear({x0, y, x0 + w, y + count})) {
             c.SolidRows(y, count, x0, w, alpha, color);
+        } else {
+            SpanSink::Rows(y, count, x0, w, alpha);  // the clip differs from row to row
         }
     }
     bool Splittable() const override { return true; }
@@ -564,7 +675,8 @@ void Canvas::SetTarget(const Surface& target, int top) {
     const bool valid = target.pixels != nullptr && target.width > 0 && target.height > 0 && target.stride >= target.width &&
                        top >= 0 && top <= std::numeric_limits<int>::max() - target.height;
     c.top = valid ? top : 0;
-    c.clips.assign(1, ClipState{valid ? RectI{0, top, target.width, top + target.height} : RectI{}, -1});
+    c.clips.assign(1, ClipState());
+    if (valid) c.clips.front().rect = {0, top, target.width, top + target.height};
     c.maskDepth = 0;
     if (valid) c.Reserve(static_cast<size_t>(target.width));
 }
@@ -586,16 +698,12 @@ void Canvas::FillRect(RectI rect, uint32_t color) {
     const RectI r = rect.Intersect(c.Clip().rect);
     if (r.Empty() || !c.Spend(Impl::Area(r))) return;
     const size_t w = static_cast<size_t>(r.Width());
-    if (c.Clip().mask >= 0) {
-        for (int y = r.y0; y < r.y1; ++y) {
-            c.SolidRow(y, r.x0, r.Width(), c.Masked(c.full.data(), y, r.x0, r.Width()), color);
-        }
-    } else if ((color >> 24) == 255) {
-        for (int y = r.y0; y < r.y1; ++y) FillRun(c.Dst(y, r.x0), w, color);
-    } else {
-        // One row of full coverage for every row.
-        c.k.blendMask(c.Dst(r.y0, r.x0), static_cast<size_t>(c.target.stride), c.full.data(), 0, w,
-                      static_cast<size_t>(r.Height()), color);
+    if (c.Clear(r)) {
+        for (int y = r.y0; y < r.y1; ++y) c.FillOver(c.Dst(y, r.x0), w, color);
+        return;
+    }
+    for (int y = r.y0; y < r.y1; ++y) {
+        c.SolidRow(y, r.x0, r.Width(), c.Masked(c.full.data(), y, r.x0, r.Width()), color);
     }
 }
 
@@ -650,7 +758,7 @@ void Canvas::DrawImage(const Image& image, const Matrix& unitSquareToDevice, uin
     const Matrix& m = unitSquareToDevice;
     // An opaque image at an integer translation and scale 1: rows copied as they are.
     RectI copied;
-    if (c.Clip().mask < 0 && CopiedImageRect(image, m, opacity, copied)) {
+    if (CopiedImageRect(image, m, opacity, copied) && c.Clear(copied.Intersect(clip))) {
         const RectI r = copied.Intersect(clip);
         if (r.Empty() || !c.Spend(Impl::Area(r))) return;
         for (int y = r.y0; y < r.y1; ++y) {
@@ -723,7 +831,7 @@ void Canvas::DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t colo
     const RectI r = dst.Intersect(c.Clip().rect);
     if (r.Empty() || !c.Spend(Impl::Area(r))) return;
     const uint8_t* first = alpha + static_cast<ptrdiff_t>(r.y0 - dst.y0) * stride + (r.x0 - dst.x0);
-    if (c.Clip().mask < 0) {
+    if (c.Clear(r)) {
         // The rectangle at once: the kernel's setup once, not per row.
         c.k.blendMask(c.Dst(r.y0, r.x0), static_cast<size_t>(c.target.stride), first, static_cast<size_t>(stride),
                       static_cast<size_t>(r.Width()), static_cast<size_t>(r.Height()), color);
@@ -737,42 +845,53 @@ void Canvas::DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t colo
 
 void Canvas::PushClipRect(RectI rect) {
     Impl& c = *impl_;
-    const ClipState top = c.Clip();
-    c.clips.push_back({rect.Intersect(top.rect), top.mask});
+    c.clips.push_back(c.Clip());
+    c.clips.back().rect = rect.Intersect(c.Clip().rect);
 }
 
-bool Canvas::Impl::RasterMask(const Path& path, const Matrix& m, FillRule rule, RectI rect, int old, MaskBuffer& mask) {
+bool Canvas::Impl::RasterMask(const Path& path, const Matrix& m, FillRule rule, MaskBuffer& mask) {
     if (Stopped()) return false;
-    raster.Reset(rect);
+    const ClipState& old = Clip();
+    raster.Reset(old.rect);
     raster.AddPath(path, m);
-    const RectI bounds = raster.Bounds().Intersect(rect);
+    const RectI bounds = raster.Bounds().Intersect(old.rect);
     if (bounds.Empty() || !Spend(Area(bounds))) return false;
     mask.bounds = bounds;
     mask.alpha.assign(static_cast<size_t>(bounds.Width()) * static_cast<size_t>(bounds.Height()), 0);
     MaskSink sink(mask);
     raster.Sweep(rule, sink);
-    if (old >= 0) {
-        const MaskBuffer& o = masks[static_cast<size_t>(old)];
-        for (int y = bounds.y0; y < bounds.y1; ++y) {
-            uint8_t* row = mask.alpha.data() + static_cast<ptrdiff_t>(y - bounds.y0) * bounds.Width();
-            const uint8_t* prev = o.alpha.data() + static_cast<ptrdiff_t>(y - o.bounds.y0) * o.bounds.Width() +
-                                  (bounds.x0 - o.bounds.x0);
-            MulRow(row, prev, row, bounds.Width());
-        }
+    for (int y = bounds.y0; y < bounds.y1 && (old.mask >= 0 || old.boxed); ++y) {
+        uint8_t* row = mask.alpha.data() + static_cast<ptrdiff_t>(y - bounds.y0) * bounds.Width();
+        if (old.mask >= 0) MulRow(row, MaskRow(old.mask, y, bounds.x0), row, bounds.Width());
+        if (old.boxed) Boxed(old.box, row, y, bounds.x0, bounds.Width(), row);
     }
     return true;
 }
 
+void Canvas::Impl::Narrow(ClipState& state, const Box& box) {
+    state.rect = box.r;
+    if (box.r.Empty()) return;
+    state.box = box.Times(box.r, state.boxed ? &state.box : nullptr);
+    state.boxed = !state.box.Whole(box.r);
+}
+
 void Canvas::PushClipPath(const Path& path, const Matrix& m, FillRule rule) {
     Impl& c = *impl_;
-    const ClipState top = c.Clip();
-    if (c.maskDepth == c.masks.size()) c.masks.emplace_back();
-    if (!c.RasterMask(path, m, rule, top.rect, top.mask, c.masks[c.maskDepth])) {
-        c.clips.push_back({RectI{}, top.mask});
+    Box box;
+    if (!c.Stopped() && UprightBox(path, m, c.Clip().rect, box)) {
+        c.clips.push_back(c.Clip());
+        Impl::Narrow(c.clips.back(), box);
         return;
     }
-    c.clips.push_back({c.masks[c.maskDepth].bounds, static_cast<int>(c.maskDepth)});
-    ++c.maskDepth;
+    if (c.maskDepth == c.masks.size()) c.masks.emplace_back();
+    ClipState state;
+    state.mask = c.Clip().mask;
+    if (c.RasterMask(path, m, rule, c.masks[c.maskDepth])) {
+        state.rect = c.masks[c.maskDepth].bounds;
+        state.mask = static_cast<int>(c.maskDepth);
+        ++c.maskDepth;
+    }
+    c.clips.push_back(state);
 }
 
 void Canvas::PopClip() {
@@ -799,17 +918,22 @@ void Canvas::IntersectClipPath(const Path& path, const Matrix& m, FillRule rule)
         PushClipPath(path, m, rule);
         return;
     }
-    const int below = c.clips[c.clips.size() - 2].mask;
-    const int current = c.clips.back().mask;
-    const bool owns = current >= 0 && current != below;
+    ClipState& top = c.clips.back();
+    Box box;
+    if (!c.Stopped() && UprightBox(path, m, top.rect, box)) {
+        Impl::Narrow(top, box);
+        return;
+    }
+    const int current = top.mask;
+    const bool owns = current >= 0 && current != c.clips[c.clips.size() - 2].mask;
     if (!owns && c.maskDepth == c.masks.size()) c.masks.emplace_back();
     MaskBuffer& fresh = owns ? c.spare : c.masks[c.maskDepth];
-    ClipState& top = c.clips.back();
-    if (!c.RasterMask(path, m, rule, top.rect, current, fresh)) {
+    if (!c.RasterMask(path, m, rule, fresh)) {
         top.rect = RectI{};  // keeps its mask, so PopClip still finds it
         return;
     }
     top.rect = fresh.bounds;
+    top.boxed = false;
     if (owns) {
         std::swap(c.masks[static_cast<size_t>(current)], c.spare);
     } else {

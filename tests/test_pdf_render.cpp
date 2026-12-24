@@ -153,6 +153,11 @@ RGUI_TEST("pdf.render_fill_clip") {
 }
 
 RGUI_TEST("pdf.render_strokes") {
+    // A line thinner than a pixel is a pixel wide, whatever the scale it is thin by.
+    const Image hair = Render(PagePdf("0 0 0 RG 0.05 w 0 50.5 m 100 50.5 l S q 0.1 0 0 0.1 0 0 cm 2 w 0 205 m 1000 205 l S Q"), 100);
+    CHECK(Near(At(hair, 50, 49), {0, 0, 0}, 3));
+    CHECK(Near(At(hair, 50, 48), {255, 255, 255}));
+    CHECK(Near(At(hair, 50, 79), {0, 0, 0}, 3));
     // A 4-unit line along y = 10 dashed 10 on, 10 off.
     const Image dashed = Render(PagePdf("0 0 0 RG 4 w [10 10] 0 d 0 10 m 100 10 l S", "<< >>", 100, 20), 100);
     CHECK(Near(At(dashed, 5, 10), {0, 0, 0}));
@@ -323,6 +328,10 @@ RGUI_TEST("pdf.render_text") {
     CHECK_EQ(rotated.second.glyphOutlines, uint32_t(1));
     const size_t turned = DarkPixels(rotated.first);
     CHECK(turned * 100 > filled * 85 && turned * 100 < filled * 115);
+    // Scales a little apart, as a page placed by rounded numbers has them, stay in the glyph cache.
+    const auto uneven = text("1.0002 0 0 0.9999 10 30 Tm (H) Tj");
+    CHECK_EQ(uneven.second.glyphOutlines, uint32_t(0));
+    CHECK_EQ(text("1.01 0 0 1 10 30 Tm (H) Tj").second.glyphOutlines, uint32_t(1));
     // Advances: Helvetica's H is 722/1000 em, plus Tc, plus Tw after a space only, times Tz.
     CHECK(text("(HH) Tj").first.pixels == text("(H) Tj 28.88 0 Td (H) Tj").first.pixels);
     CHECK(text("5 Tc (HH) Tj").first.pixels == text("(H) Tj 33.88 0 Td (H) Tj").first.pixels);

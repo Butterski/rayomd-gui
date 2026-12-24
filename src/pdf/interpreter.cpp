@@ -143,7 +143,12 @@ __attribute__((noinline)) void Interpreter::NotePath(bool stroke) {
         y1 = std::max(y1, y);
     }
     if (y0 > y1) return;  // no points
-    const double reach = stroke ? gfx::StrokeReach(m, gs_.line) : 0;
+    double reach = 0;
+    if (stroke) {
+        gfx::StrokeStyle thinnest = gs_.line;  // what Stroke may make of it
+        thinnest.width = 0;
+        reach = std::max(gfx::StrokeReach(m, gs_.line), gfx::StrokeReach(m, thinnest));
+    }
     NoteRows(y0 - reach, y1 + reach);
 }
 
@@ -259,50 +264,14 @@ void Interpreter::Clip(const gfx::Path& path, gfx::FillRule rule) {
         stats_.AddUnknown("clip-depth");
         inPlace = true;
     }
-    RectI rect;
-    const bool isRect = PixelRect(path, rect);
     if (inPlace) {
-        if (isRect) {
-            canvas_.IntersectClipRect(rect);
-        } else {
-            canvas_.IntersectClipPath(path, gs_.ctm, rule);
-        }
+        canvas_.IntersectClipPath(path, gs_.ctm, rule);
     } else {
-        if (isRect) {
-            canvas_.PushClipRect(rect);
-        } else {
-            canvas_.PushClipPath(path, gs_.ctm, rule);
-        }
+        canvas_.PushClipPath(path, gs_.ctm, rule);
         clipDepth_++;
     }
     gs_.clips = clipDepth_;
     stats_.maskBytes = std::max<uint64_t>(stats_.maskBytes, canvas_.MaskBytes());
-}
-
-// A rectangle path whose device corners fall on whole pixels: a rectangle clip, no mask.
-bool Interpreter::PixelRect(const gfx::Path& path, RectI& out) const {
-    const auto& verbs = path.Verbs();
-    const auto& pts = path.Points();
-    if (verbs.size() != 5 || verbs[0] != gfx::Verb::MoveTo || verbs[4] != gfx::Verb::Close) return false;
-    for (int i = 1; i < 4; i++) {
-        if (verbs[static_cast<size_t>(i)] != gfx::Verb::LineTo) return false;
-    }
-    double x[4], y[4];
-    for (int i = 0; i < 4; i++) {
-        gs_.ctm.Apply(pts[static_cast<size_t>(i)].x, pts[static_cast<size_t>(i)].y, x[i], y[i]);
-        if (!(x[i] > -1e7 && x[i] < 1e7 && y[i] > -1e7 && y[i] < 1e7)) return false;
-        if (x[i] != Floor(x[i]) || y[i] != Floor(y[i])) return false;
-    }
-    // Axis-aligned: consecutive corners share an x or a y, alternately.
-    const bool startsHorizontal = y[0] == y[1];
-    for (int i = 0; i < 4; i++) {
-        const int j = (i + 1) & 3;
-        const bool horizontal = ((i & 1) == 0) == startsHorizontal;
-        if (horizontal ? y[i] != y[j] : x[i] != x[j]) return false;
-    }
-    out = {static_cast<int>(std::min({x[0], x[1], x[2], x[3]})), static_cast<int>(std::min({y[0], y[1], y[2], y[3]})),
-           static_cast<int>(std::max({x[0], x[1], x[2], x[3]})), static_cast<int>(std::max({y[0], y[1], y[2], y[3]}))};
-    return true;
 }
 
 void Interpreter::SetDash(const PdfValue& array, double phase) {
@@ -401,11 +370,22 @@ void Interpreter::SetColorComponents(Ink& ink, const Operands& ops) {
 
 // ---- paths ---------------------------------------------------------------------------
 
+// Strokes `path` (user space) with the current line. One thinner than a pixel is drawn as thin as lines
+// get, which is a pixel, as other viewers do: it would only fade.
+void Interpreter::Stroke(const gfx::Path& path) {
+    const Matrix& m = gs_.ctm;
+    const double area = m.a * m.d - m.b * m.c;
+    const float width = gs_.line.width;
+    if (width * width * (area < 0 ? -area : area) < 1) gs_.line.width = 0;
+    canvas_.StrokePath(path, m, gs_.line, gs_.stroke.Paint());
+    gs_.line.width = width;
+}
+
 void Interpreter::Paint(bool close, bool fill, gfx::FillRule rule, bool stroke) {
     if (close) path_.Close();
     if (fill_ && (fill || stroke) && !open_.empty()) NotePath(stroke);
     if (fill && gs_.fill.Paints()) canvas_.FillPath(path_, gs_.ctm, rule, gs_.fill.Paint());
-    if (stroke && gs_.stroke.Paints()) canvas_.StrokePath(path_, gs_.ctm, gs_.line, gs_.stroke.Paint());
+    if (stroke && gs_.stroke.Paints()) Stroke(path_);
     if (pendingClip_) Clip(path_, clipRule_);
     pendingClip_ = false;
     path_.Clear();
@@ -467,10 +447,14 @@ void Interpreter::SetCurrent(double x, double y, bool start) {
 
 // ---- text ----------------------------------------------------------------------------
 
+// Whether glyphs under `m` can come from the glyph cache, upright and as wide as they are high: an em
+// that is off by less than a step of the cache's sizes, a 64th of a pixel, does not show. (The page of
+// another PDF file is placed by rounded numbers, so its scales differ a little.)
 bool Interpreter::Upright(const Matrix& m) {
     if (!(m.a > 0 && m.d < 0 && Finite(m.a) && Finite(m.d) && Finite(m.e) && Finite(m.f))) return false;
-    const double eps = 1e-6 * m.a;
-    return (m.b < 0 ? -m.b : m.b) <= eps && (m.c < 0 ? -m.c : m.c) <= eps && (m.a + m.d < 0 ? -(m.a + m.d) : m.a + m.d) <= eps;
+    constexpr double kStep = 1.0 / 64;
+    const auto small = [](double v) { return v <= kStep && v >= -kStep; };
+    return small(m.b) && small(m.c) && small(m.a + m.d);
 }
 
 // Whether a glyph drawn with `trm` (glyph space in ems to device) can touch the clip: its em
@@ -558,7 +542,7 @@ void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, con
     if (fill) canvas_.FillPath(s_.glyphPath, toUser.Multiply(gs_.ctm), gfx::FillRule::NonZero, gs_.fill.Paint());
     if (stroke) {
         s_.userPath = s_.glyphPath.Transformed(toUser);
-        canvas_.StrokePath(s_.userPath, gs_.ctm, gs_.line, gs_.stroke.Paint());
+        Stroke(s_.userPath);
     }
 }
 

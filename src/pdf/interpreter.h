@@ -140,7 +140,6 @@ private:
     void Restore();
     void PopClipsTo(size_t clips);
     void Clip(const gfx::Path& path, gfx::FillRule rule);
-    bool PixelRect(const gfx::Path& path, RectI& out) const;
     void SetDash(const PdfValue& array, double phase);
     void SetLineWidth(double w);
     void SetCap(int64_t v);
@@ -153,6 +152,7 @@ private:
     void Mix(Ink& ink, const double* c);
 
     // ---- paths
+    void Stroke(const gfx::Path& path);
     void Paint(bool close, bool fill, gfx::FillRule rule, bool stroke);
     void PathOperator(char op, const Operands& ops);
     void SetCurrent(double x, double y, bool start);

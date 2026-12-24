@@ -33,6 +33,18 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr float kKappa = 0.5522847498f;
 
+// A rectangle that a canvas does not know for one, a corner more on its top side: as a clip it is a mask.
+Path MaskRect(float x, float y, float w, float h) {
+    Path p;
+    p.MoveTo(x, y);
+    p.LineTo(x + w / 2, y);
+    p.LineTo(x + w, y);
+    p.LineTo(x + w, y + h);
+    p.LineTo(x, y + h);
+    p.Close();
+    return p;
+}
+
 // Collects the rasterizer's rows into a grid over its clip.
 struct Grid final : SpanSink {
     RectI clip;
@@ -561,6 +573,90 @@ RGUI_TEST("gfx.canvas_clip_path") {
     CHECK(canvas.ClipBounds() == (RectI{0, 0, 32, 16}));
 }
 
+// Rectangle clips, which make no masks, against the masks they stand for: every way of drawing under up
+// to three of them, a path among them or not, pushed or set in place, turned by quarters, mirrored.
+RGUI_TEST("gfx.canvas_clip_box") {
+    uint32_t state = 0x9E3779B9u;
+    const auto below = [&state](uint32_t n) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state % n;
+    };
+    // A coordinate in 16ths, on a pixel now and then.
+    const auto place = [&](int n) { return static_cast<float>(below(static_cast<uint32_t>(n))) + (below(4) ? static_cast<float>(below(256)) / 256 : 0); };
+    Image picture;
+    picture.width = 9;
+    picture.height = 7;
+    for (uint32_t i = 0; i < 63; ++i) picture.pixels.push_back(0xFF000000u | i * 0x030507u);
+    Image stencil = picture;
+    for (uint32_t i = 0; i < 63; ++i) stencil.pixels[i] = (i * 37 & 255) << 24;
+    std::vector<uint8_t> glyph(12 * 10);
+    for (size_t i = 0; i < glyph.size(); ++i) glyph[i] = static_cast<uint8_t>(i * 29);
+    int worst = 0;
+    size_t exact = 0;
+    for (int round = 0; round < 6000; ++round) {
+        Pixels boxes(40, 30, 0xFF405060u), masks(40, 30, 0xFF405060u);
+        Canvas a(boxes.surface), b(masks.surface);
+        const uint32_t clips = 1 + below(3), rounded = below(3) ? 3 : below(clips);
+        const Matrix turns[] = {{}, {0, 1, 1, 0, 0, 0}, {-1, 0, 0, 1, 40, 0}, {0, -1, 1, 0, 0, 30}};
+        const Matrix m = turns[below(4)];
+        bool plain = true;
+        for (uint32_t i = 0; i < clips; ++i) {
+            const float x = place(20) - 2, y = place(15) - 2, w = below(9) ? place(34) : place(2), h = below(9) ? place(28) : place(2);
+            Path box;
+            box.AddRect(x, y, w, h);
+            Path mask = MaskRect(x, y, w, h);
+            if (i == rounded) {
+                box = Path();
+                box.AddRoundRect(x, y, w + 4, h + 4, 3);
+                mask = box;
+                plain = false;
+            }
+            if (i > 0 && below(3) == 0) {
+                a.IntersectClipPath(box, m, FillRule::NonZero);
+                b.IntersectClipPath(mask, m, FillRule::NonZero);
+            } else {
+                a.PushClipPath(box, m, FillRule::NonZero);
+                b.PushClipPath(mask, m, FillRule::NonZero);
+            }
+            if (below(5) == 0) {
+                a.PushClipRect({3, 2, 30, 25});
+                b.PushClipRect({3, 2, 30, 25});
+            }
+        }
+        Path shape;
+        if (below(2)) {
+            shape.AddRect(place(20), place(15), place(30), place(20));
+        } else {
+            shape.AddRoundRect(place(20), place(15), 9 + place(20), 9 + place(10), 4);
+        }
+        const uint32_t color = below(2) ? 0xFF90A0B0u : 0x60504030u, kind = below(5);
+        const int left = static_cast<int>(below(30)), top = static_cast<int>(below(20));
+        const Matrix at = below(2) ? Matrix{9, 0, 0, 7, static_cast<double>(left), static_cast<double>(top)} : Matrix{17.5, 0, 0, 12.25, 3.5, 4.75};
+        for (Canvas* canvas : {&a, &b}) {
+            if (kind == 0) canvas->FillPath(shape, {}, FillRule::NonZero, Paint::Solid(color));
+            if (kind == 1) canvas->FillRect({left, top, left + 20, top + 9}, color);
+            if (kind == 2) canvas->DrawMask(glyph.data(), 12, {left, top, left + 12, top + 10}, color);
+            if (kind == 3) canvas->DrawImage(picture, at, below(1) ? 128 : 255, true);
+            if (kind == 4) canvas->DrawStencil(stencil, at, Paint::Solid(color), true);
+        }
+        int most = 0;
+        for (size_t i = 0; i < boxes.data.size(); ++i) {
+            for (int shift = 0; shift < 32; shift += 8) {
+                most = std::max(most, std::abs(static_cast<int>(boxes.data[i] >> shift & 255) - static_cast<int>(masks.data[i] >> shift & 255)));
+            }
+        }
+        if (plain) CHECK_EQ(a.MaskBytes(), size_t(0));
+        if (plain) CHECK_EQ(most, 0);
+        exact += most == 0;
+        worst = std::max(worst, most);
+    }
+    // A rounded clip under two box edges at one pixel: three factors, rounded in another order.
+    CHECK(worst <= 1);
+    CHECK(exact > 5900);
+}
+
 RGUI_TEST("gfx.canvas_image") {
     Image image;
     image.width = 13;
@@ -575,9 +671,7 @@ RGUI_TEST("gfx.canvas_image") {
         Pixels fast(32, 16, 0xFF203040u), general(32, 16, 0xFF203040u);
         Canvas a(fast.surface), b(general.surface);
         a.DrawImage(image, at, 255, smooth);
-        Path everything;
-        everything.AddRect(0, 0, 32, 16);
-        b.PushClipPath(everything, {}, FillRule::NonZero);  // a mask: the general path
+        b.PushClipPath(MaskRect(0, 0, 32, 16), {}, FillRule::NonZero);  // a mask: the general path
         b.DrawImage(image, at, 255, smooth);
         CHECK(fast.data == general.data);
         CHECK_EQ(fast.At(5, 3), image.pixels[0]);
@@ -1245,9 +1339,8 @@ RGUI_TEST("gfx.stroke_cull") {
 // A clip set again in place multiplies into the top clip's own mask; the result is the
 // pushed one's.
 RGUI_TEST("gfx.canvas_clip_in_place") {
-    Path a, b, square;
-    a.AddRect(4.5f, 2.25f, 20, 20);
-    b.AddRect(10.25f, 6.5f, 18, 20);
+    const Path a = MaskRect(4.5f, 2.25f, 20, 20), b = MaskRect(10.25f, 6.5f, 18, 20);
+    Path square;
     square.AddRect(0, 0, 32, 32);
     Pixels pushed(32, 32, 0xFF000000u), merged(32, 32, 0xFF000000u);
     {
