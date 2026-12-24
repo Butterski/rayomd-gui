@@ -219,6 +219,30 @@ RGUI_TEST("doc.epub.engine_blocks") {
     CHECK_EQ(ShownBuilt("a &amp; b < c\n"), "p(a & b < c)");
 }
 
+// Names, captions and references: a reference leads to what it names, in another chapter too.
+RGUI_TEST("doc.epub.engine_names") {
+    const auto flow = ReadParts(Built("# One {#sec:a}\n\nSee [@tbl:t; @eq:e] and @sec:b.\n\n![Words](assets/rayomd.png){#fig:x}\n\n: Cells {#tbl:t}\n\n| a |\n|---|\n| @fig:x |\n\n"
+                                      "$$ x $$ {#eq:e}\n\n\\pagebreak\n\n# Two {#sec:b}\n\n@fig:x\n"));
+    std::string outline = OutlineOf(*flow);
+    for (size_t at = outline.find("\xC2\xA0"); at != std::string::npos; at = outline.find("\xC2\xA0")) outline.replace(at, 2, "~");
+    CHECK_EQ(outline, "h1(One) p(See <#OEBPS/c0001.xhtml#a2:tbl.~1>, <#OEBPS/c0001.xhtml#a3:eq.~1> and <#OEBPS/c0002.xhtml#a4:sec.~2>.) "
+                      "p({OEBPS/img/i0.png Words}) p(Figure~1: Words) p(Table~1: Cells) table[head(p(*a*)) row(p(<#OEBPS/c0001.xhtml#a1:fig.~1>))] "
+                      "p({{- x \\tag{1}}}) / h1(Two) p(<#OEBPS/c0001.xhtml#a1:fig.~1>)");
+    // Every link has its place.
+    std::string anchors = "|";
+    for (const auto& chunk : flow->chunks) {
+        for (const Anchor& anchor : chunk->anchors) anchors += std::string(chunk->Text(anchor.begin, anchor.end)) + "|";
+    }
+    size_t links = 0;
+    for (const auto& chunk : flow->chunks) {
+        for (const Link& link : chunk->links) {
+            links++;
+            CHECK(anchors.find("|" + std::string(chunk->Text(link.begin, link.end)).substr(1) + "|") != std::string::npos);
+        }
+    }
+    CHECK_EQ(links, 5u);
+}
+
 // What the engine's sheet says by the elements around one: of the first and last in a quote, of those after another, of
 // a table by the width its words need, of a row of pictures.
 RGUI_TEST("doc.epub.engine_sheet") {

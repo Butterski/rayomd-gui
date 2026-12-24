@@ -193,8 +193,8 @@ either pane brings the other to the same place.
 
 The Markdown shows in the theme's colours as you type: headings, list, quote and table markers,
 emphasis delimiters, code spans and fenced code (one colour, the fence's language named), links,
-images and footnotes, formulas, HTML comments, the front matter and, with the Obsidian dialect,
-wiki links. The font, the characters and their cells stay as they are, and the selection keeps
+images and footnotes, formulas, HTML comments, the front matter, names of figures and the like with the
+references to them and, with the Obsidian dialect, wiki links. The font, the characters and their cells stay as they are, and the selection keeps
 its own colour. Only the lines in view are coloured, and an edit recolours what it changed: a
 fence typed at the top of a document recolours the lines below it a slice of about 0.2 ms per
 frame, plain until their colours are known. *Syntax colors*, in the options' Interface section,
@@ -210,12 +210,19 @@ line says so, and emoji stay text.
 Typing helps with the Markdown. Enter continues a list or a quote (`- `, `1. ` counting up,
 `- [ ] `, `> `, at the same indentation) and Enter on an empty item ends it; Tab and Shift+Tab
 indent and outdent a list item. `Ctrl+I`, or the footer's insert button, opens a list at the caret:
-page break, table of contents, image or PDF file, table, callout (with GitHub's five types), Mermaid
-flowchart and sequence diagram, math block, code block, front matter and rule, each on lines of its own
-with the caret where you type next. Typing ```` ``` ```` at the start of a line lists the fence languages
+page break, table of contents, image or PDF file, table, a table or figure with a caption, reference, callout (with
+GitHub's five types), Mermaid flowchart and sequence diagram, math block, named equation, code block, front matter and
+rule, each on lines of its own with the caret where you type next. Typing ```` ``` ```` at the start of a line lists the fence languages
 the PDF highlights (and `mermaid`, `math`), `> [!` the callout types and, with the Obsidian
 dialect, `[[` the document's headings and the names of the notes in its vault (`![[` the note
 names alone); type to filter, Enter or a click picks, Escape closes.
+
+Figures, tables, equations, listings and sections with a name are numbered, and `@fig:rig` refers to one
+([how they are written](https://github.com/Butterski/rayomd/blob/main/docs/development/native_crossref.md)). `@` and a letter
+list the document's names with their captions, in a group (`[@fig:rig; @tbl:runs]`) too. For a new figure, table or
+equation the insert list takes the caption and proposes names made of its words that nothing else has.
+The status line names what is referred to and has no name, or has the same twice, and the editor
+shows those in red.
 
 An image dropped on a saved document, or picked in the insert list (PNG, JPEG or SVG, at most 32 MB),
 is copied into an `images` folder beside it, never over an existing file, and linked at the caret. So is
@@ -236,7 +243,7 @@ could not be shown, and says of a page of a PDF file why.
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
 | `Ctrl+E` / `Ctrl+Shift+E` | Export (PDF, EPUB or DOCX, whichever is shown) / export to another file |
 | `Ctrl+,` | Show or hide the options |
-| `Ctrl+I` | Insert a page break, image or PDF file, table, callout, diagram, math, code, front matter… at the caret |
+| `Ctrl+I` | Insert a page break, image or PDF file, table, figure, reference, callout, diagram, math, code, front matter… at the caret |
 | `Enter` / `Shift+Enter` | New line, continuing a list or quote / plain new line |
 | `Tab` / `Shift+Tab` | Indent / outdent a list item (elsewhere `Tab` inserts a tab) |
 | `Up`, `Down`, `Enter`, `Esc` | Move in, pick from, close the list at the caret |

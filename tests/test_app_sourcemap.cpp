@@ -103,6 +103,28 @@ RGUI_TEST("app.sourcemap") {
     }
 }
 
+// A caption has no lines of its own: what it belongs to is on its page place, and the captions lie between the blocks.
+RGUI_TEST("app.sourcemap_captions") {
+    const std::string document = "Before @fig:x.\n\n![Words](external/rayomd/docs/assets/branding/rayomd.png){#fig:x width=3cm}\n\n| a |\n|---|\n| b |\n\n: Cells {#tbl:t}\n\n"
+                                 "$$ x $$ {#eq:e}\n\n```{#lst:l caption=\"Code\"}\nint x;\n```\n\nAfter @lst:l.\n";
+    std::vector<TinyPdf::SourceBlock> laidOut;
+    TinyPdf::PdfOptions options;
+    options.sourceMap = &laidOut;
+    std::string bytes;
+    CHECK(TinyPdf::BuildPdf(document, options, bytes).Ok());
+    const SourceMap built = SourceMap::FromEngine(laidOut, document, {842.0});
+    rgui::ui::TextBuffer buffer;
+    buffer.SetText(document);
+    double before = -1;
+    for (const char* line : {"Before", "![Words]", "| a |", "$$ x", "```{#lst", "After"}) {
+        const size_t at = document.find(line);
+        const double page = built.PageOfLine(buffer, static_cast<double>(buffer.LineOf(at)));
+        CHECK(page > before && page < 1);
+        before = page;
+        CHECK_NEAR(built.LineOfPage(buffer, page + 1e-9), static_cast<double>(buffer.LineOf(at)), 0.01);
+    }
+}
+
 // A deck ("marp: true"): its slides are pages of their size, each line on its slide, also as it is typed.
 RGUI_TEST("app.sourcemap_slides") {
     std::string text = "---\nmarp: true\n---\n\n# One\n\ntext\n\n---\n\n## Two\n\n- a\n- b\n\n---\n\n## Three\n\n![bg left:40%](none.png)\n\nlast\n";

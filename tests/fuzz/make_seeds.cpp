@@ -846,12 +846,16 @@ int main(int argc, char** argv) {
     Write("markdown", "pictures.md",
           "![a](b.png \"t\") [![c](<d e.svg>)](u) <img width=\"9\" src='f.jpg'>\n![g][h] ![h]\n[h]: i.pdf#page=2 'x'\n"
           "[^1]: n\n![[j.png|300x200]] ![k](l.pdf#pages=2-)\n![[note#part|m]]\n![n](../o.png) ![](https://x.y/z.png)\n");
+    Write("markdown", "names.md",
+          "# M {#sec:m}\n![The *rig*, 2.1](a.png){#fig:rig width=50%}\n: Runs {#tbl:r}\n$$x$$ {#eq:x}\n```{#lst:c .c caption=\"C\"}\n```\n"
+          "a@fig:rig [@fig:rig; -@tbl:r] `{#fig:no}`\n");
     // The highlighter's: a text, a NUL, then edits of five bytes (position, removed bytes,
     // inserted bytes, budget) and their inserted bytes.
     const std::string syntax =
         "---\ntitle: x\n---\n# H *a* `b` [l](u \"t\") ![i](p) [[w|x]] $m$ <https://x> www.y.z\n"
         "Title\n===\na | b\n--|--\nc | `|`\n> [!NOTE]\n> q **s** ~~t~~ _u_ \\* [^1]\n"
-        "```js\nx = *1*\n```\n$$\nx^2\n$$\n\\[ y \\]\n- [ ] t\n1. o\n[r]: /u\n<!-- c -->\n";
+        "```js\nx = *1*\n```\n$$\nx^2\n$$\n\\[ y \\]\n- [ ] t\n1. o\n[r]: /u\n<!-- c -->\n"
+        "@fig:a [see @Fig:b, p; -@eq:e] ![c](d){#fig:b width=5%}\n$$\ny\n$$ {#eq:e}\n```{#lst:l .c}\n```\n# S {#sec:s}\n";
     Write("highlight", "syntax.md", syntax);
     Write("highlight", "edits.md",
           syntax + std::string(1, '\0') + std::string("\x01\x00\x00\x04\x10```\n", 9) +

@@ -1089,10 +1089,11 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
             static_cast<float>(selColB - selColA) * colWidth_, lineHeight_}, colors.selection);
     }
 
-    static_assert(kSyntaxRoleCount == 9, "a colour for every SyntaxRole");
+    static_assert(kSyntaxRoleCount == 10, "a colour for every SyntaxRole");
     const Rgba* const roleColors[kSyntaxRoleCount + 1] = {
         &colors.text,        &colors.syntaxMarker, &colors.syntaxHeading, &colors.syntaxCode,    &colors.syntaxLink,
-        &colors.syntaxUrl,   &colors.syntaxMath,   &colors.syntaxInfo,    &colors.syntaxComment, &colors.selectedText,
+        &colors.syntaxUrl,   &colors.syntaxMath,   &colors.syntaxInfo,    &colors.syntaxComment, &colors.syntaxFault,
+        &colors.selectedText,
     };
     const float em = fontSize_ * scale, room = text::kEmojiCells * colWidth_ * scale;
     size_t emojiBegin = 0;

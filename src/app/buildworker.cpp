@@ -465,12 +465,14 @@ void BuildWorker::RunPreview(Job& job) {
         files_.Update(job.utf8, job.options);
         // Into the storage of an earlier preview's PDF that is gone, when one is kept.
         if (job.format == ExportFormat::Pdf) bytes = pdf::RecycledBytes();
+        job.options.referenceFaults = &ready.faults;
     }
     std::string failedImage;
     job.options.failedImage = &failedImage;
     const TinyPdf::BuildResult result =
         job.format == ExportFormat::Pdf ? BuildPreviewPdf(job, ready, bytes) : BuildPreviewFlow(job, ready);
     job.options.failedImage = nullptr;
+    job.options.referenceFaults = nullptr;
     ready.generation = job.generation;
     bool abandoned = result.error == TinyPdf::BuildError::Cancelled;
     if (!abandoned && cancel_.load()) {
@@ -524,6 +526,7 @@ void BuildWorker::RunPreview(Job& job) {
         if (result.Ok()) ready.warnings = BuildWarnings(result, PreviewFault(failedImage, job), !job.sourcePath.empty());
         ready.stats = Document::ComputeStats(job.utf8);
         if (job.headings) ready.headings = ui::markdown::DocumentHeadings(job.utf8);
+        ready.names = ui::markdown::DocumentNames(job.utf8);
     }
     ready.ms = MsSince(start);
     ready.text = std::move(job.utf8);

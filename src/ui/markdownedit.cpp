@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ui/markdownedit.h"
 
+#include "core/label.h"
+
 #include <algorithm>
 
 namespace rgui::ui::markdown {
 
 namespace {
+
+namespace engine = TinyPdf::Internal;
 
 bool IsBlank(char c) { return c == ' ' || c == '\t'; }
 
@@ -26,6 +30,28 @@ bool IsRule(std::string_view line, size_t from, char bullet) {
     return marks >= 3;
 }
 
+// `s` without the blanks, and the CR of a line end, at its ends.
+std::string_view Trimmed(std::string_view s) {
+    while (!s.empty() && (IsBlank(s.front()) || s.front() == '\r')) s.remove_prefix(1);
+    while (!s.empty() && (IsBlank(s.back()) || s.back() == '\r')) s.remove_suffix(1);
+    return s;
+}
+
+// Whether a code span is open at the end of `before`: a run of backticks that no other one as long has closed.
+bool InCodeSpan(std::string_view before) {
+    size_t open = 0;
+    for (size_t at = before.find('`'); at != std::string_view::npos; at = before.find('`', at)) {
+        size_t run = 0;
+        while (at < before.size() && before[at] == '`') {
+            at++;
+            run++;
+        }
+        if (open == 0) open = run;
+        else if (open == run) open = 0;
+    }
+    return open != 0;
+}
+
 } // namespace
 
 bool HasText(std::string_view text) {
@@ -33,6 +59,12 @@ bool HasText(std::string_view text) {
         if (!IsBlank(c)) return true;
     }
     return false;
+}
+
+size_t CutAt(std::string_view text, size_t limit) {
+    size_t keep = std::min(text.size(), limit);
+    while (keep < text.size() && keep > 0 && (static_cast<unsigned char>(text[keep]) & 0xC0) == 0x80) keep--;
+    return keep;
 }
 
 LinePrefix ParseLinePrefix(std::string_view line) {
@@ -146,7 +178,7 @@ bool IndentListItem(std::string_view line, size_t caret, bool outdent, TextEdit&
 
 // ---- Completion ----
 
-Completion CompletionTrigger(std::string_view beforeCaret, bool wikiLinks) {
+Completion CompletionTrigger(std::string_view beforeCaret, bool wikiLinks, size_t typed) {
     const size_t n = beforeCaret.size();
     if (n >= 3 && beforeCaret.substr(n - 3) == "```") {
         const std::string_view head = beforeCaret.substr(0, n - 3);
@@ -161,6 +193,11 @@ Completion CompletionTrigger(std::string_view beforeCaret, bool wikiLinks) {
     if (wikiLinks && n >= 2 && beforeCaret.substr(n - 2) == "[[" && (n == 2 || beforeCaret[n - 3] != '[')) {
         return Completion::WikiLink;
     }
+    const size_t sign = beforeCaret.rfind('@');
+    if (sign != std::string_view::npos && sign + 1 < n && n - sign - 1 <= typed && FilterValid(Completion::Reference, beforeCaret.substr(sign + 1)) &&
+        !engine::WordBefore(beforeCaret, sign, true) && (sign == 0 || beforeCaret[sign - 1] != '\\') && !InCodeSpan(beforeCaret.substr(0, sign))) {
+        return Completion::Reference;
+    }
     return Completion::None;
 }
 
@@ -169,6 +206,7 @@ std::string_view TriggerText(Completion kind) {
     case Completion::Fence: return "```";
     case Completion::Alert: return "[!";
     case Completion::WikiLink: return "[[";
+    case Completion::Reference: return "@";
     case Completion::None: break;
     }
     return {};
@@ -181,6 +219,7 @@ bool FilterValid(Completion kind, std::string_view filter) {
     case Completion::Fence: refused = std::string_view(" \t`~\n", 5); break;
     case Completion::Alert: refused = std::string_view(" \t[]\n", 5); break;
     case Completion::WikiLink: refused = std::string_view("[]|\n", 4); break;
+    case Completion::Reference: refused = std::string_view(" \t`[](){};,\"\n", 13); break;
     case Completion::None: return false;
     }
     return filter.find_first_of(refused) == std::string_view::npos;
@@ -213,32 +252,35 @@ const std::vector<std::string>& AlertTypes() {
     return types;
 }
 
+FenceTracker::Line FenceTracker::Read(std::string_view line) {
+    const Line plain = Open() ? Line::Inside : Line::Text;
+    if (line.empty() || (line[0] != '`' && line[0] != '~') || (Open() && line[0] != mark_)) return plain;
+    size_t run = 0;
+    while (run < line.size() && line[run] == line[0]) run++;
+    if (run < 3) return plain;
+    const std::string_view rest = line.substr(run);
+    if (Open()) {
+        if (run < length_ || !Trimmed(rest).empty()) return plain;
+        length_ = 0;
+        return Line::Closes;
+    }
+    // A backtick fence's info string has no backtick.
+    if (line[0] == '`' && rest.find('`') != std::string_view::npos) return plain;
+    mark_ = line[0];
+    length_ = run;
+    return Line::Opens;
+}
+
 bool InsideFence(std::string_view before) {
-    bool open = false;
-    char fenceChar = 0;
-    size_t fenceLength = 0;
+    FenceTracker fence;
     for (size_t s = 0; s < before.size();) {
         size_t e = before.find('\n', s);
         if (e == std::string_view::npos) e = before.size();
         const std::string_view line = before.substr(s, std::min(e - s, kLinePrefixBytes));
         s = e + 1;
-        const size_t i = SkipBlanks(line, ParseLinePrefix(line).markerEnd);
-        if (i >= line.size() || (line[i] != '`' && line[i] != '~')) continue;
-        size_t k = i;
-        while (k < line.size() && line[k] == line[i]) k++;
-        if (k - i < 3) continue;
-        const std::string_view rest = line.substr(k);
-        if (!open) {
-            // A backtick fence's info string has no backtick.
-            if (line[i] == '`' && rest.find('`') != std::string_view::npos) continue;
-            open = true;
-            fenceChar = line[i];
-            fenceLength = k - i;
-        } else if (line[i] == fenceChar && k - i >= fenceLength && !HasText(rest)) {
-            open = false;
-        }
+        fence.Read(line.substr(SkipBlanks(line, ParseLinePrefix(line).markerEnd)));
     }
-    return open;
+    return fence.Open();
 }
 
 // ---- Blocks ----
@@ -262,77 +304,41 @@ TextEdit PlaceBlock(std::string_view block, size_t caretInBlock, bool caretAfter
 
 // ---- Headings ----
 
+size_t FrontMatterEnd(std::string_view text) {
+    size_t end = std::min(text.find('\n'), text.size());
+    if (Trimmed(text.substr(0, end)) != "---") return 0;
+    while (end < text.size()) {
+        const size_t start = end + 1;
+        end = std::min(text.find('\n', start), text.size());
+        const std::string_view line = Trimmed(text.substr(start, end - start));
+        if (line == "---" || line == "...") return end;
+    }
+    return 0;
+}
+
 std::vector<std::string> DocumentHeadings(std::string_view text) {
     std::vector<std::string> headings;
-    const size_t n = text.size();
-    auto lineEnd = [&](size_t from) {
-        const size_t nl = text.find('\n', from);
-        return nl == std::string_view::npos ? n : nl;
-    };
-    auto trimmed = [&](size_t s, size_t e) {
-        while (s < e && (IsBlank(text[s]) || text[s] == '\r')) s++;
-        while (e > s && (IsBlank(text[e - 1]) || text[e - 1] == '\r')) e--;
-        return text.substr(s, e - s);
-    };
-    size_t pos = 0;
-    // The front matter: `---` to `---` or `...`; unclosed, it is none.
-    if (trimmed(0, lineEnd(0)) == "---") {
-        for (size_t at = lineEnd(0) + 1; at < n;) {
-            const size_t e = lineEnd(at);
-            const std::string_view line = trimmed(at, e);
-            if (line == "---" || line == "...") {
-                pos = e;
-                break;
-            }
-            at = e + 1;
-        }
-    }
     size_t total = 0;
-    bool inFence = false;
-    char fenceChar = 0;
-    size_t fenceLength = 0;
-    for (size_t s = pos; s < n && headings.size() < kMaxHeadings;) {
-        const size_t e = lineEnd(s);
+    FenceTracker fence;
+    for (size_t s = FrontMatterEnd(text); s < text.size() && headings.size() < kMaxHeadings;) {
+        const size_t e = std::min(text.find('\n', s), text.size());
         size_t i = s;
         while (i < e && i - s < 3 && text[i] == ' ') i++;
-        if (i < e && (text[i] == '`' || text[i] == '~')) {
-            size_t k = i;
-            while (k < e && text[k] == text[i]) k++;
-            const size_t run = k - i;
-            if (run >= 3) {
-                if (!inFence) {
-                    // A backtick fence's info string has no backtick.
-                    if (text[i] != '`' || text.substr(k, e - k).find('`') == std::string_view::npos) {
-                        inFence = true;
-                        fenceChar = text[i];
-                        fenceLength = run;
-                    }
-                } else if (text[i] == fenceChar && run >= fenceLength && trimmed(k, e).empty()) {
-                    inFence = false;
-                }
-            }
-        } else if (!inFence && i < e && text[i] == '#') {
-            size_t k = i;
-            while (k < e && text[k] == '#') k++;
-            if (k - i <= 6 && (k == e || IsBlank(text[k]) || text[k] == '\r')) {
-                std::string_view title = trimmed(k, e);
-                // A closing sequence of `#` after a blank (or alone) is not part of the text.
-                size_t end = title.size();
-                while (end > 0 && title[end - 1] == '#') end--;
-                if (end == 0 || IsBlank(title[end - 1])) {
-                    while (end > 0 && IsBlank(title[end - 1])) end--;
-                    title = title.substr(0, end);
-                }
-                if (!title.empty()) {
-                    size_t keep = std::min(title.size(), kMaxHeadingBytes);
-                    while (keep < title.size() && keep > 0 && (static_cast<unsigned char>(title[keep]) & 0xC0) == 0x80) keep--;
-                    if (total + keep > kMaxHeadingTotal) break;
-                    headings.emplace_back(title.substr(0, keep));
-                    total += keep;
-                }
-            }
-        }
         s = e + 1;
+        if (fence.Read(text.substr(i, e - i)) != FenceTracker::Line::Text || i >= e || text[i] != '#') continue;
+        size_t k = i;
+        while (k < e && text[k] == '#') k++;
+        if (k - i > 6 || (k < e && !IsBlank(text[k]) && text[k] != '\r')) continue;
+        std::string_view title = Trimmed(text.substr(k, e - k));
+        // A closing sequence of `#` after a blank (or alone) is not part of the text.
+        size_t end = title.size();
+        while (end > 0 && title[end - 1] == '#') end--;
+        if (end == 0 || IsBlank(title[end - 1])) title = Trimmed(title.substr(0, end));
+        if (title.empty()) continue;
+        const size_t keep = CutAt(title, kMaxHeadingBytes);
+        if (total + keep > kMaxHeadingTotal) break;
+        headings.emplace_back(title.substr(0, keep));
+        total += keep;
     }
     return headings;
 }

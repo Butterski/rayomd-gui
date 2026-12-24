@@ -63,7 +63,8 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   immediate-mode core, the display list and tile compositor, widgets, the pictures of emoji
   (`emojipictures.h`), the text editor and the
   Markdown it knows while typing (`markdownedit.h`: list continuation, completion triggers,
-  blocks on lines of their own, a document's headings) and colours (`markdownhighlight.h`: the
+  blocks on lines of their own, a document's headings; `markdownnames.h`: the names of its figures and the
+  like, names for new captions, references beside other text) and colours (`markdownhighlight.h`: the
   syntax subset, its precedence and fallbacks), the settings file.
 - `src/app/` — the app, independent of the platform: the `Platform` interface, export settings,
   the document, the build worker, preview pages, the source map (the engine's
@@ -150,6 +151,9 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   every look-ahead bounded by a table or a forward-only cached search. A new rule keeps that: no
   read past the block prefix for block state, no rescan for inline syntax, and incremental scans
   equal to fresh ones (`ui.highlight_incremental_matches_fresh`, the `highlight` fuzz harness).
+  Names that nothing has or that are given twice are marked by the short lists the engine gave with the last
+  preview (`PdfOptions::referenceFaults`, `SetFaults`), never by a look at the document; the one the caret is at is
+  still being typed and not told.
   `bench.highlight` (ctest `rayomd-gui-bench-highlight`) measures its first scans, views, keys
   and fence edits; `RGUI_SYNTAX_COLORS=0` turns it off in `bench.typing`, `bench.scroll` and
   `bench.preview_latency`. With colours on, a row draws one glyph command per colour it uses, each
@@ -248,8 +252,9 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   until the first save copies them beside it (`CopyMedia`, on the loader's thread, never over another file).
 - Typing helpers read at most a line's first `markdown::kLinePrefixBytes` (256) per keystroke and
   edit through `TextEditor::Replace`, one undo group each. Whatever they need of the whole
-  document (the headings `[[` completes) the build worker collects from the text it builds and
-  hands back with the preview; the note names come from the loader. A popup that opens over a
+  document (the headings `[[` completes, the names `@` does) the build worker collects from the text it builds
+  and hands back with the preview; the note names come from the loader. What a name and a reference look like
+  only the engine says (`core/label.h`), here as in the highlighter. A popup that opens over a
   focused widget (`ui::PopupList`) takes
   its keys before that widget's frame (`PopupListKeys`) and draws after it.
 - Nothing in startup or the UI thread waits for the font index's scan, which a cold font folder

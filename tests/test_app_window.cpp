@@ -1019,7 +1019,7 @@ RGUI_TEST("app.insert_popup") {
     h.Type("Intro");
     h.KeyDown(Key::I, rgui::kModCtrl);
     CHECK(w.Popup().CurrentMode() == Mode::Insert);
-    CHECK_EQ(w.Popup().Items().size(), size_t(11));
+    CHECK_EQ(w.Popup().Items().size(), size_t(15));
     // Typing filters the list and does not reach the text.
     h.Type("page");
     CHECK_EQ(w.Popup().Items().size(), size_t(1));
@@ -1037,7 +1037,7 @@ RGUI_TEST("app.insert_popup") {
     CHECK(w.Popup().Items().empty());
     h.KeyDown(Key::Backspace);
     h.KeyDown(Key::Backspace);
-    CHECK_EQ(w.Popup().Items().size(), size_t(11));
+    CHECK_EQ(w.Popup().Items().size(), size_t(15));
     h.KeyDown(Key::Escape);
     CHECK(w.Popup().CurrentMode() == Mode::Closed);
     CHECK_EQ(std::string(editor.Text()), std::string("Intro"));
@@ -1342,6 +1342,123 @@ RGUI_TEST("app.completion") {
     CHECK(w.Popup().Items().empty());
     w.SetWikiLinks(false);
     CHECK(w.Popup().Headings().empty());
+}
+
+// Names of figures and the like: `@` and a letter complete them, the insert list makes them, and one that nothing
+// has, or that is given twice, is told in the status line and marked in the editor.
+RGUI_TEST("app.names") {
+    Harness h("names");
+    h.Start("ui.theme=tokyo-night\n");
+    h.Frame();
+    rgui::MainWindow& w = h.Window();
+    rgui::ui::TextEditor& editor = w.Editor();
+    using Mode = rgui::EditorPopup::Mode;
+    using Items = std::vector<std::string>;
+    const auto set = [&](const std::string& text) {
+        editor.SetText(text);
+        editor.Select(editor.Buffer().Size(), editor.Buffer().Size());
+        w.PreviewNow();
+        CHECK(h.Settle());
+    };
+    const auto end = [&](size_t bytes) { return std::string(editor.Text().substr(editor.Buffer().Size() - bytes)); };
+
+    // Without a name in the document nothing opens.
+    set("");
+    h.Type("@");
+    h.Type("f");
+    CHECK(!w.Popup().IsOpen());
+    set("# Method {#sec:method}\n\n![The test rig](a.png){#fig:rig}\n\n: Runs {#tbl:runs}\n\n| a |\n|---|\n| b |\n\n$$ x $$ {#eq:mass}\n\n");
+    h.Type("See @");
+    CHECK(!w.Popup().IsOpen());
+    h.Type("r");
+    CHECK(w.Popup().Items() == (Items{"fig:rig  The test rig", "tbl:runs  Runs"}));
+    h.KeyDown(Key::Down);
+    h.KeyDown(Key::Enter);
+    CHECK_EQ(end(13), std::string("See @tbl:runs"));
+    CHECK(!w.Popup().IsOpen());
+    // In a group; a capital stays one; a whole name leaves Enter to the text.
+    h.Type(" and [@");
+    h.Type("E");
+    h.KeyDown(Key::Enter);
+    h.Type("; -@");
+    h.Type("s");
+    CHECK(w.Popup().Items() == (Items{"sec:method  Method", "fig:rig  The test rig", "tbl:runs  Runs", "eq:mass"}));
+    h.KeyDown(Key::Enter);
+    h.Type("]");
+    CHECK_EQ(end(26), std::string("d [@Eq:mass; -@sec:method]"));
+    h.Type(" @");
+    h.Type("f");
+    h.Type("ig:rig");
+    h.KeyDown(Key::Enter);
+    CHECK_EQ(end(9), std::string("@fig:rig\n"));
+    // None in code.
+    h.Type("```\n@");
+    h.Type("f");
+    CHECK(!w.Popup().IsOpen());
+
+    // The insert list: a figure, a table and an equation with the names their captions make.
+    set("![The rig](a.png){#fig:rig}\n");
+    h.KeyDown(Key::I, rgui::kModCtrl);
+    h.Type("figure");
+    h.KeyDown(Key::Enter);
+    CHECK(w.Popup().CurrentMode() == Mode::Caption);
+    CHECK(w.Popup().Items() == Items{"fig:figure  (type the caption)"});
+    h.Type("The old rig");
+    CHECK(w.Popup().Items() == (Items{"fig:old-rig  The old rig", "fig:rig-2  The old rig", "fig:old  The old rig"}));
+    CHECK_EQ(editor.Buffer().Size(), size_t(28));
+    h.KeyDown(Key::Down);
+    h.KeyDown(Key::Enter);
+    CHECK_EQ(end(42), std::string("g}\n\n![The old rig](image.png){#fig:rig-2}\n"));
+    CHECK_EQ(editor.SelectedText(), std::string("image.png"));
+    CHECK_EQ(editor.UndoGroups(), size_t(1));
+    set("");
+    h.KeyDown(Key::I, rgui::kModCtrl);
+    h.Type("table with");
+    h.KeyDown(Key::Enter);
+    h.Type("Runs");
+    h.KeyDown(Key::Enter);
+    CHECK_EQ(std::string(editor.Text()), std::string(": Runs {#tbl:runs}\n\n|   |   |   |\n|---|---|---|\n|   |   |   |\n|   |   |   |\n"));
+    CHECK_EQ(editor.Caret(), size_t(22));
+    set("");
+    h.KeyDown(Key::I, rgui::kModCtrl);
+    h.Type("equation");
+    h.KeyDown(Key::Enter);
+    h.Type("mass");
+    h.KeyDown(Key::Enter);
+    CHECK_EQ(std::string(editor.Text()), std::string("$$\n\n$$ {#eq:mass}\n"));
+    CHECK_EQ(editor.Caret(), size_t(3));
+    // A reference, set off from the word before it. Backspace with nothing typed leads back.
+    set("$$ x $$ {#eq:mass}\n\nas in");
+    h.KeyDown(Key::I, rgui::kModCtrl);
+    h.Type("ref");
+    h.KeyDown(Key::Enter);
+    CHECK(w.Popup().Items() == Items{"eq:mass"});
+    h.KeyDown(Key::Backspace);
+    CHECK(w.Popup().CurrentMode() == Mode::Insert);
+    h.Type("ref");
+    h.KeyDown(Key::Enter);
+    h.KeyDown(Key::Enter);
+    CHECK_EQ(end(15), std::string("as in[@eq:mass]"));
+
+    // Faults, but for the name being typed.
+    set("![a](b){#fig:a}\n\n![c](b){#fig:a}\n\n@tbl:x and @fig:a and @fig:b");
+    CHECK(w.ShownStatus().find("; nothing is named \"tbl:x\"; given twice: \"fig:a\"") != std::string::npos);
+    CHECK(w.ShownStatus().find("fig:b") == std::string::npos);
+    editor.Select(0, 0);
+    h.Frame();
+    CHECK(w.ShownStatus().find("; nothing is named \"tbl:x\", \"fig:b\"; given twice") != std::string::npos);
+    const auto faulty = [&](size_t line) {
+        size_t count = 0;
+        const rgui::ui::SyntaxRun* const runs = editor.Highlighter().Runs(line, count);
+        return std::count_if(runs, runs + count, [](const rgui::ui::SyntaxRun& run) { return run.role == rgui::ui::SyntaxRole::Fault; });
+    };
+    h.Frame();
+    CHECK_EQ(faulty(4), 2);
+    CHECK_EQ(faulty(0), 1);
+    set("![a](b){#fig:a}\n\n@fig:a");
+    CHECK(w.ShownStatus().find("named") == std::string::npos && w.ShownStatus().find("twice") == std::string::npos);
+    h.Frame();
+    CHECK_EQ(faulty(0), 0);
 }
 
 // Obsidian's dialect, kept in the settings, turns `[[` completion on; GitHub's leaves it off.

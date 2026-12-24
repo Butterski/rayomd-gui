@@ -428,6 +428,7 @@ void MainWindow::Frame(ui::Context& ctx) {
     popup_.AfterEditor(ctx, editor_, editorRect, editorKeys);
     if (popup_.TakeWikiLinkOpened()) RefreshNoteNames();
     if (popup_.TakePictureAsked()) AskPicture();
+    if (!faults_.unknown.empty() && TypedName() != typedName_) ShowFaults(false);
     // Typing, a press, the wheel or keys in the editor: it leads. A press shows its line in the
     // preview, at the caret's height (the panes start at the same y).
     if ((editor_.Revision() != revisionSeen_ && !pageFocused_) || editor_.UserScrolled() || editor_.PressedThisFrame()) {
@@ -1341,7 +1342,7 @@ void MainWindow::NewDocument() {
     doc_.New();
     editor_.SetText({});
     popup_.Close();
-    popup_.SetHeadings({});
+    ResetNames();
     syncedRevision_ = editor_.Revision();
     WatchDocument();
     stats_ = DocumentStats();
@@ -1386,7 +1387,7 @@ void MainWindow::OnLoaded(DocumentLoaded loaded) {
     doc_ = std::move(loaded.document);
     editor_.SetText(doc_.text);
     popup_.Close();
-    popup_.SetHeadings({});
+    ResetNames();
     syncedRevision_ = editor_.Revision();
     WatchDocument();
     stats_ = loaded.stats;
@@ -1871,6 +1872,43 @@ float MainWindow::EditorScrollForPreview(float offset) const {
     return std::min(std::max(target, 0.0f), editorMax);
 }
 
+void MainWindow::ResetNames() {
+    popup_.SetHeadings({});
+    popup_.SetNames({});
+    faults_ = TinyPdf::ReferenceFaults();
+    typedName_.clear();
+    editor_.SetFaults({}, {});
+}
+
+std::string MainWindow::TypedName() const {
+    const ui::TextBuffer& buffer = editor_.Buffer();
+    const size_t caret = editor_.Caret(), line = buffer.LineOf(caret);
+    const size_t from = caret - std::min(caret - buffer.LineStart(line), ui::markdown::kLinePrefixBytes);
+    const size_t to = caret + std::min(buffer.LineEnd(line) - caret, ui::markdown::kLinePrefixBytes);
+    std::string name = ui::markdown::ReferenceNameAt(buffer.Copy(from, to - from), caret - from);
+    return std::find(faults_.unknown.begin(), faults_.unknown.end(), name) != faults_.unknown.end() ? name : std::string();
+}
+
+void MainWindow::ShowFaults(bool fresh) {
+    typedName_ = TypedName();
+    std::vector<std::string> unknown;
+    for (const std::string& name : faults_.unknown) {
+        if (name != typedName_) unknown.push_back(name);
+    }
+    std::string status = previewStatus_;
+    // `"fig:a", "tbl:b" and 3 more`
+    const auto list = [](const std::vector<std::string>& names) {
+        constexpr size_t kShown = 3;
+        std::string text;
+        for (size_t i = 0; i < std::min(names.size(), kShown); i++) text += (i > 0 ? ", \"" : "\"") + names[i] + "\"";
+        return names.size() > kShown ? text + " and " + std::to_string(names.size() - kShown) + " more" : text;
+    };
+    if (!unknown.empty()) status += "; nothing is named " + list(unknown);
+    if (!faults_.repeated.empty()) status += "; given twice: " + list(faults_.repeated);
+    editor_.SetFaults(std::move(unknown), faults_.repeated);
+    if (fresh || statusFromPreview_ || !laterStatus_.empty()) SetStatus(std::move(status), StatusKind::Info, true);
+}
+
 void MainWindow::OnPreview(PreviewReady ready) {
     // Its text's storage takes the next copy (the larger one is kept; not a dropped build's, of
     // the document before).
@@ -1898,6 +1936,7 @@ void MainWindow::OnPreview(PreviewReady ready) {
         trace_.shown = std::chrono::steady_clock::now();
         stats_ = ready.stats;
         if (popup_.WikiLinks()) popup_.SetHeadings(std::move(ready.headings));
+        popup_.SetNames(std::move(ready.names));
         if (ready.themeFile == export_.themeFile) export_.themeError = std::move(ready.themeError);
     }
     if (ready.pdf || ready.layout) {
@@ -1914,10 +1953,12 @@ void MainWindow::OnPreview(PreviewReady ready) {
         if (!ready.layoutOnly) {
             const char* const unit = ready.format == ExportFormat::Epub ? "chapter" : "page";
             std::string status = "Preview: " + Count(ready.pages, unit) + " in " + FormatMs(ready.ms);
-            status += ready.warnings;
-            SetStatus(std::move(status), StatusKind::Info, true);
+            previewStatus_ = std::move(status) + ready.warnings;
+            faults_ = std::move(ready.faults);
+            ShowFaults(true);
         }
     } else {
+        faults_ = TinyPdf::ReferenceFaults();
         SetStatus("Preview failed: " + ready.error, StatusKind::Error, true);
     }
     // Typed while it built: the next build starts now.

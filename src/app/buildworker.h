@@ -4,9 +4,9 @@
 // previews (FlowBuilder). Requests come from the
 // UI thread; results go back to it through Platform::PostToUi. Besides the build, the worker does
 // the request's other O(n) and I/O work the UI thread must not: the text's word and line counts,
-// and reading and parsing the PDF theme file, and, when asked, the document's headings for the
-// editor's `[[` completion. It watches the notes, pictures and PDF files a preview shows (ShownFiles)
-// and the open document's own file (WatchDocument), and says when one changed on disk; and it builds the book
+// and reading and parsing the PDF theme file, the document's names for the editor's `@` completion
+// and, when asked, its headings for the `[[` one. It watches the notes, pictures and PDF files a preview
+// shows (ShownFiles) and the open document's own file (WatchDocument), and says when one changed on disk; and it builds the book
 // of a note and the notes it links to for an export with linked notes.
 #pragma once
 
@@ -18,6 +18,7 @@
 #include "common/file_io.h"
 #include "pdf/reader.h"
 #include "rayomd/tiny_pdf.h"
+#include "ui/markdownnames.h"
 
 #include <atomic>
 #include <chrono>
@@ -47,7 +48,7 @@ struct PreviewReady {
     // An EPUB's or DOCX's layout; nullptr when it could not be made, and for a PDF.
     std::shared_ptr<const doc::Layout> layout;
     std::shared_ptr<const doc::PageMap> map;   // a DOCX's places in the Markdown
-    // Only laid out in another width (RequestLayout): the text's stats, headings and errors are not set.
+    // Only laid out in another width (RequestLayout): the text's stats, headings, names and errors are not set.
     bool layoutOnly = false;
     // Keys of its pages computed on the worker (BuildWorker::SetPrefetch), for
     // PreviewPages::SetDocument.
@@ -65,6 +66,10 @@ struct PreviewReady {
     SourceMap sourceMap;     // of the text built; empty when the build failed
     // The text's ATX headings (ui::markdown::DocumentHeadings) when the request asked for them.
     std::vector<std::string> headings;
+    // The names it gives to figures, tables, equations, listings and sections (ui::markdown::DocumentNames), and
+    // those it refers to without giving them or gives twice (a few: the engine's).
+    std::vector<ui::markdown::DocumentName> names;
+    TinyPdf::ReferenceFaults faults;
     // The text built, handed back so that the window copies the next one into its storage (a
     // long document's text is MBs the system would otherwise map afresh for every build).
     std::string text;

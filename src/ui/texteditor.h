@@ -22,6 +22,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rgui::ui {
@@ -78,6 +79,10 @@ public:
     void SetEmoji(bool on);
     // Wiki links and embeds coloured (Obsidian's dialect).
     void SetWikiLinks(bool on) { highlight_.SetWikiLinks(on); }
+    // Names marked as faults (MarkdownHighlighter::SetFaults).
+    void SetFaults(std::vector<std::string> unknown, std::vector<std::string> repeated) {
+        highlight_.SetFaults(std::move(unknown), std::move(repeated));
+    }
     const MarkdownHighlighter& Highlighter() const { return highlight_; }
     // The work units Frame gives the highlighter's scan, and the line bytes its view may
     // tokenize, per frame (MarkdownHighlighter::kFrameBudget, kViewBudget; tests set small ones).

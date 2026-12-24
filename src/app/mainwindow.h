@@ -345,6 +345,13 @@ private:
     float EditorScrollForPreview(float offset) const;
     // A new document: no map, the editor leads, nothing pending.
     void ResetSourceSync();
+    // Forgets what builds told of the document before: headings, names, faults.
+    void ResetNames();
+    // The name the caret is at among the unknown ones; empty for none.
+    std::string TypedName() const;
+    // Marks the faults in the editor and shows the preview's status with them, but for the name being typed.
+    // Not `fresh`, after a move of the caret, it only takes the place of a preview's status.
+    void ShowFaults(bool fresh);
 
     Platform& platform_;
     Hooks hooks_;
@@ -375,6 +382,11 @@ private:
     double statusHeldUntil_ = 0;    // the clock of Platform::NowMs
     std::string laterStatus_;       // a preview's, shown from then on
     std::string notice_;
+    // The last preview's status without its faults, the names it found given to nothing or twice, and the one of
+    // them the caret is at, which is still being typed.
+    std::string previewStatus_;
+    TinyPdf::ReferenceFaults faults_;
+    std::string typedName_;
 
     // Prompts and exports.
     UnsavedPrompt prompt_;

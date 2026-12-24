@@ -17,36 +17,9 @@ namespace md = ui::markdown;
 
 constexpr const char* kPopupId = "##editorPopup";
 
-// An entry of the insert list: `block` goes on lines of its own with the caret at `caret` in it
-// (kBeforeClose: at the end of the line before the block's last), or below it with `after`.
-constexpr size_t kBeforeClose = static_cast<size_t>(-1);
-struct InsertEntry {
-    const char* label;
-    const char* block;
-    size_t caret;
-    bool after;
-};
-const InsertEntry kInsertEntries[] = {
-    {"Page break", "\\pagebreak", 0, true},
-    {"Table of contents", "[TOC]", 0, true},
-    {"Image or PDF file\xE2\x80\xA6", nullptr, 0, false},
-    {"Table", "|   |   |   |\n|---|---|---|\n|   |   |   |\n|   |   |   |", 2, false},
-    {"Callout\xE2\x80\xA6", nullptr, 0, false},
-    {"Mermaid flowchart",
-     "```mermaid\nflowchart TD\n    A[Start] --> B{Choice}\n    B -->|Yes| C[Done]\n    B -->|No| A\n```", kBeforeClose,
-     false},
-    {"Mermaid sequence diagram", "```mermaid\nsequenceDiagram\n    Alice->>Bob: Hello\n    Bob-->>Alice: Hi\n```",
-     kBeforeClose, false},
-    {"Math block", "$$\n\n$$", 3, false},
-    {"Code block", "```\n\n```", 3, false},
-    {"Front matter", nullptr, 0, false},
-    // `***`, not `---`: on the first line `---` would open front matter.
-    {"Horizontal rule", "***", 0, true},
-};
-constexpr size_t kPictureEntry = 2;
-constexpr size_t kCalloutEntry = 4;
-constexpr size_t kCodeBlockEntry = 8;
-constexpr size_t kFrontMatterEntry = 9;
+constexpr size_t kMaxTypedCaption = 200;
+constexpr const char* kTable = "|   |   |   |\n|---|---|---|\n|   |   |   |\n|   |   |   |";
+constexpr const char* kPicture = "image.png";   // where a new figure's file goes
 
 const char* const kCalloutLabels[] = {"Note", "Tip", "Important", "Warning", "Caution"};
 
@@ -85,6 +58,38 @@ std::string Today() {
 
 } // namespace
 
+// `block` goes on lines of its own with the caret at `caret` in it (kBeforeClose: at the end of the line before
+// the block's last), or below it with `after`.
+struct EditorPopup::InsertEntry {
+    static constexpr size_t kBeforeClose = static_cast<size_t>(-1);
+    const char* label;
+    Insert what;
+    const char* block;
+    size_t caret;
+    bool after;
+};
+const EditorPopup::InsertEntry EditorPopup::kInsertEntries[] = {
+    {"Page break", Insert::Block, "\\pagebreak", 0, true},
+    {"Table of contents", Insert::Block, "[TOC]", 0, true},
+    {"Image or PDF file\xE2\x80\xA6", Insert::Picture, nullptr, 0, false},
+    {"Table", Insert::Block, kTable, 2, false},
+    {"Table with a caption\xE2\x80\xA6", Insert::Table, nullptr, 0, false},
+    {"Figure with a caption\xE2\x80\xA6", Insert::Figure, nullptr, 0, false},
+    {"Reference\xE2\x80\xA6", Insert::Reference, nullptr, 0, false},
+    {"Callout\xE2\x80\xA6", Insert::Callout, nullptr, 0, false},
+    {"Mermaid flowchart", Insert::Block,
+     "```mermaid\nflowchart TD\n    A[Start] --> B{Choice}\n    B -->|Yes| C[Done]\n    B -->|No| A\n```", InsertEntry::kBeforeClose,
+     false},
+    {"Mermaid sequence diagram", Insert::Block, "```mermaid\nsequenceDiagram\n    Alice->>Bob: Hello\n    Bob-->>Alice: Hi\n```",
+     InsertEntry::kBeforeClose, false},
+    {"Math block", Insert::Block, "$$\n\n$$", 3, false},
+    {"Named equation\xE2\x80\xA6", Insert::Equation, nullptr, 0, false},
+    {"Code block", Insert::Code, "```\n\n```", 3, false},
+    {"Front matter", Insert::FrontMatter, nullptr, 0, false},
+    // `***`, not `---`: on the first line `---` would open front matter.
+    {"Horizontal rule", Insert::Block, "***", 0, true},
+};
+
 void EditorPopup::SetHeadings(std::vector<std::string> headings) {
     headings_ = std::move(headings);
     if (mode_ == Mode::Completion && kind_ == md::Completion::WikiLink) {
@@ -101,6 +106,19 @@ void EditorPopup::SetNotes(std::vector<std::string> notes) {
     }
 }
 
+void EditorPopup::SetNames(std::vector<md::DocumentName> names) {
+    names_ = std::move(names);
+    if (!ListsNames()) return;
+    NameCandidates();
+    Filter(filter_);
+}
+
+void EditorPopup::NameCandidates() {
+    all_.clear();
+    all_.reserve(names_.size());
+    for (const md::DocumentName& name : names_) all_.push_back(name.name);
+}
+
 void EditorPopup::WikiLinkCandidates() {
     all_.clear();
     all_.reserve((embed_ ? 0 : headings_.size()) + notes_.size());
@@ -115,6 +133,15 @@ void EditorPopup::OpenInsert() {
     kind_ = md::Completion::None;
     all_.clear();
     for (const InsertEntry& entry : kInsertEntries) all_.emplace_back(entry.label);
+    filter_.clear();
+    Filter(filter_);
+    reset_ = true;
+}
+
+void EditorPopup::OpenNext(Mode mode) {
+    mode_ = mode;
+    if (mode == Mode::Callout) all_.assign(std::begin(kCalloutLabels), std::end(kCalloutLabels));
+    else if (mode == Mode::Reference) NameCandidates();
     filter_.clear();
     Filter(filter_);
     reset_ = true;
@@ -138,19 +165,36 @@ void EditorPopup::Reset(ui::Context& ctx) {
 void EditorPopup::Filter(const std::string& filter) {
     items_.clear();
     rows_.clear();
+    complete_ = false;
+    if (mode_ == Mode::Caption) {
+        // A row for each name the caption's words make.
+        const char* const kind = wanted_ == Insert::Figure ? "fig" : wanted_ == Insert::Table ? "tbl" : "eq";
+        const char* const otherwise = wanted_ == Insert::Figure ? "figure" : wanted_ == Insert::Table ? "table" : "equation";
+        all_ = md::ProposeNames(kind, filter, otherwise, names_);
+        const std::string words = !filter.empty() ? filter : wanted_ == Insert::Equation ? "(type its name)" : "(type the caption)";
+        for (size_t i = 0; i < all_.size(); i++) {
+            items_.push_back(all_[i] + "  " + words);
+            rows_.push_back(i);
+        }
+        return;
+    }
     // A wiki link's `#Heading` matches by its text unless the filter starts with `#` too.
     const bool headingText = kind_ == md::Completion::WikiLink && (filter.empty() || filter[0] != '#');
+    const bool names = ListsNames();
     std::vector<int8_t> ranks(all_.size());
     for (size_t i = 0; i < all_.size(); i++) {
         std::string_view item = all_[i];
         if (headingText && !item.empty() && item[0] == '#') item.remove_prefix(1);
         ranks[i] = static_cast<int8_t>(md::MatchRank(item, filter));
+        // A name also by its caption.
+        if (names && ranks[i] < 0 && md::MatchRank(names_[i].caption, filter) >= 0) ranks[i] = 2;
+        complete_ = complete_ || (names && ranks[i] == 0 && !filter.empty());
     }
     // Exact matches first, then those that start with the filter, then the rest; in list order.
     for (int8_t rank = 0; rank <= 2; rank++) {
         for (size_t i = 0; i < all_.size(); i++) {
             if (ranks[i] != rank) continue;
-            items_.push_back(all_[i]);
+            items_.push_back(names && !names_[i].caption.empty() ? all_[i] + "  " + names_[i].caption : all_[i]);
             rows_.push_back(i);
         }
     }
@@ -168,20 +212,21 @@ void EditorPopup::BeforeEditor(ui::Context& ctx, ui::TextEditor& editor, bool ed
         OpenInsert();
     }
     ui::PopupEvent event;
-    if (mode_ == Mode::Insert || mode_ == Mode::Callout) {
-        // The typed text filters the list; Backspace takes it back, and in the callout types
-        // with nothing typed returns to the insert list.
+    if (TakesText()) {
+        // The typed text filters the list, or is the caption; Backspace takes it back, and with nothing typed
+        // returns from a list of the insert list's to that.
+        const size_t most = mode_ == Mode::Caption ? kMaxTypedCaption : md::kMaxFilterBytes;
         const std::vector<InputEvent>& events = ctx.Events();
         for (size_t i = 0; i < events.size(); i++) {
             if (ctx.IsConsumed(i)) continue;
             const InputEvent& e = events[i];
             if (e.type == InputEvent::Type::Text) {
-                if (filter_.size() + e.text.size() <= md::kMaxFilterBytes) filter_ += e.text;
+                if (filter_.size() + e.text.size() <= most) filter_ += e.text;
             } else if (e.type == InputEvent::Type::KeyDown && e.key == Key::Backspace && e.mods == 0) {
                 if (!filter_.empty()) {
                     while (!filter_.empty() && (static_cast<unsigned char>(filter_.back()) & 0xC0) == 0x80) filter_.pop_back();
                     if (!filter_.empty()) filter_.pop_back();
-                } else if (mode_ == Mode::Callout) {
+                } else if (mode_ != Mode::Insert) {
                     OpenInsert();
                 }
             } else {
@@ -199,7 +244,7 @@ void EditorPopup::BeforeEditor(ui::Context& ctx, ui::TextEditor& editor, bool ed
     } else {
         Reset(ctx);
         if (items_.empty()) return;
-        event = ui::PopupListKeys(ctx, kPopupId, static_cast<int>(items_.size()), !filter_.empty());
+        event = ui::PopupListKeys(ctx, kPopupId, static_cast<int>(items_.size()), !filter_.empty() && !complete_);
         // The code block's fence without a language: Enter goes into the block.
         if (event.action == ui::PopupAction::None && fenceTemplate_ && ctx.ConsumeKey(Key::Enter)) {
             handled_ = true;
@@ -217,16 +262,18 @@ void EditorPopup::BeforeEditor(ui::Context& ctx, ui::TextEditor& editor, bool ed
 void EditorPopup::AfterEditor(ui::Context& ctx, ui::TextEditor& editor, ui::RectF editorRect, bool editorFocused) {
     // Typing the editor took in this frame may have completed a trigger at the caret. Not text
     // the list took as its filter, nor an entry it put in, nor text another widget took.
-    bool typed = false;
-    for (const InputEvent& e : ctx.Events()) typed |= e.type == InputEvent::Type::Text;
-    if (typed && editorFocused && !handled_ && editor.Revision() != revisionBefore_ && mode_ != Mode::Insert &&
-        mode_ != Mode::Callout && !editor.HasSelection()) {
+    size_t typed = 0;
+    for (const InputEvent& e : ctx.Events()) typed += e.type == InputEvent::Type::Text ? e.text.size() : 0;
+    if (typed > 0 && editorFocused && !handled_ && editor.Revision() != revisionBefore_ && !TakesText() && !editor.HasSelection()) {
         const ui::TextBuffer& buffer = editor.Buffer();
         const size_t caret = editor.Caret();
-        const size_t lineStart = buffer.LineStart(buffer.LineOf(caret));
+        const size_t line = buffer.LineOf(caret), lineStart = buffer.LineStart(line);
         if (caret - lineStart <= md::kLinePrefixBytes) {
-            const md::Completion kind = md::CompletionTrigger(buffer.Copy(lineStart, caret - lineStart), wikiLinks_);
-            if (kind != md::Completion::None && !(kind == md::Completion::Fence && InFence(buffer, lineStart))) {
+            const std::string before = buffer.Copy(lineStart, caret - lineStart);
+            const md::Completion kind = md::CompletionTrigger(before, wikiLinks_, typed);
+            if (kind == md::Completion::Reference) {
+                if (!names_.empty() && !editor.Highlighter().InCode(line)) OpenCompletion(kind, lineStart + before.rfind('@') + 1, editor, false);
+            } else if (kind != md::Completion::None && !(kind == md::Completion::Fence && InFence(buffer, lineStart))) {
                 OpenCompletion(kind, caret, editor, false);
             }
         }
@@ -246,8 +293,8 @@ void EditorPopup::AfterEditor(ui::Context& ctx, ui::TextEditor& editor, ui::Rect
     if (mode_ == Mode::Completion && items_.empty()) return;
     const gfx::RectF caret = editor.CaretRect();
     const ui::RectF anchor{editorRect.x + caret.x, editorRect.y + caret.y, caret.w, caret.h};
-    const bool insert = mode_ == Mode::Insert || mode_ == Mode::Callout;
-    const ui::PopupEvent event = ui::PopupList(ctx, kPopupId, items_, anchor, insert ? "No match" : "");
+    const char* const none = mode_ == Mode::Completion ? "" : mode_ == Mode::Reference && names_.empty() ? "Nothing has a name yet" : "No match";
+    const ui::PopupEvent event = ui::PopupList(ctx, kPopupId, items_, anchor, none);
     if (event.action == ui::PopupAction::Pick) {
         Pick(event.index, editor);
         ctx.RequestAnimation();
@@ -273,6 +320,7 @@ void EditorPopup::OpenCompletion(md::Completion kind, size_t start, ui::TextEdit
         wikiLinkOpened_ = true;
         WikiLinkCandidates();
         break;
+    case md::Completion::Reference: NameCandidates(); break;
     case md::Completion::None: all_.clear(); break;
     }
     filter_.clear();
@@ -307,6 +355,14 @@ void EditorPopup::Pick(int row, ui::TextEditor& editor) {
         InsertBlock(editor, block, block.size(), false);
         break;
     }
+    case Mode::Caption:
+    case Mode::Reference: {
+        const std::string name = all_[index];
+        if (mode_ == Mode::Caption) InsertNamed(name, editor);
+        else InsertReference(name, editor);
+        Close();
+        break;
+    }
     case Mode::Completion: {
         const std::string item = all_[index];
         PickCompletion(item, editor);
@@ -318,29 +374,58 @@ void EditorPopup::Pick(int row, ui::TextEditor& editor) {
 }
 
 void EditorPopup::PickInsert(size_t entry, ui::TextEditor& editor) {
-    if (entry == kCalloutEntry) {
-        mode_ = Mode::Callout;
-        all_.assign(std::begin(kCalloutLabels), std::end(kCalloutLabels));
-        filter_.clear();
-        Filter(filter_);
-        reset_ = true;
+    const InsertEntry& e = kInsertEntries[entry];
+    switch (e.what) {
+    case Insert::Callout: OpenNext(Mode::Callout); return;
+    case Insert::Reference: OpenNext(Mode::Reference); return;
+    case Insert::Figure:
+    case Insert::Table:
+    case Insert::Equation:
+        wanted_ = e.what;
+        OpenNext(Mode::Caption);
         return;
-    }
-    Close();
-    if (entry == kPictureEntry) {
+    case Insert::Picture:
+        Close();
         pictureAsked_ = true;
         return;
-    }
-    if (entry == kFrontMatterEntry) {
+    case Insert::FrontMatter:
+        Close();
         InsertFrontMatter(editor);
         return;
+    case Insert::Block:
+    case Insert::Code: break;
     }
-    const InsertEntry& e = kInsertEntries[entry];
+    Close();
     const std::string_view block = e.block;
-    const size_t caret = e.caret == kBeforeClose ? block.rfind('\n') : e.caret;
+    const size_t caret = e.caret == InsertEntry::kBeforeClose ? block.rfind('\n') : e.caret;
     InsertBlock(editor, block, caret, e.after);
     // The code block asks for its language next.
-    if (entry == kCodeBlockEntry) OpenCompletion(md::Completion::Fence, editor.Caret(), editor, true);
+    if (e.what == Insert::Code) OpenCompletion(md::Completion::Fence, editor.Caret(), editor, true);
+}
+
+void EditorPopup::InsertNamed(const std::string& name, ui::TextEditor& editor) const {
+    const std::string label = " {#" + name + "}";
+    if (wanted_ == Insert::Equation) {
+        InsertBlock(editor, "$$\n\n$$" + label, 3, false);
+    } else if (wanted_ == Insert::Table) {
+        // The caret in the first cell, or where the caption goes.
+        const std::string caption = ": " + filter_ + label + "\n\n";
+        InsertBlock(editor, caption + kTable, filter_.empty() ? 2 : caption.size() + 2, false);
+    } else {
+        // The file's name selected, or the caret where the caption goes.
+        const std::string caption = "![" + filter_ + "](", figure = caption + kPicture;
+        InsertBlock(editor, figure + ")" + label.substr(1), filter_.empty() ? 2 : figure.size(), false);
+        if (!filter_.empty()) editor.Select(editor.Caret() - (figure.size() - caption.size()), editor.Caret());
+    }
+}
+
+void EditorPopup::InsertReference(const std::string& name, ui::TextEditor& editor) {
+    const ui::TextBuffer& buffer = editor.Buffer();
+    const size_t from = editor.SelectionStart(), to = editor.SelectionEnd();
+    const size_t before = from - std::min(from - buffer.LineStart(buffer.LineOf(from)), md::kLinePrefixBytes);
+    const size_t after = std::min(buffer.LineEnd(buffer.LineOf(to)) - to, md::kLinePrefixBytes);
+    const std::string text = md::ReferenceBetween("@" + name, buffer.Copy(before, from - before), buffer.Copy(to, after));
+    editor.Replace(from, to - from, text, text.size());
 }
 
 void EditorPopup::PickCompletion(const std::string& item, ui::TextEditor& editor) {
@@ -384,6 +469,12 @@ void EditorPopup::PickCompletion(const std::string& item, ui::TextEditor& editor
         break;
     case md::Completion::WikiLink:
         text = item + "]]";
+        caretOffset = text.size();
+        break;
+    case md::Completion::Reference:
+        // "@Fig:rig" begins a sentence: "Fig. 1".
+        text = item;
+        if (filter[0] >= 'A' && filter[0] <= 'Z') text[0] = static_cast<char>(text[0] - ('a' - 'A'));
         caretOffset = text.size();
         break;
     case md::Completion::None:

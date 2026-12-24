@@ -40,10 +40,13 @@
 //     embeds `[[note|alias]]` when SetWikiLinks (brackets Marker, target Link), bare `http://` and
 //     `https://` URLs as the engine links them (Url), emphasis, strong and strike delimiters
 //     matched by CommonMark's delimiter rules (`~` and `~~` as GFM's strikethrough; Marker; the
-//     text keeps its role; unmatched delimiters are text).
+//     text keeps its role; unmatched delimiters are text), names `{#fig:x width=50%}` at the line's end or, an
+//     equation's, behind `$$`, and references `@fig:x` and `[see @fig:a; @tbl:b, p. 3]` as the engine reads
+//     them (core/label.h; Link; a name that SetFaults has: Fault).
 // Inline syntax never spans lines: each line is read alone, so an emphasis or code span whose
 // delimiters sit on different lines is text. Indented code blocks, HTML blocks, lazy continuation
-// and list item nesting are not tracked: an indented line is read as if it were not indented.
+// and list item nesting are not tracked: an indented line is read as if it were not indented. Nor are
+// HTML tags: a reference in an attribute has its colour.
 // Soft wrapping plays no part: roles are by source byte.
 //
 // Fallbacks (plain text, documented limits): a line whose state is unknown; inline syntax of a
@@ -76,8 +79,9 @@ enum class SyntaxRole : uint8_t {
     Math,     // formulas
     Info,     // a fence's language, the front matter
     Comment,  // HTML comments
+    Fault,    // a reference to a name that nothing has, a name given twice
 };
-constexpr int kSyntaxRoleCount = 9;
+constexpr int kSyntaxRoleCount = 10;
 
 // A run of one role: from `start` (bytes from the line's start) to the next run's start, the last
 // to the line's end.
@@ -134,10 +138,15 @@ public:
     bool Known(size_t line) const { return Active() && line <= scan_; }
     // The state `line` starts in (meaningful when Known).
     uint16_t StateOf(size_t line) const { return states_[line]; }
+    // Whether `line` is known to start in fenced code, display math or the front matter.
+    bool InCode(size_t line) const;
 
     // Wiki links and embeds (Obsidian's dialect). Only the view's runs change.
     void SetWikiLinks(bool on);
     bool WikiLinks() const { return wikiLinks_; }
+    // The names the document asks for and gives to nothing, and those it gives more than once, as the engine
+    // told them of a build (PdfOptions::referenceFaults, a few). Only the view's runs change.
+    void SetFaults(std::vector<std::string> unknown, std::vector<std::string> repeated);
 
     // Makes the runs of lines [first, last] current: lines whose runs are missing or stale are
     // tokenized, up to `budget` bytes of their text. Returns whether a line of the range is left
@@ -196,6 +205,7 @@ private:
     // The last line a front matter's look-ahead depends on (0 without a front matter candidate).
     size_t frontMatterEnd_ = 0;
     bool wikiLinks_ = false;
+    std::vector<std::string> unknown_, repeated_;   // SetFaults
 
     // The view: lines [viewFirst_, viewFirst_ + view_.size()), their runs in runs_.
     size_t viewFirst_ = 0;
@@ -229,6 +239,7 @@ private:
     struct Bracket {
         uint32_t pos;       // the `[` (an image's `!`)
         uint32_t delims;    // delims_.size() when it opened
+        uint32_t references;   // that came before it
         bool image;
         bool active;
     };
