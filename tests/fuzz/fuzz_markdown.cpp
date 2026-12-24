@@ -2,9 +2,11 @@
 // The editor's Markdown helpers (ui/markdownedit.h) on any text: the headings a preview build
 // collects stay within their caps; every line's prefix, continuation, indentation and completion
 // trigger give edits inside the bytes they read; and Enter and Tab through a TextEditor, all
-// undone, give the text back.
+// undone, give the text back. And the pictures and notes a preview looks for in it (app/shownfiles.h) stay within
+// their caps.
 #include "harness.h"
 
+#include "app/shownfiles.h"
 #include "ui/markdownedit.h"
 #include "ui/texteditor.h"
 
@@ -40,6 +42,18 @@ int FuzzMarkdown(const uint8_t* data, size_t size) {
         total += heading.size();
     }
     if (total > md::kMaxHeadingTotal) Fail("headings over their total");
+
+    TinyPdf::PdfOptions options;
+    options.sourcePath = "/nowhere/document.md";
+    for (const auto dialect : {TinyPdf::MarkdownDialect::GitHub, TinyPdf::MarkdownDialect::Obsidian}) {
+        options.dialect = dialect;
+        ShownFiles files;
+        files.Update(text, options);
+        if (files.Count() > ShownFiles::kMaxFiles) Fail("too many files");
+        const size_t found = files.Count();
+        files.Update(text, options);
+        if (files.Count() != found || files.Changed()) Fail("the same text shows other files");
+    }
 
     for (size_t start = 0; start < text.size();) {
         size_t end = text.find('\n', start);

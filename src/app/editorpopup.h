@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The editor's popup list at the caret (ui::PopupList), while the editor keeps the focus: the
-// insert list (Ctrl+I, the footer's button: page break, table of contents, table, callout with its
+// insert list (Ctrl+I, the footer's button: page break, table of contents, image or PDF file, table, callout with its
 // types, Mermaid flowchart and sequence diagram, math block, code block, front matter, rule) and
 // the completions that open as Markdown is typed: fence names after ```, alert types after `> [!`
 // and, when the caller turns wiki links on, the document's headings (`#Heading`) and the note
@@ -47,6 +47,13 @@ public:
         return opened;
     }
 
+    // Whether the insert list's image or PDF file was picked since the last call (the caller then asks which); clears it.
+    bool TakePictureAsked() {
+        const bool asked = pictureAsked_;
+        pictureAsked_ = false;
+        return asked;
+    }
+
     // Opens the insert list at the caret.
     void OpenInsert();
     void Close();
@@ -89,6 +96,7 @@ private:
     std::vector<std::string> headings_;
     std::vector<std::string> notes_;
     bool wikiLinkOpened_ = false;
+    bool pictureAsked_ = false;
     bool embed_ = false;            // the wiki-link completion follows `![[`
     // The candidates and, after the filter, the rows and their candidates' indices.
     std::vector<std::string> all_;

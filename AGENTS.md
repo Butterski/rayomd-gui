@@ -57,7 +57,8 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   `PdfOptions::sourceMap` of a preview build, which the main window's source sync maps between
   editor lines and page positions), the editor's popup list (`editorpopup.h`: the insert list and
   the completions), the notes around an Obsidian document (`notes.h`: the note names `[[`
-  completes, the embedded notes a preview watches), EPUB and DOCX previews (`flowbuild.h`: the
+  completes), the files a preview shows and watches (`shownfiles.h`: embedded notes, pictures, PDF files)
+  and why a PDF file's page is not shown (`pdfpictures.h`), EPUB and DOCX previews (`flowbuild.h`: the
   worker's part, build, read, lay out; `flowview.h`: the pages in the pane; `flowpaint.h`: their
   drawing; `picturestore.h`: their pictures), editing on the page (`pageeditor.h`), opened EPUB and
   DOCX files (`convertfile.h`), the main window, arguments and snapshot mode.
@@ -146,11 +147,12 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   never blocks on a FIFO, size-capped) and `WriteFileAtomically` (a random, exclusively created
   temporary file renamed over the destination; `WriteMode::Document` flushes, keeps the
   permission bits and writes through a symlink, `WriteMode::Output` replaces a symlink,
-  `WriteMode::NewFile` never replaces anything: the dropped images copied beside a document).
+  `WriteMode::NewFile` never replaces anything: the dropped images and PDF files copied beside a document).
   Never a predictable `<path>.tmp` or `RayoMd::File::WriteAll` for them.
 - Threads: the UI thread (platform event loop, UI, presenting); a tile pool of
   `clamp(hardware_concurrency - 1, 1, 4)` threads; one build worker for the engine (it also
-  stats the notes a preview embeds, `EmbedWatch`, on focus-in and every 2 s while focused, and the
+  stats the notes, pictures and PDF files a preview shows, `ShownFiles`, at most 256, on focus-in and
+  every 2 s while focused, and the
   open document's file, `WatchDocument`, on focus-in and every second focused or not, one stat a
   look; the stamp is `Document::stamp`, taken by the open before its read and by the save after
   its rename, so the app's own save is no change; and it builds the book of an export with linked
@@ -160,7 +162,7 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   exports `BuildDocx`; EPUB and DOCX previews `FlowBuilder`); a preview pool of `clamp(hardware_concurrency / 2, 1, 3)` threads; one
   document loader that opens
   files, converts EPUB and DOCX ones, reloads the document when its file changed and the buffer is unmodified, copies dropped
-  images (`CopyImageBeside`) and lists the note names `[[` completes
+  images and PDF files (`CopyImageBeside`) and lists the note names `[[` completes
   (`ListNoteNames`, bounded). Workers hand results to the UI thread only
   through `Platform::PostToUi`; the one call between workers is the build worker's
   `PreviewPages::Prefetch` (thread-safe), which starts the renders of a just-parsed preview's
@@ -201,6 +203,12 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   (`PageEditor::GhostOf`), which `PageMap` and `SourceMap` leave out of every offset and the document never
   holds. `app.pageedit.random` (`RGUI_PAGEEDIT_SEEDS=20000` for a long run, `RGUI_PAGEEDIT_SEED=n` to
   follow one) holds random keys against the page before them: run it long after a change here.
+- The preview never reduces photos (`ExportSettings::ToPdfOptions`): with `imageDpi` the engine reads and, for
+  an EPUB or DOCX, hashes every photo's file on every build. Ten photos of 24 MB, processor time a keystroke
+  without and with it: PDF 4 and 9 ms, EPUB 9 and 24 ms, DOCX 12 and 24 ms; the first build of a PDF 0.06 and
+  0.6 s (2026-12-24).
+- A photo's EXIF orientation is the engine's to apply in a PDF and a DOCX, and ours in the EPUB view
+  (`doc::Media::turn`), as an EPUB keeps the file. The DOCX view shows a picture as its file is, as Word does.
 - An opened EPUB or DOCX is a new document without a file: its pictures are files in a folder of the
   cache (`MediaFolder`, gone with the document) from which relative paths resolve (`Document::SourcePath`)
   until the first save copies them beside it (`CopyMedia`, on the loader's thread, never over another file).

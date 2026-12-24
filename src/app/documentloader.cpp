@@ -2,9 +2,12 @@
 #include "app/documentloader.h"
 
 #include "app/notes.h"
+#include "app/pdfpictures.h"
 #include "app/platform.h"
 #include "app/safefile.h"
 #include "common/text_utils.h"
+#include "core/image_source.h"
+#include "core/rayomd_pdf_source.h"
 
 #include <cstdint>
 #include <string_view>
@@ -21,6 +24,8 @@ namespace fs = std::filesystem;
 constexpr int kMaxNameTries = 999;
 // The safe name's stem keeps at most this many bytes (cut at a code point).
 constexpr size_t kMaxStemBytes = 100;
+
+static_assert(kMaxDroppedImageBytes == TinyPdf::Internal::kMaxImageBytes);
 
 bool SafeAscii(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ||
@@ -62,14 +67,39 @@ std::string SafeStem(std::string_view name) {
 
 } // namespace
 
-void CopyImageBeside(const fs::path& source, const fs::path& document, ImageCopied& copied) {
+void CopyImageBeside(const fs::path& source, const fs::path& document, ImageCopied& copied, bool slides) {
     copied.ok = false;
     const std::string shown = source.filename().u8string();
+    const bool pdf = IsPdfName(shown);
     std::string bytes;
     std::string error;
-    if (!ReadRegularFile(source, kMaxDroppedImageBytes, bytes, &error)) {
+    if (!ReadRegularFile(source, pdf ? RayoMd::PdfSource::kMaxPdfBytes : kMaxDroppedImageBytes, bytes, &error)) {
         copied.status = "Cannot copy " + shown + ": " + error;
         return;
+    }
+    if (pdf && RayoMd::PdfSource::Inspect(bytes, false).Ok()) {
+        copied.holdsMarkdown = true;
+        return;
+    }
+    if (document.empty()) {
+        copied.status = kSaveFirst;
+        return;
+    }
+    // What the link and the status say of a PDF's pages.
+    const char* fragment = "";
+    std::string pages;
+    if (pdf) {
+        const PdfLink link = LookAtPdf(bytes, shown);
+        if (!link.fault.empty()) {
+            copied.status = "Cannot show " + shown + ": " + link.fault;
+            return;
+        }
+        if (link.pages > 1 && link.all && !slides) {
+            fragment = "#pages=1-";
+            pages = ", its " + std::to_string(link.pages) + " pages shown";
+        } else if (link.pages > 1) {
+            pages = ", page 1 of " + std::to_string(link.pages) + " shown: #page=2 after its name shows the next";
+        }
     }
     std::string extension = SafeName(source.extension().u8string());
     for (char& c : extension) {
@@ -85,10 +115,11 @@ void CopyImageBeside(const fs::path& source, const fs::path& document, ImageCopi
     }
     auto done = [&](const std::string& name, bool copiedBytes) {
         copied.ok = true;
-        copied.markdown = "![" + stem + "](images/" + name + ")";
+        copied.markdown = "![" + stem + "](images/" + name + fragment + ")";
         if (!copiedBytes) copied.status = "Linked images/" + name;
         else if (name == shown) copied.status = "Copied " + shown + " into images/";
         else copied.status = "Copied " + shown + " into images/ as " + name;
+        copied.status += pages;
     };
     // Dropped from that folder under a name that needs no change: linked as it is.
     if (stem + extension == shown && fs::equivalent(source, folder / fs::u8path(shown), ec)) {
@@ -149,8 +180,9 @@ uint64_t DocumentLoader::Load(std::string path, fs::path mediaCache) {
     return id;
 }
 
-uint64_t DocumentLoader::CopyImage(std::string source, std::string documentPath) {
+uint64_t DocumentLoader::CopyImage(std::string source, std::string documentPath, bool slides) {
     Request request;
+    request.slides = slides;
     request.path = std::move(source);
     request.documentPath = std::move(documentPath);
     {
@@ -230,7 +262,8 @@ void DocumentLoader::Run() {
         if (copy) {
             ImageCopied copied;
             copied.id = request.id;
-            CopyImageBeside(fs::u8path(request.path), fs::u8path(request.documentPath), copied);
+            CopyImageBeside(fs::u8path(request.path), fs::u8path(request.documentPath), copied, request.slides);
+            copied.path = std::move(request.path);
             copied.documentPath = std::move(request.documentPath);
             platform_.PostToUi([callbacks = callbacks_, copied = std::move(copied)]() mutable {
                 if (callbacks->alive && callbacks->onImage) callbacks->onImage(std::move(copied));

@@ -1019,7 +1019,7 @@ RGUI_TEST("app.insert_popup") {
     h.Type("Intro");
     h.KeyDown(Key::I, rgui::kModCtrl);
     CHECK(w.Popup().CurrentMode() == Mode::Insert);
-    CHECK_EQ(w.Popup().Items().size(), size_t(10));
+    CHECK_EQ(w.Popup().Items().size(), size_t(11));
     // Typing filters the list and does not reach the text.
     h.Type("page");
     CHECK_EQ(w.Popup().Items().size(), size_t(1));
@@ -1037,7 +1037,7 @@ RGUI_TEST("app.insert_popup") {
     CHECK(w.Popup().Items().empty());
     h.KeyDown(Key::Backspace);
     h.KeyDown(Key::Backspace);
-    CHECK_EQ(w.Popup().Items().size(), size_t(10));
+    CHECK_EQ(w.Popup().Items().size(), size_t(11));
     h.KeyDown(Key::Escape);
     CHECK(w.Popup().CurrentMode() == Mode::Closed);
     CHECK_EQ(std::string(editor.Text()), std::string("Intro"));
@@ -1426,7 +1426,7 @@ RGUI_TEST("app.image_drop") {
     StatusKind kind = StatusKind::Info;
     h.app->OnDropFile(picture.u8string());
     CHECK_EQ(w.ShownStatus(&kind),
-             std::string("Save the document first: a dropped image goes into the images folder beside it"));
+             std::string("Save the document first: its images go into the images folder beside it"));
     CHECK(kind == StatusKind::Warning);
     CHECK(!fs::exists(h.dir / "images"));
     CHECK(w.Editor().Text().empty());

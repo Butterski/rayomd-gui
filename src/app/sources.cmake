@@ -14,9 +14,11 @@ list(APPEND RGUI_CORE_SOURCES
     app/mainwindow.cpp
     app/notes.cpp
     app/pageeditor.cpp
+    app/pdfpictures.cpp
     app/picturestore.cpp
     app/previewpages.cpp
     app/safefile.cpp
+    app/shownfiles.cpp
     app/sourcemap.cpp
     app/themeselect.cpp
     app/version.cpp)
@@ -36,7 +38,9 @@ list(APPEND RGUI_SMALL_SOURCES
     app/mainwindow.cpp
     app/notes.cpp
     app/pageeditor.cpp
+    app/pdfpictures.cpp
     app/picturestore.cpp
     app/safefile.cpp
+    app/shownfiles.cpp
     app/themeselect.cpp
     app/version.cpp)

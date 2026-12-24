@@ -2,6 +2,7 @@
 #include "app/mainwindow.h"
 
 #include "app/themeselect.h"
+#include "core/deck.h"
 #include "pdf/reader.h"
 #include "text/fontindex.h"
 #include "ui/settingsfile.h"
@@ -44,10 +45,6 @@ std::vector<std::string> Names(const char* const* names, int count) {
     return std::vector<std::string>(names, names + count);
 }
 
-std::string Count(uint32_t n, const char* word) {
-    return std::to_string(n) + " " + word + (n == 1 ? "" : "s");
-}
-
 const char* DialogTitle(FileDialog kind) {
     switch (kind) {
     case FileDialog::OpenDocument: return "Open a document";
@@ -57,6 +54,7 @@ const char* DialogTitle(FileDialog kind) {
     case FileDialog::ExportDocx: return "Export DOCX";
     case FileDialog::ChooseTheme: return "Choose PDF theme file";
     case FileDialog::ChooseVault: return "Choose vault folder";
+    case FileDialog::InsertPicture: return "Insert an image or PDF file";
     }
     return "";
 }
@@ -83,6 +81,11 @@ std::string LowerExtension(const std::string& path) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     }
     return ext;
+}
+
+// The images a document takes, by their extension; a PDF file is one too when it holds no Markdown.
+bool IsImageExtension(const std::string& extension) {
+    return extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".svg";
 }
 
 // `path` when it ends in `extension` (".pdf", ".epub" or ".docx", any case), else with it appended.
@@ -179,8 +182,8 @@ MainWindow::MainWindow(Platform& platform, const text::FontIndex* fontIndex, Hoo
     worker_ = std::make_unique<BuildWorker>(
         platform_, *fonts_, [this](PreviewReady ready) { OnPreview(std::move(ready)); },
         [this](ExportFinished finished) { OnExport(std::move(finished)); }, std::move(build));
-    // A note the preview embeds changed on disk: build it again.
-    worker_->SetOnEmbedsChanged([this] { MarkPreviewDirty(); });
+    // A note, picture or PDF file the preview shows changed on disk: build it again.
+    worker_->SetOnFilesChanged([this] { MarkPreviewDirty(); });
     worker_->SetOnDocumentChanged([this](DocumentChange change) { OnDocumentChanged(change); });
     preview_ = std::make_unique<PreviewPages>(platform_, fontIndex, [this] {
         if (hooks_.requestFrame) hooks_.requestFrame();
@@ -323,7 +326,7 @@ void MainWindow::Frame(ui::Context& ctx) {
     dirty_ = false;
     inFrame_ = true;
     RectF win = ctx.WindowRect();
-    // Back in the window: the notes the preview embeds may have changed meanwhile.
+    // Back in the window: the files the preview shows may have changed meanwhile.
     if (ctx.WindowFocused() != windowFocused_) {
         windowFocused_ = ctx.WindowFocused();
         worker_->SetFocused(windowFocused_);
@@ -380,6 +383,7 @@ void MainWindow::Frame(ui::Context& ctx) {
     if (editor_.ZoomIndex() != zoomBefore) hooks_.settingsChanged();
     popup_.AfterEditor(ctx, editor_, editorRect, editorKeys);
     if (popup_.TakeWikiLinkOpened()) RefreshNoteNames();
+    if (popup_.TakePictureAsked()) AskPicture();
     // Typing, a press, the wheel or keys in the editor: it leads. A press shows its line in the
     // preview, at the caret's height (the panes start at the same y).
     if ((editor_.Revision() != revisionSeen_ && !pageFocused_) || editor_.UserScrolled() || editor_.PressedThisFrame()) {
@@ -514,8 +518,11 @@ void MainWindow::Footer(ui::Context& ctx, RectF rect) {
         const ui::Rgba color = kind == StatusKind::Error     ? t.colors.error
                                : kind == StatusKind::Warning ? t.colors.warning
                                                              : t.colors.mutedText;
-        ctx.DrawTextInRect(status, {statusX, rect.y, std::max(0.0f, countsX - kFooterMargin - statusX), rect.h}, small,
-                           color);
+        const RectF room{statusX, rect.y, std::max(0.0f, countsX - kFooterMargin - statusX), rect.h};
+        ctx.DrawTextInRect(status, room, small, color);
+        // What a narrow window cuts off, under the pointer.
+        const ui::Id id = ctx.MakeId("##status");
+        if (ctx.Interact(id, room).hovered && ctx.TextWidth(status, small) > room.w) ui::Tooltip(ctx, id, room, status);
     }
 }
 
@@ -1201,25 +1208,47 @@ void MainWindow::RequestClose() { Guarded(Action::Close); }
 void MainWindow::DropFile(const std::string& path) {
     const std::string ext = LowerExtension(path);
     const std::string name = fs::u8path(path).filename().u8string();
-    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".svg") {
-        const std::string document = doc_.SourcePath();
-        if (document.empty()) {
-            SetStatus("Save the document first: a dropped image goes into the images folder beside it",
-                      StatusKind::Warning);
-        } else if (loader_->CopyImage(path, document) == 0) {
-            SetStatus("Cannot copy " + name + ": too many images are being copied", StatusKind::Warning);
-        } else {
-            SetStatus("Copying " + name + "\xE2\x80\xA6", StatusKind::Info);
-        }
-        if (hooks_.requestFrame) hooks_.requestFrame();
+    if (IsImageExtension(ext) || ext == ".pdf") {
+        PlacePicture(path);
         return;
     }
-    if (ext != ".md" && ext != ".markdown" && ext != ".txt" && ext != ".pdf" && !IsConvertible(fs::u8path(path))) {
+    if (ext != ".md" && ext != ".markdown" && ext != ".txt" && !IsConvertible(fs::u8path(path))) {
         SetStatus("Not a Markdown, text, PDF, EPUB, DOCX or image file: " + name, StatusKind::Warning);
         if (hooks_.requestFrame) hooks_.requestFrame();
         return;
     }
     Guarded(Action::OpenPath, path);
+}
+
+void MainWindow::PlacePicture(const std::string& path) {
+    const std::string document = doc_.SourcePath();
+    const std::string name = fs::u8path(path).filename().u8string();
+    // A PDF may hold its Markdown, which needs no document: the loader reads it.
+    if (document.empty() && LowerExtension(path) != ".pdf") {
+        SetStatus(kSaveFirst, StatusKind::Warning);
+    } else {
+        // What tells a deck stands in its first lines.
+        constexpr size_t kFrontMatterBytes = 4096;
+        const std::string front = editor_.Buffer().Copy(0, std::min(kFrontMatterBytes, editor_.Buffer().Size()));
+        const bool slides = TinyPdf::Internal::BuildsDeck(front, export_.ToPdfOptions({}, false));
+        if (loader_->CopyImage(path, document, slides) == 0) {
+            SetStatus("Cannot copy " + name + ": too many images are being copied", StatusKind::Warning);
+        } else {
+            SetStatus((document.empty() ? "Reading " : "Copying ") + name + "\xE2\x80\xA6", StatusKind::Info);
+        }
+    }
+    if (hooks_.requestFrame) hooks_.requestFrame();
+}
+
+void MainWindow::AskPicture() {
+    AskPath(FileDialog::InsertPicture, SuggestedFolder(), [this](std::string path) {
+        const std::string extension = LowerExtension(path);
+        if (IsImageExtension(extension) || extension == ".pdf") {
+            PlacePicture(path);
+        } else {
+            SetStatus("Not a PNG, JPEG, SVG or PDF file: " + fs::u8path(path).filename().u8string(), StatusKind::Warning);
+        }
+    });
 }
 
 void MainWindow::Guarded(Action action, std::string path) {
@@ -1419,8 +1448,13 @@ void MainWindow::OnReloaded(DocumentLoaded loaded) {
 }
 
 void MainWindow::OnImageCopied(ImageCopied copied) {
+    if (copied.holdsMarkdown) {
+        SetStatus({}, StatusKind::Info);
+        Guarded(Action::OpenPath, std::move(copied.path));
+        return;
+    }
     if (!copied.ok) {
-        SetStatus(std::move(copied.status), StatusKind::Error);
+        SetStatus(std::move(copied.status), copied.documentPath.empty() ? StatusKind::Warning : StatusKind::Error);
     } else if (copied.documentPath != doc_.SourcePath() || loading_) {
         // Another document is open now: the copy stays, the link is not put into it.
         SetStatus(copied.status + "; the document changed, so no link was inserted", StatusKind::Warning);
@@ -1829,11 +1863,7 @@ void MainWindow::OnPreview(PreviewReady ready) {
         if (!ready.layoutOnly) {
             const char* const unit = ready.format == ExportFormat::Epub ? "chapter" : "page";
             std::string status = "Preview: " + Count(ready.pages, unit) + " in " + FormatMs(ready.ms);
-            if (ready.missingCharacters > 0) status += "; " + Count(ready.missingCharacters, "character") + " missing";
-            if (ready.failedImages > 0) {
-                status += "; " + Count(ready.failedImages, "image") + " failed";
-                if (doc_.SourcePath().empty()) status += "; save the document to show its relative images";
-            }
+            status += ready.warnings;
             SetStatus(std::move(status), StatusKind::Info, true);
         }
     } else {

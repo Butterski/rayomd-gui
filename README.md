@@ -81,8 +81,8 @@ toolkit or runtime to install.
 <td valign="top">
 
 ### Three formats, both ways
-**PDF** (also PDF/A-3b and PDF/UA-1), **EPUB 3** and **DOCX**, with styles, themes, contents and
-notes. Word and EPUB files open as Markdown, with their pictures.
+**PDF** (also PDF/A-3b, PDF/A-4, PDF/UA-1 and PDF/UA-2), **EPUB 3** and **DOCX**, with styles, themes,
+contents and notes. Word and EPUB files open as Markdown, with their pictures.
 
 </td>
 <td valign="top">
@@ -203,14 +203,22 @@ turns them off.
 Typing helps with the Markdown. Enter continues a list or a quote (`- `, `1. ` counting up,
 `- [ ] `, `> `, at the same indentation) and Enter on an empty item ends it; Tab and Shift+Tab
 indent and outdent a list item. `Ctrl+I`, or the footer's insert button, opens a list at the caret:
-page break, table of contents, table, callout (with GitHub's five types), Mermaid flowchart and
-sequence diagram, math block, code block, front matter and rule, each on lines of its own with the
-caret where you type next. Typing ```` ``` ```` at the start of a line lists the fence languages
+page break, table of contents, image or PDF file, table, callout (with GitHub's five types), Mermaid
+flowchart and sequence diagram, math block, code block, front matter and rule, each on lines of its own
+with the caret where you type next. Typing ```` ``` ```` at the start of a line lists the fence languages
 the PDF highlights (and `mermaid`, `math`), `> [!` the callout types and, with the Obsidian
 dialect, `[[` the document's headings and the names of the notes in its vault (`![[` the note
-names alone); type to filter, Enter or a click picks, Escape closes. An
-image dropped on a saved document (PNG, JPEG or SVG) is copied into an `images` folder beside it,
-never over an existing file, and linked at the caret.
+names alone); type to filter, Enter or a click picks, Escape closes.
+
+An image dropped on a saved document, or picked in the insert list (PNG, JPEG or SVG, at most 32 MB),
+is copied into an `images` folder beside it, never over an existing file, and linked at the caret. So is
+a **PDF**: its pages stand in the exported PDF as they are, text as text. One of up to ten pages is
+linked whole (`![offer](images/offer.pdf#pages=1-)`), a longer one by its first page, and the status
+line says so; `#page=3` or `#pages=2-5` choose others. EPUB and DOCX show the alt text of such a page.
+
+Photos stand upright in every view and export, however the camera was held. Pictures and PDF files the
+preview shows are followed on disk: a plot that a script draws again, or for the first time, shows within
+two seconds while the window has the focus, else when it gets it.
 
 <img src="assets/screenshot-epub.png" alt="The EPUB view: a note with a list, a tip, a table and a formula, its Markdown on the left, the e-book's chapter on the right">
 
@@ -220,7 +228,7 @@ never over an existing file, and linked at the caret.
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
 | `Ctrl+E` / `Ctrl+Shift+E` | Export (PDF, EPUB or DOCX, whichever is shown) / export to another file |
 | `Ctrl+,` | Show or hide the options |
-| `Ctrl+I` | Insert a page break, table, callout, diagram, math, code, front matter… at the caret |
+| `Ctrl+I` | Insert a page break, image or PDF file, table, callout, diagram, math, code, front matter… at the caret |
 | `Enter` / `Shift+Enter` | New line, continuing a list or quote / plain new line |
 | `Tab` / `Shift+Tab` | Indent / outdent a list item (elsewhere `Tab` inserts a tab) |
 | `Up`, `Down`, `Enter`, `Esc` | Move in, pick from, close the list at the caret |
@@ -230,9 +238,9 @@ never over an existing file, and linked at the caret.
 | `Ctrl+Q` | Quit |
 
 Every action that would lose unsaved text asks first. Files dropped on the window open: `.md`,
-`.markdown`, `.txt`, `.docx`, `.epub` and `.pdf`; `.png`, `.jpg`, `.jpeg` and `.svg` go into the
-document's `images` folder (save a new document first). A reversible RayoMD PDF, exported with its
-Markdown source embedded, opens as that source, checked byte for byte.
+`.markdown`, `.txt`, `.docx`, `.epub` and a reversible RayoMD PDF, one exported with its Markdown
+source embedded, which opens as that source, checked byte for byte. `.png`, `.jpg`, `.jpeg`, `.svg` and
+any other `.pdf` go into the document's `images` folder (save a new document first).
 
 The open file is followed on disk, so an agent or another editor can write it while you watch
 the preview: within a second of a change (a rewrite, or a new file renamed over it), focused or
@@ -302,7 +310,11 @@ The engine's export options, in the panel on the right (`Ctrl+,`), those of the 
   a new page before each heading of the top levels, page numbers, code coloured as on GitHub, and
   ` ```mermaid ` blocks drawn as diagrams (fifteen of Mermaid's types, from flowcharts to git
   graphs).
-- **Output:** PDF/A-3b, PDF/UA-1, compression, faster image encoding and the Markdown source embedded
+- **Color emoji** (PDF only, off by default): emoji as pictures from the system's emoji font, such as
+  Noto Color Emoji; without one the status line says what to install.
+- **Photos:** as their files are, or reduced to 96, 150, 220 or 300 pixels an inch of their place on the
+  page, in every format. The preview shows them as they are.
+- **Output:** PDF/A-3b, PDF/UA-1 or PDF/UA-2 (then PDF/A-4), compression, faster image encoding and the Markdown source embedded
   (PDF only), a PDF theme's font files embedded (EPUB whole, DOCX its TrueType faces; many font
   licences forbid it), URL images (Windows), opening the file after export. An EPUB is the document as
   chapters, split at page breaks; a DOCX is a Word document in Word's styles, with Word's lists, notes,

@@ -29,6 +29,7 @@ struct InsertEntry {
 const InsertEntry kInsertEntries[] = {
     {"Page break", "\\pagebreak", 0, true},
     {"Table of contents", "[TOC]", 0, true},
+    {"Image or PDF file\xE2\x80\xA6", nullptr, 0, false},
     {"Table", "|   |   |   |\n|---|---|---|\n|   |   |   |\n|   |   |   |", 2, false},
     {"Callout\xE2\x80\xA6", nullptr, 0, false},
     {"Mermaid flowchart",
@@ -42,9 +43,10 @@ const InsertEntry kInsertEntries[] = {
     // `***`, not `---`: on the first line `---` would open front matter.
     {"Horizontal rule", "***", 0, true},
 };
-constexpr size_t kCalloutEntry = 3;
-constexpr size_t kCodeBlockEntry = 7;
-constexpr size_t kFrontMatterEntry = 8;
+constexpr size_t kPictureEntry = 2;
+constexpr size_t kCalloutEntry = 4;
+constexpr size_t kCodeBlockEntry = 8;
+constexpr size_t kFrontMatterEntry = 9;
 
 const char* const kCalloutLabels[] = {"Note", "Tip", "Important", "Warning", "Caution"};
 
@@ -325,6 +327,10 @@ void EditorPopup::PickInsert(size_t entry, ui::TextEditor& editor) {
         return;
     }
     Close();
+    if (entry == kPictureEntry) {
+        pictureAsked_ = true;
+        return;
+    }
     if (entry == kFrontMatterEntry) {
         InsertFrontMatter(editor);
         return;

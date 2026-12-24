@@ -23,8 +23,9 @@
 // kPreviewBudgetMs (status `Preview stopped: the document takes too long to build`; no retry
 // before the next change), and when the window goes. Cancelled results are dropped silently.
 // Files open on the document loader's thread, the status saying `Opening <name>…` meanwhile.
-// Images dropped on a saved document are copied beside it on that thread too, and their link goes
-// in at the caret when the copy is done.
+// Images and PDF files dropped on a saved document, or picked in the insert list, are copied beside it
+// on that thread too, and their link goes in at the caret when the copy is done; a PDF that holds its
+// Markdown opens instead.
 //
 // Typing helpers: the editor continues lists and quotes itself; the popup list at the caret
 // (EditorPopup: the insert list on Ctrl+I and the footer's button, the completions after ```,
@@ -33,8 +34,8 @@
 // a wiki-link completion lists the note names of the vault or the document's folder, listed on
 // the loader's thread and listed again when the completion opens kNotesMaxAgeMs after the last.
 //
-// Embedded notes (Obsidian's `![[note]]`): the worker stamps the notes a preview embeds; when one
-// changes on disk (checked on focus-in and every BuildWorker::kEmbedCheckMs while focused, on the
+// The files a preview shows (pictures, PDF files, Obsidian's embedded notes): the worker stamps them; when
+// one changes on disk (checked on focus-in and every BuildWorker::kFileCheckMs while focused, on the
 // worker's thread) the preview is built again. An export with linked notes is the book of the note
 // and the notes it links to (the worker); the preview stays the note.
 //
@@ -136,9 +137,10 @@ public:
     // The window's close button, Ctrl+Q, the platform's close request: through the unsaved
     // prompt, then Hooks::quit.
     void RequestClose();
-    // A dropped file: .md .markdown .txt .pdf open through the unsaved prompt; .png .jpg .jpeg
-    // .svg on a saved document are copied into its `images` folder (CopyImageBeside, on the
-    // loader's thread) and linked at the caret; an unsaved document gets a status message.
+    // A dropped file: .md .markdown .txt .docx .epub, and a .pdf that holds its Markdown, open through the
+    // unsaved prompt; .png .jpg .jpeg .svg and any other .pdf on a saved document are copied into its
+    // `images` folder (CopyImageBeside, on the loader's thread) and linked at the caret; an unsaved
+    // document gets a status message.
     void DropFile(const std::string& path);
     // The status line; a preview's status gives way to the PDF theme's error and to the notice, and waits
     // kStatusHoldMs behind what the user's own action said.
@@ -276,6 +278,9 @@ private:
     void Proceed(Action action, const std::string& path);
     void NewDocument();
     void ShowOpenDialog();
+    // An image or PDF file for the document, as a drop brings it; the insert list asks which.
+    void PlacePicture(const std::string& path);
+    void AskPicture();
     // Saves to the document's path, else asks; `then` runs after a successful save.
     void Save(bool ask, std::function<void()> then = {});
     bool SaveTo(const std::string& path);

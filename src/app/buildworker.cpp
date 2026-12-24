@@ -6,6 +6,7 @@
 #include "app/safefile.h"
 #include "common/file_io.h"
 #include "core/book.h"
+#include "core/deck.h"
 #include "pdf/reader.h"
 #include "ui/markdownedit.h"
 
@@ -100,6 +101,23 @@ std::string FormatMs(double ms) {
         std::snprintf(text, sizeof text, "%.0f ms", ms);
     }
     return text;
+}
+
+std::string Count(uint32_t n, const char* word) {
+    return std::to_string(n) + " " + word + (n == 1 ? "" : "s");
+}
+
+std::string BuildWarnings(const TinyPdf::BuildResult& result, std::string_view pictureFault, bool saved) {
+    std::string warnings;
+    if (result.missingCharacters > 0) warnings += "; " + Count(result.missingCharacters, "character") + " missing";
+    if (result.lacksEmojiFont) warnings += "; no color emoji font (install Noto Color Emoji)";
+    if (result.failedImages > 0) {
+        warnings += "; " + Count(result.failedImages, "image") + " failed";
+        if (!pictureFault.empty()) warnings.append(": ").append(pictureFault);
+        if (!saved) warnings += "; save the document to show its relative images";
+    }
+    if (result.photosLeft > 0) warnings += "; " + Count(result.photosLeft, "photo") + " left as the file is";
+    return warnings;
 }
 
 BuildWorker::BuildWorker(Platform& platform, doc::FontLibrary& fonts, PreviewCallback onPreview, ExportCallback onExport,
@@ -202,8 +220,8 @@ void BuildWorker::CancelPreview() {
     });
 }
 
-void BuildWorker::SetOnEmbedsChanged(std::function<void()> onChanged) {
-    callbacks_->onEmbedsChanged = std::move(onChanged);
+void BuildWorker::SetOnFilesChanged(std::function<void()> onChanged) {
+    callbacks_->onFilesChanged = std::move(onChanged);
 }
 
 void BuildWorker::SetOnDocumentChanged(std::function<void(DocumentChange)> onChanged) {
@@ -236,25 +254,24 @@ void BuildWorker::SetFocused(bool focused) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (focused == focused_) return;
         focused_ = focused;
-        checkEmbeds_ = checkEmbeds_ || focused;
+        checkFiles_ = checkFiles_ || focused;
         checkDocument_ = checkDocument_ || focused;
     }
     wake_.notify_one();
 }
 
-void BuildWorker::CheckEmbeds() {
+void BuildWorker::CheckFiles() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        checkEmbeds_ = true;
+        checkFiles_ = true;
     }
     wake_.notify_one();
 }
 
-void BuildWorker::CheckWatched() {
-    if (embedsReported_ || embeds_.Empty() || !embeds_.Changed()) return;
-    embedsReported_ = true;
+void BuildWorker::CheckShownFiles() {
+    if (!files_.Changed()) return;
     platform_.PostToUi([callbacks = callbacks_] {
-        if (callbacks->alive && callbacks->onEmbedsChanged) callbacks->onEmbedsChanged();
+        if (callbacks->alive && callbacks->onFilesChanged) callbacks->onFilesChanged();
     });
 }
 
@@ -291,19 +308,19 @@ void BuildWorker::Run() {
                     document_ = std::move(*nextDocument_);
                     nextDocument_.reset();
                 }
-                // Embedded notes to watch, unchanged so far, in a focused window: a look every
-                // kEmbedCheckMs. The open document's file: a look every kDocumentCheckMs, focused
-                // or not. Otherwise the worker sleeps until asked.
-                const bool watchEmbeds = focused_ && !embeds_.Empty() && !embedsReported_;
+                // Files the preview shows, in a focused window: a look every kFileCheckMs. The open
+                // document's file: a look every kDocumentCheckMs, focused or not. Otherwise the
+                // worker sleeps until asked.
+                const bool watchFiles = focused_ && !files_.Empty();
                 const bool watchDocument = !document_.path.empty();
                 const auto now = std::chrono::steady_clock::now();
-                if (watchEmbeds && now >= embedsDue_) checkEmbeds_ = true;
+                if (watchFiles && now >= filesDue_) checkFiles_ = true;
                 if (watchDocument && now >= documentDue_) checkDocument_ = true;
-                if (checkEmbeds_) {
-                    checkEmbeds_ = false;
-                    embedsDue_ = now + std::chrono::milliseconds(kEmbedCheckMs);
+                if (checkFiles_) {
+                    checkFiles_ = false;
+                    filesDue_ = now + std::chrono::milliseconds(kFileCheckMs);
                     lock.unlock();
-                    CheckWatched();
+                    CheckShownFiles();
                     lock.lock();
                     continue;
                 }
@@ -315,10 +332,10 @@ void BuildWorker::Run() {
                     lock.lock();
                     continue;
                 }
-                if (watchEmbeds && watchDocument) {
-                    wake_.wait_until(lock, std::min(embedsDue_, documentDue_));
-                } else if (watchEmbeds) {
-                    wake_.wait_until(lock, embedsDue_);
+                if (watchFiles && watchDocument) {
+                    wake_.wait_until(lock, std::min(filesDue_, documentDue_));
+                } else if (watchFiles) {
+                    wake_.wait_until(lock, filesDue_);
                 } else if (watchDocument) {
                     wake_.wait_until(lock, documentDue_);
                 } else {
@@ -398,6 +415,13 @@ TinyPdf::BuildResult BuildWorker::BuildPreviewFlow(Job& job, PreviewReady& ready
     return result.build;
 }
 
+// Why an image of `job` failed, as far as the PDF files among its pictures tell; `files` are those its text shows.
+std::string_view BuildWorker::PictureFault(const TinyPdf::BuildResult& result, const Job& job, ShownFiles& files) {
+    if (result.failedImages == 0 || !files.HasPdfPictures()) return {};
+    if (job.format != ExportFormat::Pdf) return "only a PDF shows pages of PDF files";
+    return files.PdfFault(job.options, TinyPdf::Internal::BuildsDeck(job.utf8, job.options));
+}
+
 void BuildWorker::RunPreview(Job& job) {
     const auto start = std::chrono::steady_clock::now();
     job.options.sourcePath = job.sourcePath;
@@ -408,14 +432,8 @@ void BuildWorker::RunPreview(Job& job) {
     std::string bytes;
     if (!job.layoutOnly) {
         ready.themeError = ApplyTheme(job);
-        // The notes it embeds, stamped before the build reads them: a later edit shows as a change.
-        // Only Obsidian's dialect embeds notes.
-        if (job.options.dialect == TinyPdf::MarkdownDialect::Obsidian || !embeds_.Empty()) {
-            embeds_.Update(job.utf8, job.options);
-        }
-        embedsReported_ = false;
-        // Their next look comes a period after these stamps.
-        embedsDue_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(kEmbedCheckMs);
+        // The files it shows, stamped before the build reads them: a later write shows as a change.
+        files_.Update(job.utf8, job.options);
         // Into the storage of an earlier preview's PDF that is gone, when one is kept.
         if (job.format == ExportFormat::Pdf) bytes = pdf::RecycledBytes();
     }
@@ -447,8 +465,6 @@ void BuildWorker::RunPreview(Job& job) {
         });
         return;
     }
-    ready.missingCharacters = result.missingCharacters;
-    ready.failedImages = result.failedImages;
     ready.buildError = result.error;
     if (!result.Ok()) {
         ready.error = BuildErrorText(result.error);
@@ -473,6 +489,7 @@ void BuildWorker::RunPreview(Job& job) {
         }
     }
     if (!job.layoutOnly) {
+        if (result.Ok()) ready.warnings = BuildWarnings(result, PictureFault(result, job, files_), !job.sourcePath.empty());
         ready.stats = Document::ComputeStats(job.utf8);
         if (job.headings) ready.headings = ui::markdown::DocumentHeadings(job.utf8);
     }
@@ -504,8 +521,6 @@ void BuildWorker::RunExport(Job& job) {
     }
     finished.path = job.outputPath;
     finished.pages = result.pages;
-    finished.missingCharacters = result.missingCharacters;
-    finished.failedImages = result.failedImages;
     const fs::path output = fs::u8path(job.outputPath);
     if (!bookError.empty()) {
         finished.message = "Export failed: " + bookError;
@@ -530,6 +545,9 @@ void BuildWorker::RunExport(Job& job) {
         } else if (job.linkDepth > 0) {
             finished.message += "; save the document to add its linked notes";
         }
+        ShownFiles files;
+        if (result.failedImages > 0) files.Update(job.utf8, job.options);
+        finished.message += BuildWarnings(result, PictureFault(result, job, files), !job.sourcePath.empty());
     }
     const bool open = finished.ok && job.openAfter;
     Platform* platform = &platform_;

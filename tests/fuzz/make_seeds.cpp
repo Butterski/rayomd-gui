@@ -7,6 +7,7 @@
 // fontconfig files, a settings file, Markdown for the editor's helpers, DOCX bodies, the XKB keymaps and
 // Compose fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder, and Wayland
 // event streams for every event of every object FuzzWlWire makes.
+#include "../doc_testing.h"
 #include "harness.h"
 
 #include "common/crc32.h"
@@ -410,6 +411,11 @@ void Packages(const fs::path& source) {
     if (TinyPdf::BuildDocx(markdown, TinyPdf::PdfOptions(), bytes).Ok()) Write("package", "small.docx", bytes);
 
     CopyDir("picture", source / "tests/data/jpeg", ".jpg");
+    // A photo held on its side: an EXIF segment after the start of the image.
+    const std::string photo = Read(source / "tests/data/jpeg/444.jpg");
+    for (const int orientation : {3, 6}) {
+        Write("picture", "turned-" + std::to_string(orientation) + ".jpg", rgui::test::WithOrientation(photo, orientation));
+    }
     static constexpr int kKinds[][2] = {{0, 1}, {0, 8}, {0, 16}, {2, 8}, {2, 16}, {3, 2}, {3, 8}, {4, 8}, {6, 8}, {6, 16}};
     for (const auto& kind : kKinds) {
         for (const bool interlaced : {false, true}) {
@@ -531,6 +537,9 @@ int main(int argc, char** argv) {
     Write("markdown", "typing.md",
           "---\ntitle: x\n---\n# One ##\n\n- a\n  - [ ] b\n    1. c\n> > [!NOTE]\n> - d\n```py\n# no\n```\n"
           "~~~~\n~~~\n## Two\n\t3) e\n- - -\n```\n[[#One]] [[\n");
+    Write("markdown", "pictures.md",
+          "![a](b.png \"t\") [![c](<d e.svg>)](u) <img width=\"9\" src='f.jpg'>\n![g][h] ![h]\n[h]: i.pdf#page=2 'x'\n"
+          "[^1]: n\n![[j.png|300x200]] ![k](l.pdf#pages=2-)\n![[note#part|m]]\n![n](../o.png) ![](https://x.y/z.png)\n");
     // The highlighter's: a text, a NUL, then edits of five bytes (position, removed bytes,
     // inserted bytes, budget) and their inserted bytes.
     const std::string syntax =

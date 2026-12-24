@@ -1226,7 +1226,7 @@ RGUI_TEST("app.notes.names") {
 }
 
 // The notes a preview embeds are stamped; a change on disk, also of a nested embed, asks for a
-// new preview: on CheckEmbeds, on gaining the focus, and every kEmbedCheckMs while focused.
+// new preview: on CheckFiles, on gaining the focus, and every kFileCheckMs while focused.
 RGUI_TEST("app.notes.embed_staleness") {
     const fs::path dir = TempDir("embed-staleness");
     const fs::path note = dir / "note.md";
@@ -1239,7 +1239,7 @@ RGUI_TEST("app.notes.embed_staleness") {
     std::vector<rgui::PreviewReady> previews;
     int changed = 0;
     rgui::BuildWorker worker(platform, rgui::test::DocFonts(), [&](rgui::PreviewReady ready) { previews.push_back(std::move(ready)); }, nullptr);
-    worker.SetOnEmbedsChanged([&changed] { changed++; });
+    worker.SetOnFilesChanged([&changed] { changed++; });
     worker.SetFocused(false);
     ExportSettings settings;
     settings.dialect = ExportSettings::kObsidian;
@@ -1252,18 +1252,18 @@ RGUI_TEST("app.notes.embed_staleness") {
     };
 
     preview(settings);
-    worker.CheckEmbeds();
+    worker.CheckFiles();
     CHECK(!platform.PumpUntil([&] { return changed > 0; }, 300));
     // The embedded note changes: one request, until the next preview.
     TouchNote(note, "Note text, edited.\n\n![[inner]]\n", 2);
-    worker.CheckEmbeds();
+    worker.CheckFiles();
     CHECK(platform.PumpUntil([&] { return changed == 1; }, 5000));
-    worker.CheckEmbeds();
+    worker.CheckFiles();
     CHECK(!platform.PumpUntil([&] { return changed > 1; }, 300));
 
     // Built again: the new stamps hold. The nested note changes; gaining the focus checks.
     preview(settings);
-    worker.CheckEmbeds();
+    worker.CheckFiles();
     CHECK(!platform.PumpUntil([&] { return changed > 1; }, 300));
     TouchNote(inner, "Inner text, edited.\n", 2);
     worker.SetFocused(true);
@@ -1272,19 +1272,19 @@ RGUI_TEST("app.notes.embed_staleness") {
     // While focused, the worker looks by itself.
     preview(settings);
     TouchNote(inner, "Inner text, edited again.\n", 4);
-    CHECK(platform.PumpUntil([&] { return changed == 3; }, rgui::BuildWorker::kEmbedCheckMs * 3));
+    CHECK(platform.PumpUntil([&] { return changed == 3; }, rgui::BuildWorker::kFileCheckMs * 3));
 
     // Embeds as links, or GitHub's dialect: nothing is watched.
     ExportSettings links = settings;
     links.embeds = ExportSettings::kEmbedLink;
     preview(links);
     TouchNote(note, "Note text, edited twice.\n", 6);
-    worker.CheckEmbeds();
+    worker.CheckFiles();
     CHECK(!platform.PumpUntil([&] { return changed > 3; }, 300));
     ExportSettings github;
     preview(github);
     TouchNote(note, "Note text, edited thrice.\n", 8);
-    worker.CheckEmbeds();
+    worker.CheckFiles();
     CHECK(!platform.PumpUntil([&] { return changed > 3; }, 300));
 }
 
@@ -1297,9 +1297,9 @@ RGUI_TEST("app.notes.embed_watch") {
     TinyPdf::PdfOptions options;
     options.dialect = TinyPdf::MarkdownDialect::Obsidian;
     options.sourcePath = Utf8(dir / "doc.md");
-    rgui::EmbedWatch watch;
+    rgui::ShownFiles watch;
     watch.Update("![[a|alias]]\n ![[indented]]\ntext ![[inline]]\n![[img.png]]\n![[missing]]\n", options);
-    CHECK_EQ(watch.Count(), size_t(3));   // a, b, c
+    CHECK_EQ(watch.Count(), size_t(4));   // a, b, c and the picture, which is not there
     CHECK(!watch.Changed());
     // What a preview build of a large note with embeds pays once they are known: a scan of its
     // `![[` lines and a stat a note.
@@ -1315,13 +1315,13 @@ RGUI_TEST("app.notes.embed_watch") {
     std::printf("app.notes.embed_watch: %zu bytes, 3 notes: %.3f ms an update\n", large.size(), ms / kRounds);
     // Many embed lines: kMaxWatched notes at most.
     std::string many;
-    for (size_t i = 0; i < rgui::EmbedWatch::kMaxWatched + 10; i++) {
+    for (size_t i = 0; i < rgui::ShownFiles::kMaxFiles + 10; i++) {
         const std::string name = "n" + std::to_string(i);
         CHECK(RayoMd::File::WriteAll(dir / (name + ".md"), "x"));
         many += "![[" + name + "]]\n";
     }
     watch.Update(many, options);
-    CHECK_EQ(watch.Count(), rgui::EmbedWatch::kMaxWatched);
+    CHECK_EQ(watch.Count(), rgui::ShownFiles::kMaxFiles);
     // No source path: nothing.
     options.sourcePath.clear();
     watch.Update(many, options);
