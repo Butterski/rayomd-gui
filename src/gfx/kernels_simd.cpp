@@ -82,51 +82,68 @@ RGUI_AVX2 inline __m256i BlendFour(const uint32_t* rowA, const uint32_t* rowB, c
     return _mm256_packs_epi32(r02, r13);
 }
 
-// blend_mask's arithmetic (kernels.h blend_solid) on channel words: 255 - sa is sa ^ 255, and s + d is kept to
-// its low byte as the reference keeps it.
-// Two pixels as words (b g r a b g r a) under their coverage on each pixel's four words.
+// blend_solid's arithmetic (kernels.h) on channel words: 255 - sa is sa ^ 255, and s + d is kept to its low byte as
+// the reference keeps it.
+// Two pixels as words (b g r a b g r a) under their coverage on each pixel's four words. The alpha of
+// an opaque colour's s is the coverage itself.
+template <bool kOpaque>
 inline __m128i BlendWords(__m128i d, __m128i cov, __m128i color) {
     const __m128i s = Mul255Words(color, cov);
-    const __m128i keep = _mm_xor_si128(_mm_shufflehi_epi16(_mm_shufflelo_epi16(s, 0xFF), 0xFF), _mm_set1_epi16(0xFF));
+    const __m128i alpha = kOpaque ? cov : _mm_shufflehi_epi16(_mm_shufflelo_epi16(s, 0xFF), 0xFF);
+    const __m128i keep = _mm_xor_si128(alpha, _mm_set1_epi16(0xFF));
     return _mm_and_si128(_mm_add_epi16(s, Mul255Words(d, keep)), _mm_set1_epi16(0xFF));
 }
 
 // Four pixels under the four coverage bytes in the low dword of `cov`.
+template <bool kOpaque>
 inline __m128i BlendFour(__m128i px, __m128i cov, __m128i color) {
     const __m128i zero = _mm_setzero_si128();
     const __m128i x = _mm_unpacklo_epi8(cov, cov);  // c0 c0 c1 c1 c2 c2 c3 c3
     const __m128i y = _mm_unpacklo_epi16(x, x);      // c0 x4, c1 x4, c2 x4, c3 x4
-    const __m128i lo = BlendWords(_mm_unpacklo_epi8(px, zero), _mm_unpacklo_epi8(y, zero), color);
-    const __m128i hi = BlendWords(_mm_unpackhi_epi8(px, zero), _mm_unpackhi_epi8(y, zero), color);
+    const __m128i lo = BlendWords<kOpaque>(_mm_unpacklo_epi8(px, zero), _mm_unpacklo_epi8(y, zero), color);
+    const __m128i hi = BlendWords<kOpaque>(_mm_unpackhi_epi8(px, zero), _mm_unpackhi_epi8(y, zero), color);
     return _mm_packus_epi16(lo, hi);
 }
 
 // One row, 4 pixels at a time, then 2 and 1 (the lanes past them covered 0 and not stored).
+template <bool kOpaque>
 inline void BlendRow(uint32_t* d, const uint8_t* m, size_t w, __m128i color) {
     size_t i = 0;
     for (; i + 4 <= w; i += 4) {
         uint32_t c4;
         std::memcpy(&c4, m + i, 4);
         const __m128i px = _mm_loadu_si128(reinterpret_cast<const __m128i*>(d + i));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + i), BlendFour(px, _mm_cvtsi32_si128(static_cast<int>(c4)), color));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + i),
+                         BlendFour<kOpaque>(px, _mm_cvtsi32_si128(static_cast<int>(c4)), color));
     }
     if (i + 2 <= w) {
         uint16_t c2;
         std::memcpy(&c2, m + i, 2);
         const __m128i px = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(d + i));
-        _mm_storel_epi64(reinterpret_cast<__m128i*>(d + i), BlendFour(px, _mm_cvtsi32_si128(c2), color));
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(d + i), BlendFour<kOpaque>(px, _mm_cvtsi32_si128(c2), color));
         i += 2;
     }
     if (i < w) {
         const __m128i px = _mm_cvtsi32_si128(static_cast<int>(d[i]));
-        d[i] = static_cast<uint32_t>(_mm_cvtsi128_si32(BlendFour(px, _mm_cvtsi32_si128(m[i]), color)));
+        d[i] = static_cast<uint32_t>(_mm_cvtsi128_si32(BlendFour<kOpaque>(px, _mm_cvtsi32_si128(m[i]), color)));
     }
 }
 
+inline __m128i ColorWords(uint32_t color) {
+    return _mm_unpacklo_epi8(_mm_set1_epi32(static_cast<int>(color)), _mm_setzero_si128());
+}
+
+template <bool kOpaque>
+void BlendRows(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h, uint32_t color) {
+    const __m128i c = ColorWords(color);
+    for (size_t r = 0; r < h; r++) BlendRow<kOpaque>(dst + r * dstStride, mask + r * maskStride, w, c);
+}
+
+template <bool kOpaque>
 RGUI_AVX2 inline __m256i BlendWords(__m256i d, __m256i cov, __m256i color) {
     const __m256i s = Mul255Words(color, cov);
-    const __m256i keep =
-        _mm256_xor_si256(_mm256_shufflehi_epi16(_mm256_shufflelo_epi16(s, 0xFF), 0xFF), _mm256_set1_epi16(0xFF));
+    const __m256i alpha = kOpaque ? cov : _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(s, 0xFF), 0xFF);
+    const __m256i keep = _mm256_xor_si256(alpha, _mm256_set1_epi16(0xFF));
     return _mm256_and_si256(_mm256_add_epi16(s, Mul255Words(d, keep)), _mm256_set1_epi16(0xFF));
 }
 
@@ -159,6 +176,35 @@ RGUI_AVX2 inline void TransposeEight(const uint32_t* src, ptrdiff_t srcStride, u
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + dstStride), _mm256_unpackhi_epi64(a, b));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 2 * dstStride), _mm256_unpacklo_epi64(c, d));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 3 * dstStride), _mm256_unpackhi_epi64(c, d));
+    }
+}
+
+template <bool kOpaque>
+RGUI_AVX2 void BlendRowsAvx2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
+                             uint32_t color) {
+    const __m256i zero = _mm256_setzero_si256();
+    const __m128i c128 = ColorWords(color);
+    const __m256i c = _mm256_broadcastsi128_si256(c128);
+    // Coverage bytes c0..c7 (in every quadword) to words, each on its pixel's four channels, in
+    // the order the pixels unpack within the lanes: lo = c0 c1 | c4 c5, hi = c2 c3 | c6 c7.
+    const __m256i spreadLo = _mm256_setr_epi8(0, -128, 0, -128, 0, -128, 0, -128, 1, -128, 1, -128, 1, -128, 1, -128,
+                                              4, -128, 4, -128, 4, -128, 4, -128, 5, -128, 5, -128, 5, -128, 5, -128);
+    const __m256i spreadHi = _mm256_setr_epi8(2, -128, 2, -128, 2, -128, 2, -128, 3, -128, 3, -128, 3, -128, 3, -128,
+                                              6, -128, 6, -128, 6, -128, 6, -128, 7, -128, 7, -128, 7, -128, 7, -128);
+    for (size_t r = 0; r < h; r++) {
+        uint32_t* d = dst + r * dstStride;
+        const uint8_t* m = mask + r * maskStride;
+        size_t i = 0;
+        for (; i + 8 <= w; i += 8) {
+            int64_t c8;
+            std::memcpy(&c8, m + i, 8);
+            const __m256i cov = _mm256_set1_epi64x(c8);
+            const __m256i px = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i));
+            const __m256i lo = BlendWords<kOpaque>(_mm256_unpacklo_epi8(px, zero), _mm256_shuffle_epi8(cov, spreadLo), c);
+            const __m256i hi = BlendWords<kOpaque>(_mm256_unpackhi_epi8(px, zero), _mm256_shuffle_epi8(cov, spreadHi), c);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(d + i), _mm256_packus_epi16(lo, hi));
+        }
+        BlendRow<kOpaque>(d + i, m + i, w - i, c128);
     }
 }
 
@@ -207,36 +253,56 @@ RGUI_AVX2 void rgui_reverse_pixels_avx2(uint32_t* dst, const uint32_t* src, size
 
 void rgui_blend_mask_sse2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
                           uint32_t color) {
-    const __m128i c = _mm_unpacklo_epi8(_mm_set1_epi32(static_cast<int>(color)), _mm_setzero_si128());
-    for (size_t r = 0; r < h; r++) BlendRow(dst + r * dstStride, mask + r * maskStride, w, c);
+    (color >> 24 == 255 ? BlendRows<true> : BlendRows<false>)(dst, dstStride, mask, maskStride, w, h, color);
 }
 
-RGUI_AVX2 void rgui_blend_mask_avx2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w,
-                                    size_t h, uint32_t color) {
-    const __m256i zero = _mm256_setzero_si256();
-    const __m256i c = _mm256_unpacklo_epi8(_mm256_set1_epi32(static_cast<int>(color)), zero);
-    const __m128i c128 = _mm256_castsi256_si128(c);
-    // Coverage bytes c0..c7 (in every quadword) to words, each on its pixel's four channels, in
-    // the order the pixels unpack within the lanes: lo = c0 c1 | c4 c5, hi = c2 c3 | c6 c7.
-    const __m256i spreadLo = _mm256_setr_epi8(0, -128, 0, -128, 0, -128, 0, -128, 1, -128, 1, -128, 1, -128, 1, -128,
-                                              4, -128, 4, -128, 4, -128, 4, -128, 5, -128, 5, -128, 5, -128, 5, -128);
-    const __m256i spreadHi = _mm256_setr_epi8(2, -128, 2, -128, 2, -128, 2, -128, 3, -128, 3, -128, 3, -128, 3, -128,
-                                              6, -128, 6, -128, 6, -128, 6, -128, 7, -128, 7, -128, 7, -128, 7, -128);
-    for (size_t r = 0; r < h; r++) {
-        uint32_t* d = dst + r * dstStride;
-        const uint8_t* m = mask + r * maskStride;
-        size_t i = 0;
-        for (; i + 8 <= w; i += 8) {
-            int64_t c8;
-            std::memcpy(&c8, m + i, 8);
-            const __m256i cov = _mm256_set1_epi64x(c8);
-            const __m256i px = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i));
-            const __m256i lo = BlendWords(_mm256_unpacklo_epi8(px, zero), _mm256_shuffle_epi8(cov, spreadLo), c);
-            const __m256i hi = BlendWords(_mm256_unpackhi_epi8(px, zero), _mm256_shuffle_epi8(cov, spreadHi), c);
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(d + i), _mm256_packus_epi16(lo, hi));
-        }
-        BlendRow(d + i, m + i, w - i, c128);
+void rgui_blend_mask_avx2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
+                          uint32_t color) {
+    (color >> 24 == 255 ? BlendRowsAvx2<true> : BlendRowsAvx2<false>)(dst, dstStride, mask, maskStride, w, h, color);
+}
+
+void rgui_blend_solid_sse2(uint32_t* dst, const uint8_t* coverage, size_t n, uint32_t color) {
+    rgui_blend_mask_sse2(dst, 0, coverage, 0, n, 1, color);
+}
+
+void rgui_blend_solid_avx2(uint32_t* dst, const uint8_t* coverage, size_t n, uint32_t color) {
+    rgui_blend_mask_avx2(dst, 0, coverage, 0, n, 1, color);
+}
+
+// s + mul255(d, 255 - sa) = (257 (d (255 - sa) + 255 s + 128)) >> 16 while s <= sa, which keeps the sum
+// under 65,536: the colour is one constant with the rounding.
+void rgui_blend_over_sse2(uint32_t* dst, size_t n, uint32_t color) {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i keep = _mm_set1_epi16(static_cast<short>(255 - (color >> 24)));
+    const __m128i s = _mm_add_epi16(_mm_mullo_epi16(ColorWords(color), _mm_set1_epi16(255)), _mm_set1_epi16(128));
+    const auto blend = [&](__m128i words) {
+        return _mm_mulhi_epu16(_mm_add_epi16(_mm_mullo_epi16(words, keep), s), _mm_set1_epi16(257));
+    };
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const __m128i px = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + i));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i),
+                         _mm_packus_epi16(blend(_mm_unpacklo_epi8(px, zero)), blend(_mm_unpackhi_epi8(px, zero))));
     }
+    for (; i < n; i++) {
+        const __m128i px = _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(dst[i])), zero);
+        dst[i] = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(blend(px), zero)));
+    }
+}
+
+RGUI_AVX2 void rgui_blend_over_avx2(uint32_t* dst, size_t n, uint32_t color) {
+    const __m256i zero = _mm256_setzero_si256(), up = _mm256_set1_epi16(257);
+    const __m256i keep = _mm256_set1_epi16(static_cast<short>(255 - (color >> 24)));
+    const __m256i s = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_broadcastsi128_si256(ColorWords(color)), _mm256_set1_epi16(255)),
+                                       _mm256_set1_epi16(128));
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256i px = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(dst + i));
+        const __m256i lo = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpacklo_epi8(px, zero), keep), s), up);
+        const __m256i hi = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpackhi_epi8(px, zero), keep), s), up);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_packus_epi16(lo, hi));
+    }
+    rgui_blend_over_sse2(dst + i, n - i, color);
 }
 
 void rgui_bilinear_row_sse2(const uint32_t* rowA, const uint32_t* rowB, uint32_t wy1, const int32_t* xs,

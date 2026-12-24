@@ -307,6 +307,62 @@ RGUI_TEST("kernels.blend_span") {
     }
 }
 
+// ---- blend_over ----
+
+// Every premultiplied channel (no value above its alpha) over every destination.
+RGUI_TEST("kernels.blend_over") {
+    using OverFn = void (*)(uint32_t*, size_t, uint32_t);
+    for (const auto& variant : Variants<OverFn>("kernels.blend_over", rgui_blend_over_sse2, rgui_blend_over_avx2)) {
+        std::vector<uint32_t> under(256);
+        for (uint32_t d = 0; d < 256; d++) under[d] = d * 0x01010101u;
+        bool ok = true;
+        for (uint32_t alpha = 0; alpha < 256 && ok; alpha++) {
+            for (uint32_t s = 0; s <= alpha && ok; s++) {
+                const uint32_t color = alpha << 24 | s << 16 | (alpha - s) << 8 | s / 2;
+                std::vector<uint32_t> expect = under, got = under;
+                rgui_blend_over_scalar(expect.data(), expect.size(), color);
+                variant.fn(got.data(), got.size(), color);
+                ok = expect == got;
+                if (!ok) Report(variant.isa, static_cast<int>(alpha), "channel " + std::to_string(s));
+            }
+        }
+        Rng rng{0x9E3779B97F4A7C15ull};
+        for (size_t n = 0; n < 70 && ok; n++) {
+            Buffer dst(rng, n * 4, rng.Below(32));
+            std::vector<uint32_t> pixels(n + 1);
+            for (uint32_t& pixel : pixels) pixel = Pixel(rng, 1);
+            dst.Put(pixels.data(), n * 4);
+            Buffer expect = dst;
+            rgui_blend_over_scalar(pixels.data(), n, 0x80402010u);
+            expect.Put(pixels.data(), n * 4);
+            variant.fn(reinterpret_cast<uint32_t*>(dst.Data()), n, 0x80402010u);
+            ok = SameBytes(dst, expect);
+            if (!ok) Report(variant.isa, static_cast<int>(n), "length");
+        }
+    }
+}
+
+// Every coverage of every channel value over a few destinations, opaque and not: the 65,536 products.
+RGUI_TEST("kernels.blend_products") {
+    for (const auto& variant : Variants<SolidFn>("kernels.blend_products", rgui_blend_solid_sse2, rgui_blend_solid_avx2)) {
+        std::vector<uint8_t> coverage(256);
+        for (size_t i = 0; i < 256; i++) coverage[i] = static_cast<uint8_t>(i);
+        bool ok = true;
+        for (uint32_t value = 0; value < 256 && ok; value++) {
+            for (const uint32_t alpha : {255u, value}) {
+                for (const uint32_t under : {0xFFFFFFFFu, 0xFF000000u, 0xFF7F80C1u, value * 0x01010101u}) {
+                    const uint32_t color = alpha << 24 | value << 16 | value / 2 << 8 | value / 3;
+                    std::vector<uint32_t> expect(256, under), got = expect;
+                    rgui_blend_solid_scalar(expect.data(), coverage.data(), 256, color);
+                    variant.fn(got.data(), coverage.data(), 256, color);
+                    ok = ok && expect == got;
+                }
+            }
+            if (!ok) Report(variant.isa, static_cast<int>(value), "product");
+        }
+    }
+}
+
 // ---- blend_mask ----
 
 using MaskFn = void (*)(uint32_t*, size_t, const uint8_t*, size_t, size_t, size_t, uint32_t);

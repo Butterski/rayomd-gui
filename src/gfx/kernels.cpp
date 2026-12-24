@@ -233,6 +233,10 @@ void rgui_reverse_pixels_scalar(uint32_t* dst, const uint32_t* src, size_t n) {
     for (size_t i = 0; i < n; i++) dst[i] = src[n - 1 - i];
 }
 
+void rgui_blend_over_scalar(uint32_t* dst, size_t n, uint32_t color) {
+    for (size_t i = 0; i < n; i++) dst[i] = BlendPixel(dst[i], color, 255);
+}
+
 void rgui_rgb_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n) {
     for (size_t i = 0; i < n; i++, src += 3) dst[i] = rgui::gfx::PackArgb(255, src[0], src[1], src[2]);
 }
@@ -263,7 +267,7 @@ const Kernels& ScalarKernels() {
     static const Kernels kernels{rgui_accumulate_row_scalar, rgui_blend_solid_scalar, rgui_blend_span_scalar,
                                  rgui_ycc_to_bgra_scalar,    rgui_bilinear_row_scalar, rgui_blend_mask_scalar,
                                  rgui_transpose_pixels_scalar, rgui_reverse_pixels_scalar,
-                                 rgui_rgb_to_bgra_scalar,    rgui_cmyk_to_bgra_scalar, kImageScalar, "scalar"};
+                                 rgui_blend_over_scalar, rgui_rgb_to_bgra_scalar, rgui_cmyk_to_bgra_scalar, kImageScalar, "scalar"};
     return kernels;
 }
 
@@ -271,11 +275,11 @@ const Kernels& ActiveKernels() {
     static const Kernels sse2{rgui_accumulate_row_sse2, rgui_blend_solid_sse2,   rgui_blend_span_sse2,
                               rgui_ycc_to_bgra_sse2,    rgui_bilinear_row_sse2, rgui_blend_mask_sse2,
                               rgui_transpose_pixels_sse2, rgui_reverse_pixels_sse2,
-                              rgui_rgb_to_bgra_sse2,      rgui_cmyk_to_bgra_sse2, kImageSse2, "sse2"};
+                              rgui_blend_over_sse2, rgui_rgb_to_bgra_sse2, rgui_cmyk_to_bgra_sse2, kImageSse2, "sse2"};
     static const Kernels avx2{rgui_accumulate_row_avx2, rgui_blend_solid_avx2,   rgui_blend_span_avx2,
                               rgui_ycc_to_bgra_avx2,    rgui_bilinear_row_avx2, rgui_blend_mask_avx2,
                               rgui_transpose_pixels_avx2, rgui_reverse_pixels_avx2,
-                              rgui_rgb_to_bgra_avx2,      rgui_cmyk_to_bgra_avx2, kImageAvx2, "avx2"};
+                              rgui_blend_over_avx2, rgui_rgb_to_bgra_avx2, rgui_cmyk_to_bgra_avx2, kImageAvx2, "avx2"};
     // libgcc's check includes the OS saving the ymm state (OSXSAVE and XCR0).
     static const Kernels* const active = [] {
         __builtin_cpu_init();

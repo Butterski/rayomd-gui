@@ -28,6 +28,8 @@
 // transpose_pixels: dst[x * dstStride + y] = src[y * srcStride + x] for x in [0, w), y in [0, h); a negative
 //   stride, from the last row on, mirrors that side. The two do not overlap.
 // reverse_pixels: dst[i] = src[n - 1 - i] for i in [0, n). The two do not overlap.
+// blend_over: blend_solid of n pixels under full coverage, for a premultiplied colour (no channel above
+//   its alpha).
 // rgb_to_bgra: dst[i] = 0xFF, src[3i], src[3i + 1], src[3i + 2] as 0xAARRGGBB. Reads 3n bytes.
 // cmyk_to_bgra: four inks a pixel, 0 to 255, as the colours of printing inks on paper, opaque. In
 //   unsigned 16-bit words, m(a, b) = (a b) >> 16 and mix(a, b, t) = a - m(a, t) + m(b, t): with
@@ -56,6 +58,7 @@ void rgui_blend_mask_scalar(uint32_t* dst, size_t dstStride, const uint8_t* mask
 void rgui_transpose_pixels_scalar(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
                                   size_t h);
 void rgui_reverse_pixels_scalar(uint32_t* dst, const uint32_t* src, size_t n);
+void rgui_blend_over_scalar(uint32_t* dst, size_t n, uint32_t color);
 void rgui_rgb_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n);
 void rgui_cmyk_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n);
 
@@ -63,8 +66,6 @@ void rgui_cmyk_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n);
 // pointer alignment. The avx2 variants need a CPU with AVX2.
 uint32_t rgui_accumulate_row_sse2(int32_t* cells, uint8_t* alpha, size_t width, uint32_t evenOdd);
 uint32_t rgui_accumulate_row_avx2(int32_t* cells, uint8_t* alpha, size_t width, uint32_t evenOdd);
-void rgui_blend_solid_sse2(uint32_t* dst, const uint8_t* coverage, size_t n, uint32_t color);
-void rgui_blend_solid_avx2(uint32_t* dst, const uint8_t* coverage, size_t n, uint32_t color);
 void rgui_blend_span_sse2(uint32_t* dst, const uint32_t* src, const uint8_t* coverage, size_t n);
 void rgui_blend_span_avx2(uint32_t* dst, const uint32_t* src, const uint8_t* coverage, size_t n);
 void rgui_idct_islow_sse2(const int16_t* coefficients, uint8_t* out, size_t stride);
@@ -77,6 +78,10 @@ void rgui_bilinear_row_sse2(const uint32_t* rowA, const uint32_t* rowB, uint32_t
                             const uint32_t* ws, size_t n, uint32_t* dst);
 void rgui_bilinear_row_avx2(const uint32_t* rowA, const uint32_t* rowB, uint32_t wy1, const int32_t* xs,
                             const uint32_t* ws, size_t n, uint32_t* dst);
+void rgui_blend_solid_sse2(uint32_t* dst, const uint8_t* coverage, size_t n, uint32_t color);
+void rgui_blend_solid_avx2(uint32_t* dst, const uint8_t* coverage, size_t n, uint32_t color);
+void rgui_blend_over_sse2(uint32_t* dst, size_t n, uint32_t color);
+void rgui_blend_over_avx2(uint32_t* dst, size_t n, uint32_t color);
 void rgui_blend_mask_sse2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
                           uint32_t color);
 void rgui_blend_mask_avx2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
@@ -116,6 +121,7 @@ struct Kernels {
     void (*transposePixels)(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
                             size_t h);
     void (*reversePixels)(uint32_t* dst, const uint32_t* src, size_t n);
+    void (*blendOver)(uint32_t* dst, size_t n, uint32_t color);
     void (*rgbToBgra)(const uint8_t* src, uint32_t* dst, size_t n);
     void (*cmykToBgra)(const uint8_t* src, uint32_t* dst, size_t n);
     ImageKernels image;  // gfx/kernels_image.h

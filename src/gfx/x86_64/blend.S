@@ -1,14 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* rgui_blend_solid_{sse2,avx2} and rgui_blend_span_{sse2,avx2}: source-over compositing of
- * premultiplied pixels under 8-bit coverage, bit-exact with the scalar references
- * (gfx/kernels.h has the definition).
+/* rgui_blend_span_{sse2,avx2}: source-over compositing of premultiplied pixels under 8-bit
+ * coverage, bit-exact with the scalar reference (gfx/kernels.h has the definition).
  *
- * void rgui_blend_solid_<isa>(uint32_t* dst, const uint8_t* coverage, size_t n, uint32_t color)
  * void rgui_blend_span_<isa>(uint32_t* dst, const uint32_t* src, const uint8_t* coverage, size_t n)
  *
- * Channels are widened to 16-bit words. mul255(a, b) = (t + (t >> 8)) >> 8 with t = a * b + 128
- * never leaves 16 bits (t <= 65153, t + (t >> 8) <= 65407), so pmullw, paddw and psrlw compute it
- * exactly. 255 - sa is sa ^ 255. s + d is kept to its low byte, as the reference does, before
+ * Channels are widened to 16-bit words. mul255(a, b) = (t + (t >> 8)) >> 8 with t = a * b + 128 is
+ * (257 t) >> 16, so pmullw, paddw and pmulhuw compute it exactly. 255 - sa is sa ^ 255. s + d is kept to its low byte, as the reference does, before
  * the unsigned saturating pack. SSE2 takes 4 pixels at a time, AVX2 8; the rest go one at a time
  * (AVX2 hands its remainder to the SSE2 code after vzeroupper). */
 #include "asm.h"
@@ -23,6 +20,10 @@
     .rept 16
     .short 0x0080
     .endr
+.Lk_0101:
+    .rept 16
+    .short 0x0101
+    .endr
 /* vpshufb masks: coverage bytes c0..c7 (broadcast to every quadword) to words, each repeated
  * for the four channels: lo = c0 c1 | c4 c5, hi = c2 c3 | c6 c7, matching the in-lane unpacking
  * of the destination pixels 0 1 | 4 5 and 2 3 | 6 7. 0x80 makes a zero byte. */
@@ -35,13 +36,10 @@
 
 /* ---- SSE2 ---- */
 
-/* \r = mul255 of the products already in \r; clobbers \tmp. */
-.macro MUL255 r, tmp
+/* \r = mul255 of the products already in \r. */
+.macro MUL255 r
     paddw .Lk_0080(%rip), \r
-    movdqa \r, \tmp
-    psrlw $8, \tmp
-    paddw \tmp, \r
-    psrlw $8, \r
+    pmulhuw .Lk_0101(%rip), \r
 .endm
 
 /* The low 8 bytes of \r as words. */
@@ -86,11 +84,11 @@
     psrlw $8, %xmm1
     KEEP %xmm2, %xmm4
     pmullw %xmm4, %xmm0
-    MUL255 %xmm0, %xmm4
+    MUL255 %xmm0
     paddw %xmm2, %xmm0
     KEEP %xmm3, %xmm4
     pmullw %xmm4, %xmm1
-    MUL255 %xmm1, %xmm4
+    MUL255 %xmm1
     paddw %xmm3, %xmm1
     pand .Lk_00ff(%rip), %xmm0
     pand .Lk_00ff(%rip), %xmm1
@@ -104,41 +102,11 @@
     WORDS %xmm0
     KEEP %xmm2, %xmm4
     pmullw %xmm4, %xmm0
-    MUL255 %xmm0, %xmm4
+    MUL255 %xmm0
     paddw %xmm2, %xmm0
     pand .Lk_00ff(%rip), %xmm0
     packuswb %xmm0, %xmm0
     movd %xmm0, (A0)
-.endm
-
-/* blend_solid from (A0, A1, A2) on, the colour words in xmm5 (both quadwords). */
-.macro SOLID_SSE2 done
-    cmp $4, A2
-    jb 2f
-1:
-    COV4 A1
-    pmullw %xmm5, %xmm2
-    MUL255 %xmm2, %xmm4
-    pmullw %xmm5, %xmm3
-    MUL255 %xmm3, %xmm4
-    BLEND4
-    add $16, A0
-    add $4, A1
-    sub $4, A2
-    cmp $4, A2
-    jae 1b
-2:
-    test A2, A2
-    jz \done
-3:
-    COV1 A1
-    pmullw %xmm5, %xmm2
-    MUL255 %xmm2, %xmm4
-    BLEND1
-    add $4, A0
-    add $1, A1
-    sub $1, A2
-    jnz 3b
 .endm
 
 /* blend_span from (A0, A1, A2, A3) on. */
@@ -154,8 +122,8 @@
     punpckhbw %xmm5, %xmm5
     psrlw $8, %xmm5
     pmullw %xmm5, %xmm3
-    MUL255 %xmm2, %xmm4
-    MUL255 %xmm3, %xmm4
+    MUL255 %xmm2
+    MUL255 %xmm3
     BLEND4
     add $16, A0
     add $16, A1
@@ -171,7 +139,7 @@
     movd (A1), %xmm5
     WORDS %xmm5
     pmullw %xmm5, %xmm2
-    MUL255 %xmm2, %xmm4
+    MUL255 %xmm2
     BLEND1
     add $4, A0
     add $4, A1
@@ -179,15 +147,6 @@
     sub $1, A3
     jnz 3b
 .endm
-
-FUNC rgui_blend_solid_sse2
-    movd A3d, %xmm5
-    WORDS %xmm5
-    punpcklqdq %xmm5, %xmm5
-    SOLID_SSE2 .Lsolid_sse2_done
-.Lsolid_sse2_done:
-    ret
-ENDFUNC rgui_blend_solid_sse2
 
 FUNC rgui_blend_span_sse2
     SPAN_SSE2 .Lspan_sse2_done
@@ -197,11 +156,9 @@ ENDFUNC rgui_blend_span_sse2
 
 /* ---- AVX2 ---- */
 
-.macro VMUL255 r, tmp
+.macro VMUL255 r
     vpaddw .Lk_0080(%rip), \r, \r
-    vpsrlw $8, \r, \tmp
-    vpaddw \tmp, \r, \r
-    vpsrlw $8, \r, \r
+    vpmulhuw .Lk_0101(%rip), \r, \r
 .endm
 
 .macro VKEEP s, k
@@ -226,43 +183,17 @@ ENDFUNC rgui_blend_span_sse2
     vpsrlw $8, %ymm0, %ymm0
     VKEEP %ymm2, %ymm4
     vpmullw %ymm4, %ymm0, %ymm0
-    VMUL255 %ymm0, %ymm4
+    VMUL255 %ymm0
     vpaddw %ymm2, %ymm0, %ymm0
     VKEEP %ymm3, %ymm4
     vpmullw %ymm4, %ymm1, %ymm1
-    VMUL255 %ymm1, %ymm4
+    VMUL255 %ymm1
     vpaddw %ymm3, %ymm1, %ymm1
     vpand .Lk_00ff(%rip), %ymm0, %ymm0
     vpand .Lk_00ff(%rip), %ymm1, %ymm1
     vpackuswb %ymm1, %ymm0, %ymm0
     vmovdqu %ymm0, (A0)
 .endm
-
-FUNC rgui_blend_solid_avx2
-    vmovd A3d, %xmm5
-    vpunpcklbw %xmm5, %xmm5, %xmm5
-    vpsrlw $8, %xmm5, %xmm5
-    vpbroadcastq %xmm5, %ymm5
-    cmp $8, A2
-    jb 2f
-1:
-    VCOV8 A1
-    vpmullw %ymm5, %ymm2, %ymm2
-    VMUL255 %ymm2, %ymm4
-    vpmullw %ymm5, %ymm3, %ymm3
-    VMUL255 %ymm3, %ymm4
-    VBLEND8
-    add $32, A0
-    add $8, A1
-    sub $8, A2
-    cmp $8, A2
-    jae 1b
-2:
-    vzeroupper
-    SOLID_SSE2 .Lsolid_avx2_done
-.Lsolid_avx2_done:
-    ret
-ENDFUNC rgui_blend_solid_avx2
 
 FUNC rgui_blend_span_avx2
     cmp $8, A3
@@ -276,8 +207,8 @@ FUNC rgui_blend_span_avx2
     vpunpckhbw %ymm4, %ymm4, %ymm5
     vpsrlw $8, %ymm5, %ymm5
     vpmullw %ymm5, %ymm3, %ymm3
-    VMUL255 %ymm2, %ymm4
-    VMUL255 %ymm3, %ymm4
+    VMUL255 %ymm2
+    VMUL255 %ymm3
     VBLEND8
     add $32, A0
     add $32, A1
