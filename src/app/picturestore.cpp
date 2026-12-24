@@ -55,7 +55,7 @@ void PictureStore::BeginFrame() {
         const auto found = entries_.find(*it);
         Entry& entry = found->second;
         if (entry.frame == frame_ || entry.pending || !entry.image) continue;
-        bytes_ -= entry.image->pixels.size() * sizeof(uint32_t);
+        bytes_ -= gfx::HeldBytes(entry.image->pixels);
         entries_.erase(found);
         it = recent_.erase(it);
     }
@@ -141,12 +141,12 @@ void PictureStore::Delivered(const Job& job, std::shared_ptr<const gfx::Image> i
     if (found == entries_.end()) return;
     Entry& entry = found->second;
     entry.pending = false;
-    if (entry.image) bytes_ -= entry.image->pixels.size() * sizeof(uint32_t);
+    if (entry.image) bytes_ -= gfx::HeldBytes(entry.image->pixels);
     entry.failed = !image;
     entry.image = std::move(image);
     entry.width = job.width;
     entry.height = job.height;
-    if (entry.image) bytes_ += entry.image->pixels.size() * sizeof(uint32_t);
+    if (entry.image) bytes_ += gfx::HeldBytes(entry.image->pixels);
     if (onReady_) onReady_();
 }
 

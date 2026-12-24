@@ -422,7 +422,7 @@ std::shared_ptr<const gfx::Image> ImageCache::Find(const PdfHash& key, int level
 
 bool ImageCache::Insert(const PdfHash& key, int level, std::shared_ptr<const gfx::Image> image) {
     if (!image) return false;
-    const size_t bytes = image->pixels.size() * sizeof(uint32_t) + sizeof(gfx::Image) + 64;
+    const size_t bytes = gfx::HeldBytes(image->pixels) + sizeof(gfx::Image) + 64;
     if (bytes > budget_) return false;
     const Key k{key, level};
     std::lock_guard<std::mutex> lock(mutex_);

@@ -20,7 +20,7 @@ namespace {
 std::atomic<uint64_t> g_nextImageId{1};
 
 size_t ImageBytes(const gfx::Image* image) {
-    return (image ? image->pixels.capacity() * sizeof(uint32_t) : 0) + 64;
+    return (image ? gfx::HeldBytes(image->pixels) : 0) + 64;
 }
 
 // The strips of `count` that hold rows [top, bottom) (top == bottom: row `top`), clamped.
