@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 list(APPEND RGUI_TEST_SOURCES
+    pdf_compare.cpp
     test_jpeg.cpp
+    test_pdf_corpus.cpp
     test_pdf_golden.cpp
     test_pdf_limits.cpp
     test_pdf_reader.cpp

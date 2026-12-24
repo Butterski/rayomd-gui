@@ -305,6 +305,18 @@ cmake -S . -B build/mingw -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=x86_64-
 `dbus-run-session`, `weston`, `sway`) are separate ctest entries, added when CMake finds the
 tool.
 
+`pdf.corpus` holds the preview renderer to poppler over a folder of any PDF files, each put on a
+page by the engine as a document's image is; run it by hand after a change to `src/pdf/`:
+
+```sh
+RGUI_PDFTOCAIRO=$(command -v pdftocairo) RGUI_PDF_CORPUS=<folder> \
+  build/linux-release/tests/rayomd-gui-tests pdf.corpus
+```
+
+It prints what pages use that is not drawn, the differences and the times, and leaves a table
+(`pages.tsv`) and the worst pages side by side (`worst.png`) in the build's `corpus/`
+(`tests/test_pdf_corpus.cpp`). No PDF file of others goes into the repository.
+
 Releases (`release.yml`), as in `rayomd`: a push to `main` that changes `VERSION` publishes the
 release `v<VERSION>`, tagged at that commit, with the Linux tarball, the Arch package
 (`linux/pkgbuild`, its `pkgver` set from `VERSION`) and the Windows zip; a tag `v<VERSION>` or a

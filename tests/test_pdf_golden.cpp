@@ -3,13 +3,12 @@
 // corpus of the engine's PDFs, at 2 px/pt, compared in luminance after a 4x box downscale.
 #include "runner.h"
 
+#include "pdf_compare.h"
 #include "pdf_testing.h"
 
 #include "common/exact_math.h"
 #include "common/file_io.h"
 #include "core/export_options.h"
-#include "core/inflate.h"
-#include "core/png_filter.h"
 #include "gfx/png_write.h"
 #include "pdf/reader.h"
 #include "pdf/renderer.h"
@@ -33,10 +32,6 @@ double MsSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
-uint32_t Be32(const uint8_t* p) {
-    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) | (static_cast<uint32_t>(p[2]) << 8) | p[3];
-}
-
 // Luminance 0..255 of each pixel, rows top to bottom.
 struct Luma {
     int width = 0;
@@ -46,64 +41,6 @@ struct Luma {
 
 double Luminance(double r, double g, double b) {
     return (299 * r + 587 * g + 114 * b) / 1000.0;
-}
-
-// An 8-bit RGB or RGBA PNG (RGBA over white), as pdftocairo writes them.
-bool ReadPng(const std::string& path, Luma& out) {
-    std::string file;
-    if (!RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(path), 1u << 28, file) || file.size() < 8 || file.compare(0, 8, "\x89PNG\r\n\x1a\n") != 0) {
-        return false;
-    }
-    const uint8_t* data = reinterpret_cast<const uint8_t*>(file.data());
-    size_t at = 8;
-    int width = 0, height = 0, channels = 0;
-    std::string idat;
-    while (at + 12 <= file.size()) {
-        const uint32_t length = Be32(data + at);
-        const std::string_view type(file.data() + at + 4, 4);
-        if (length > file.size() - at - 12) return false;
-        const uint8_t* body = data + at + 8;
-        if (type == "IHDR" && length >= 13) {
-            width = static_cast<int>(Be32(body));
-            height = static_cast<int>(Be32(body + 4));
-            if (body[8] != 8 || body[12] != 0 || (body[9] != 2 && body[9] != 6)) return false;
-            channels = body[9] == 2 ? 3 : 4;
-        } else if (type == "IDAT") {
-            idat.append(reinterpret_cast<const char*>(body), length);
-        } else if (type == "IEND") {
-            break;
-        }
-        at += 12 + length;
-    }
-    if (width <= 0 || height <= 0 || width > 65536 || height > 65536) return false;
-    const size_t rowBytes = static_cast<size_t>(width) * channels;
-    RayoMd::Inflate::ZlibReader reader;
-    if (!reader.Start(reinterpret_cast<const uint8_t*>(idat.data()), idat.size(), (rowBytes + 1) * height, rowBytes + 1)) {
-        return false;
-    }
-    std::vector<uint8_t> up(rowBytes, 0), row(rowBytes);
-    out.width = width;
-    out.height = height;
-    out.values.resize(static_cast<size_t>(width) * height);
-    for (int y = 0; y < height; y++) {
-        const uint8_t* raw = reader.Take(rowBytes + 1);
-        if (!raw || !TinyPdf::Internal::UnfilterPngRow(raw[0], raw + 1, up.data(), rowBytes, channels, row.data())) {
-            return false;
-        }
-        for (int x = 0; x < width; x++) {
-            const uint8_t* p = row.data() + static_cast<size_t>(x) * channels;
-            double r = p[0], g = p[1], b = p[2];
-            if (channels == 4) {
-                const double a = p[3] / 255.0;
-                r = r * a + 255 * (1 - a);
-                g = g * a + 255 * (1 - a);
-                b = b * a + 255 * (1 - a);
-            }
-            out.values[static_cast<size_t>(y) * width + x] = Luminance(r, g, b);
-        }
-        up.swap(row);
-    }
-    return reader.Finish();
 }
 
 Luma FromImage(const rgui::gfx::Image& image) {
@@ -221,9 +158,9 @@ RGUI_TEST("pdf.golden") {
                                         " -l " + std::to_string(page + 1) + " -singlefile \"" + pdfPath + "\" \"" +
                                         prefix + "\"";
             CHECK_EQ(std::system(command.c_str()), 0);
-            Luma reference;
-            CHECK(ReadPng(prefix + ".png", reference));
-            const Luma mine = FromImage(ours);
+            rgui::gfx::Image theirs;
+            CHECK(rgui::pdftest::ReadPng(prefix + ".png", theirs));
+            const Luma reference = FromImage(theirs), mine = FromImage(ours);
             CHECK(std::abs(reference.width - mine.width) <= 1 && std::abs(reference.height - mine.height) <= 1);
             const int w4 = std::min(reference.width, mine.width) / 4, h4 = std::min(reference.height, mine.height) / 4;
             if (w4 <= 0 || h4 <= 0) continue;
