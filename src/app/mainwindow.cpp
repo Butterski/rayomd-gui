@@ -32,6 +32,8 @@ constexpr const char* kEmbedTooltip =
 constexpr const char* kPageNumbersTooltip =
     "The page number at the foot of every page. A PDF theme with footer-center = {page} / {pages} "
     "shows \"3 / 12\" instead.";
+constexpr const char* kPhotosTooltip = "JPEG photos of the exported file; the preview shows them as they are.";
+constexpr const char* kEmojiTooltip = "Needs a color emoji font, such as Noto Color Emoji.";
 constexpr const char* kEmbedFontsTooltip =
     "Puts the theme's font files into the EPUB whole, or its TrueType faces into the DOCX, which "
     "many font licences forbid.";
@@ -559,6 +561,8 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
     static const std::vector<std::string> embeds = Names(ExportSettings::kEmbedsNames, ExportSettings::kEmbedsCount);
     static const std::vector<std::string> linked =
         Names(ExportSettings::kLinkedNotesNames, ExportSettings::kLinkedNotesCount);
+    static const std::vector<std::string> accessible = Names(ExportSettings::kPdfUaNames, ExportSettings::kPdfUaCount);
+    static const std::vector<std::string> photos = Names(ExportSettings::kPhotosNames, ExportSettings::kPhotosCount);
     bool exportOnly = false;  // an option the preview does not use changed
     const bool obsidian = export_.dialect == ExportSettings::kObsidian;
     // Only what the format has: an EPUB has no pages, and what makes a PDF a PDF is a PDF's.
@@ -673,12 +677,23 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
     }
     check("Highlight code", export_.highlightCode);
     check("Mermaid diagrams", export_.diagrams);
+    if (pdf) {
+        const RectF r = row();
+        changed |= ui::Checkbox(ctx, "Color emoji", export_.colorEmoji, r);
+        ui::Tooltip(ctx, ctx.MakeId("Color emoji"), r, kEmojiTooltip);
+    }
 
     // Output.
     ui::SectionHeader(ctx, "Output", column);
+    {
+        const RectF r = labeled("Photos");
+        exportOnly |= ui::Dropdown(ctx, "##photos", export_.photos, photos, r);
+        ui::Tooltip(ctx, ctx.MakeId("##photos"), r, kPhotosTooltip);
+    }
     if (pdf) {
-        check("PDF/A-3b", export_.pdfa);
-        check("PDF/UA-1", export_.pdfua);
+        changed |= ui::Dropdown(ctx, "##pdfua", export_.pdfua, accessible, labeled("PDF/UA"));
+        // What PDF/UA-2 is written in, PDF 2.0, has no PDF/A-3.
+        check(export_.pdfua == ExportSettings::kUa2 ? "PDF/A-4" : "PDF/A-3b", export_.pdfa);
         check("Compress", export_.compress);
         check("Fast images", export_.fastImages);
         const RectF r = row();

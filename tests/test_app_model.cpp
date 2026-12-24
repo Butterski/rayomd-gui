@@ -72,6 +72,9 @@ RGUI_TEST("app.exportsettings.defaults") {
     CHECK_EQ(options.fastImages, false);
     CHECK_EQ(options.pdfa, false);
     CHECK_EQ(options.pdfua, false);
+    CHECK_EQ(options.pdfua2, false);
+    CHECK_EQ(options.imageDpi, 0);
+    CHECK(options.emoji == TinyPdf::EmojiStyle::Text);
     CHECK_EQ(options.highlightCode, true);
     CHECK_EQ(options.diagrams, engine.diagrams);
     CHECK_EQ(options.toc, false);
@@ -140,7 +143,8 @@ RGUI_TEST("app.exportsettings.mapping") {
     settings.compress = true;
     settings.fastImages = true;
     settings.pdfa = true;
-    settings.pdfua = true;
+    settings.pdfua = ExportSettings::kUa1;
+    settings.photos = ExportSettings::kPhotos220;
     settings.embedSource = true;
     settings.highlightCode = false;
     settings.diagrams = false;
@@ -162,6 +166,9 @@ RGUI_TEST("app.exportsettings.mapping") {
     CHECK_EQ(options.fastImages, true);
     CHECK_EQ(options.pdfa, true);
     CHECK_EQ(options.pdfua, true);
+    CHECK_EQ(options.pdfua2, false);
+    CHECK_EQ(options.imageDpi, 220);
+    CHECK(options.emoji == TinyPdf::EmojiStyle::Text);
     CHECK_EQ(options.embedSource, true);
     CHECK_EQ(options.highlightCode, false);
     CHECK_EQ(options.diagrams, false);
@@ -177,6 +184,14 @@ RGUI_TEST("app.exportsettings.mapping") {
     CHECK_EQ(options.embedSource, false);
     CHECK_EQ(options.pdfa, true);
     CHECK_EQ(options.toc, true);
+    // Nor does it reduce photos: each build would read their files again.
+    CHECK_EQ(options.imageDpi, 0);
+    settings.pdfua = ExportSettings::kUa2;
+    settings.colorEmoji = true;
+    options = settings.ToPdfOptions("/doc/a.md", true);
+    CHECK_EQ(options.pdfua, true);
+    CHECK_EQ(options.pdfua2, true);
+    CHECK(options.emoji == TinyPdf::EmojiStyle::Color);
     CHECK_EQ(options.sourcePath, std::string("/doc/a.md"));
 
     // The options of notes and long pages.
@@ -287,7 +302,9 @@ RGUI_TEST("app.exportsettings.persist") {
     settings.compress = true;
     settings.fastImages = true;
     settings.pdfa = true;
-    settings.pdfua = true;
+    settings.pdfua = ExportSettings::kUa2;
+    settings.photos = ExportSettings::kPhotos150;
+    settings.colorEmoji = true;
     settings.embedSource = true;
     settings.highlightCode = false;
     settings.diagrams = false;
@@ -330,7 +347,9 @@ RGUI_TEST("app.exportsettings.persist") {
     CHECK_EQ(loaded.compress, true);
     CHECK_EQ(loaded.fastImages, true);
     CHECK_EQ(loaded.pdfa, true);
-    CHECK_EQ(loaded.pdfua, true);
+    CHECK_EQ(loaded.pdfua, ExportSettings::kUa2);
+    CHECK_EQ(loaded.photos, ExportSettings::kPhotos150);
+    CHECK_EQ(loaded.colorEmoji, true);
     CHECK_EQ(loaded.embedSource, true);
     CHECK_EQ(loaded.highlightCode, false);
     CHECK_EQ(loaded.diagrams, false);
@@ -357,6 +376,8 @@ RGUI_TEST("app.exportsettings.persist") {
     edited.SetInt("export.footnotes", 2);
     edited.SetInt("export.embeds", 5);
     edited.SetInt("export.linkedNotes", 4);
+    edited.SetInt("export.pdfua", 3);
+    edited.SetInt("export.photos", 5);
     edited.SetString("export.highlightCode", "maybe");
     loaded.Load(edited);
     CHECK_EQ(loaded.style, ExportSettings::kElegant);
@@ -380,7 +401,17 @@ RGUI_TEST("app.exportsettings.persist") {
     CHECK_EQ(loaded.backlinks, false);
     CHECK_EQ(loaded.blackText, false);
     CHECK_EQ(loaded.hideTags, false);
+    CHECK_EQ(loaded.pdfua, ExportSettings::kUaOff);
+    CHECK_EQ(loaded.photos, ExportSettings::kPhotosWhole);
+    CHECK_EQ(loaded.colorEmoji, false);
     CHECK(loaded.themeError.empty());
+    // Until 2.0.0 PDF/UA was a switch.
+    for (const auto& [stored, meant] : {std::pair("true", ExportSettings::kUa1), std::pair("false", ExportSettings::kUaOff)}) {
+        rgui::ui::SettingsFile older;
+        older.SetString("export.pdfua", stored);
+        loaded.Load(older);
+        CHECK_EQ(loaded.pdfua, static_cast<int>(meant));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
