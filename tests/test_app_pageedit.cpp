@@ -258,7 +258,13 @@ RGUI_TEST("app.pageedit.enter") {
 RGUI_TEST("app.pageedit.erasing") {
     CHECK_EQ(Rig("abc\x01").Press(Key::Backspace).Page(), "ab|");
     CHECK_EQ(Rig("a\\*\x01" "b").Press(Key::Backspace).Markdown(), "ab");
-    CHECK_EQ(Rig("a &amp;\x01 b").Press(Key::Backspace).Page(), "a | b");
+    // A sentence with a display formula in it stays one.
+    CHECK_EQ(Rig("a $$x$$ b\x01 c").Type("d").Markdown(), "a $$x$$ bd c");
+    CHECK_EQ(Rig("\x01" "a $$x$$ b").Type("!").Markdown(), "!a $$x$$ b");
+    CHECK_EQ(Rig("a $$x$$ \x01" "b").Press(Key::Backspace).Markdown(), "a  b");
+    CHECK_EQ(Rig("a $$x$$ b\x01 c").Press(Key::Enter).Markdown(), "a $$x$$ b\n\nc");
+    CHECK_EQ(Rig("a &amp;\x01 b").Press(Key::Backspace).Markdown(), "a  b");
+    CHECK_EQ(Rig("a &amp;\x01 b").Press(Key::Backspace).Page(), "a |b");   // two blanks show as one
     CHECK_EQ(Rig("a **b\x01** c").Press(Key::Backspace).Markdown(), "a  c");
     CHECK_EQ(Rig("a [b\x01](u) c").Press(Key::Backspace).Markdown(), "a  c");
     CHECK_EQ(Rig("a **\x01" "b** c").Press(Key::Delete).Markdown(), "a  c");
@@ -299,7 +305,7 @@ RGUI_TEST("app.pageedit.clipboard") {
     };
     // Within a paragraph a text keeps its styles and links.
     CHECK_EQ(cut("a **b\x02" "c** d\x01 e", "c d", "a b| e"), "a **bc** d e");
-    CHECK_EQ(cut("a \x02[li](u)\x01 b", "li", "a | b"), "a [li](u) b");
+    CHECK_EQ(cut("a \x02[li](u)\x01 b", "li", "a |b"), "a [li](u) b");
     CHECK_EQ(cut("a `x\x02y\x01z`", "y", "a x|z"), "a `xyz`");
     // Paragraphs keep what they are.
     CHECK_EQ(cut("\x02one\n\n## two\n\n- thr\x01" "ee", "one\ntwo\nthr", "* |ee"), "one\n\n## two\n\n- three");
@@ -416,6 +422,7 @@ RGUI_TEST("app.pageedit.random") {
         for (int step = 0; step < 40; step++) {
             const Rig::Model before = rig.Read();
             const std::string markdown = rig.Markdown();
+            const size_t caret = rig.editor.Caret();
             if (only) std::printf("%s\n[[%s]] caret %zu\n", log.c_str(), markdown.c_str(), rig.editor.Caret());
             const size_t what = pick(100);
             if (what < 45) {
@@ -432,8 +439,24 @@ RGUI_TEST("app.pageedit.random") {
                 std::vector<std::string> wanted = before.texts;
                 std::string& text = wanted[before.paragraph];
                 text.insert(before.at, typed);
-                bool same = after.texts.size() == wanted.size();
-                for (size_t i = 0; same && i < wanted.size(); i++) same = collapsed(after.texts[i]) == collapsed(wanted[i]);
+                const auto shows = [&] {
+                    bool same = after.texts.size() == wanted.size();
+                    for (size_t i = 0; same && i < wanted.size(); i++) same = collapsed(after.texts[i]) == collapsed(wanted[i]);
+                    return same;
+                };
+                bool same = shows();
+                // Of several blanks the page shows one, and none where a line starts: between two of them, and before
+                // one, the text typed makes the other show.
+                size_t next = caret;
+                while (next < markdown.size() && (markdown[next] == '<' || std::string_view("*_~").find(markdown[next]) != std::string_view::npos)) {
+                    next = markdown[next] == '<' ? std::min(markdown.find('>', next), markdown.size() - 1) + 1 : next + 1;
+                }
+                const bool hidden = next < markdown.size() && markdown[next] == ' ' && (before.at == 0 || (caret > 0 && markdown[caret - 1] == ' '));
+                for (const size_t blank : {before.at + typed.size(), before.at}) {
+                    if (same || !hidden) break;
+                    text.insert(blank, " ");
+                    same = shows();
+                }
                 // A space can make a block of what is before it.
                 const bool block = typed == " " && after.kinds.size() == before.kinds.size() && after.kinds[before.paragraph] != before.kinds[before.paragraph];
                 if (!same && !block) {

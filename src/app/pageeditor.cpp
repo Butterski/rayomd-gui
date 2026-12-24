@@ -25,7 +25,7 @@ bool Punctuation(char c) {
 bool AllBlank(std::string_view text) { return std::all_of(text.begin(), text.end(), Blank); }
 
 // What a comparison of texts looks at: spaces and line ends of any number as one space, none at the ends,
-// no ghosts.
+// no ghosts, none behind a formula or picture either: behind a display formula in a sentence the page shows none.
 std::string Plain(std::string_view text) {
     std::string out;
     out.reserve(text.size());
@@ -39,7 +39,8 @@ std::string Plain(std::string_view text) {
             space = true;
             continue;
         }
-        if (space && !out.empty()) out += ' ';
+        const bool object = out.size() >= doc::kObjectBytes && out.compare(out.size() - doc::kObjectBytes, doc::kObjectBytes, doc::kObject) == 0;
+        if (space && !out.empty() && !object) out += ' ';
         space = false;
         out += text[i];
     }
@@ -143,6 +144,11 @@ bool StartsBlock(std::string_view line, bool below = false) {
     size_t digits = 0;
     while (digits < line.size() && Digit(line[digits])) digits++;
     return digits <= 9 && digits < line.size() && (line[digits] == '.' || line[digits] == ')') && ends(digits + 1) && digits + 1 < line.size();
+}
+
+bool LoneDash(std::string_view line) {
+    const size_t dash = line.find('-');
+    return dash != std::string_view::npos && AllBlank(line.substr(0, dash)) && AllBlank(line.substr(dash + 1));
 }
 
 // Whether a whole line, its markers too, is a rule: "- --".
@@ -535,6 +541,14 @@ bool PageEditor::PreviousParagraph(const Position& p, Position& previous) const 
     }
 }
 
+// Whether what is above the paragraph may be an item or in one.
+bool PageEditor::BelowItem(const Paragraph& p) const {
+    Position above;
+    if (p.item || !PreviousParagraph(p.at, above)) return false;
+    const doc::Paragraph& paragraph = map_->ParagraphOf(above);
+    return paragraph.item || paragraph.task || paragraph.list != doc::kNone || map_->Of().flow->styles->paragraphs[paragraph.style].left > 0;
+}
+
 // ---- moving ---------------------------------------------------------------------------------------------------
 
 // The Markdown of the page's text between two places: from its first character's to its last one's, without
@@ -900,13 +914,16 @@ bool PageEditor::Written(size_t at, std::string_view text, std::string& written,
     const bool content = inCell_ || atx;   // no blocks in it
     const bool below = known && lineBegin > p.begin, block = content || StartsBlock(lineBefore + lineAfter, below);
     const size_t line = before.size() - std::min(before.size(), lineBefore.size());   // where the line starts in it
+    // A '-' alone is text, but below an item another one.
+    const bool item = !block && (!known || BelowItem(p));
+    const auto starts = [&](std::string_view all) { return StartsBlock(all, below) || (item && LoneDash(all)); };
     const std::string markers = Copy(LineStart(at), lineBegin);
     const auto shows = [&](const std::string& head, const std::string& piece) {
         if (!block && IsRule(markers.substr(std::min(markers.find_first_not_of(" \t>"), markers.size())) + head.substr(std::min(line, head.size())) + piece + lineAfter)) return false;
         if (inCell_ && after.empty() && !piece.empty() && piece.back() == '\\') return false;
         if (atx && ClosesHeading(head + piece + after)) return false;
         return Plain(Shown(OneLine(head) + piece + after, inCell_)) == wanted &&
-               (block || !StartsBlock(head.substr(std::min(line, head.size())) + piece + lineAfter, below));
+               (block || !starts(head.substr(std::min(line, head.size())) + piece + lineAfter));
     };
     // Behind the text: the engine may take what follows it for a part of it, or it for a part of that.
     const auto place = [&](const std::string& head, const std::string& piece) {
@@ -1320,6 +1337,12 @@ std::vector<doc::InlineSpan> PageEditor::Spans(const Paragraph& p, uint32_t from
                 span = doc::InlineSpan();
                 span.raw = true;
                 span.text = known ? Copy(begin, end) : std::string(" ");
+                // The space behind a display formula, which the page leaves out.
+                if (known && run.object != kNone && b == run.end && b < to && k + 1 < paragraph.pieceEnd) {
+                    size_t next = 0, nextEnd = 0;
+                    const doc::Piece& behind = chunk.pieces[k + 1];
+                    if (map_->SourceRange({p.at.part, p.at.paragraph, behind.begin}, behind.end, next, nextEnd) && next > end && AllBlank(Copy(end, next))) span.text += ' ';
+                }
             } else {
                 span.text = std::string(text);
                 for (size_t ghost = span.text.find(kGhost); ghost != std::string::npos; ghost = span.text.find(kGhost)) span.text.erase(ghost, kGhost.size());
@@ -1449,7 +1472,7 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
             if (p.style->role == doc::Role::Heading && p.prefix.find('#') != std::string::npos && ClosesHeading(head)) continue;
             if (between == "<br>" && Plain(Shown(head + between + tail, p.cell)) != Plain(wantedHead + " " + wantedTail)) continue;
             if (!Balanced(head) || Plain(Shown(head, p.cell)) != wantedHead || Plain(Shown(tail, p.cell)) != wantedTail) continue;
-            if (!p.cell && ((!block && StartsBlock(head)) || (!head.empty() && StartsBlock(tail)) || turns(Copy(p.begin, stop)))) break;
+            if (!p.cell && ((!block && (StartsBlock(head) || (LoneDash(head) && BelowItem(p)))) || (!head.empty() && StartsBlock(tail)) || turns(Copy(p.begin, stop)))) break;
             edits.push_back({stop, start - stop, between});
             const size_t caret = stop + between.size();
             Apply(std::move(edits), caret);

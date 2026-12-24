@@ -124,6 +124,7 @@ private:
     Position ParagraphStart(const Position& p) const;
     bool NextParagraph(const Position& p, Position& next) const;
     bool PreviousParagraph(const Position& p, Position& previous) const;
+    bool BelowItem(const Paragraph& p) const;
 
     void TypeNow(std::string_view text);
     bool TypeStyled(std::string_view text);

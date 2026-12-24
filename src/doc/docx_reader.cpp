@@ -85,6 +85,7 @@ struct ParagraphEntry {
     uint32_t box = 0;          // equal for paragraphs that share a box, 0 for none
     bool foot = false;
     bool taskStyle = false;    // of a list, but without a marker: a task item, when its text starts with a box
+    bool tight = false;        // no space after it, though its style has some
     size_t section = kNpos;    // of its w:sectPr in the markup
     Box shape;
 };
@@ -177,8 +178,8 @@ public:
 
     // Reads the block whose start tag `x_` just read, at the top level of the part.
     void ReadBlock() { Block(top_, nullptr); }
-    // Whether the chunk may end here: no field reaches over its end.
-    bool AtRest() const { return fields_.empty(); }
+    // Whether the chunk may end here: no field reaches over its end, and no sentence.
+    bool AtRest() const { return fields_.empty() && !(entry_ && entry_->tight && (LastDisplay() || DisplayNext())); }
     size_t Size() const { return x_.At() - begin_; }
     // The box the last block is in, 0 for none.
     uint32_t OpenBox() const { return top_.key; }
@@ -332,6 +333,50 @@ private:
         inParagraph_ = false;
     }
 
+    static bool Display(const Chunk& c, const Run& run) {
+        return run.object != kNone && c.objects[run.object].kind == ObjectKind::Formula && c.objects[run.object].display;
+    }
+    // Whether the last paragraph ends with a display formula.
+    bool LastDisplay() const {
+        return !c_.paragraphs.empty() && c_.paragraphs.back().runEnd > c_.paragraphs.back().runBegin && Display(c_, c_.runs[c_.paragraphs.back().runEnd - 1]);
+    }
+    // Whether the next block is a paragraph that begins with one.
+    bool DisplayNext() const {
+        XmlReader next = x_;
+        if (!next.ToStart() || next.Name() != "w:p") return false;
+        while (next.ToStart()) {
+            if (next.Name() == "m:oMathPara") return true;
+            if (next.Name() != "w:pPr" && next.Name() != "w:src" && next.Name() != "w:bookmarkStart" && next.Name() != "w:bookmarkEnd") return false;
+            if (!next.Skip()) return false;
+        }
+        return false;
+    }
+
+    // RayoMD sets a display formula in the middle of a sentence as Word does, in a paragraph of its own between those
+    // of the text before and after it, without the space their style has after a paragraph: here they are one again,
+    // the formula on a line of its own in it. The paragraph just read, behind such a one, joins it.
+    void JoinSentence() {
+        const size_t count = c_.paragraphs.size(), nodes = c_.nodes.size();
+        if (count < 2 || nodes < 2 || c_.nodes[nodes - 2].kind != Node::Kind::Paragraph || c_.nodes[nodes - 2].index != count - 2) return;
+        Paragraph& first = c_.paragraphs[count - 2];
+        const Paragraph& next = c_.paragraphs[count - 1];
+        if (next.item || next.task || next.runBegin == next.runEnd || first.runBegin == first.runEnd) return;
+        const bool formula = next.runEnd - next.runBegin == 1 && Display(c_, c_.runs[next.runBegin]);
+        if (formula == Display(c_, c_.runs[first.runEnd - 1])) return;
+        ParagraphStyle style = r_.styles.Table().paragraphs[first.style];
+        const ParagraphStyle& last = r_.styles.Table().paragraphs[next.style];
+        if (style.name != last.name || last.before != 0) return;
+        style.after = last.after;
+        style.keepNext = last.keepNext;
+        first.style = r_.styles.ParagraphIndex(style);
+        first.textEnd = next.textEnd;
+        first.runEnd = next.runEnd;
+        first.pieceEnd = next.pieceEnd;
+        for (size_t i = c_.anchors.size(); i-- > 0 && c_.anchors[i].paragraph == count - 1;) c_.anchors[i].paragraph--;
+        c_.paragraphs.pop_back();
+        c_.nodes.pop_back();
+    }
+
     // Ends the paragraph at a page break in it; one without anything before the break goes.
     void EndAtBreak() {
         const bool empty = c_.paragraphs.back().runBegin == c_.runs.size();
@@ -384,6 +429,7 @@ private:
         std::vector<std::pair<size_t, size_t>> textBoxes;
         std::vector<std::pair<size_t, size_t>>* const outer = textBoxes_;
         textBoxes_ = &textBoxes;
+        const ParagraphEntry* const before = entry_;
         StartParagraph(state, *entry, markupAt);
         for (;; token = x_.Next()) {
             if (token == XmlReader::Token::Start) {
@@ -395,8 +441,12 @@ private:
                 break;   // its end tag, or an error, after which every Next gives one
             }
         }
-        if (breakAfter_) EndAtBreak();   // the next block starts the page
-        else EndParagraph();
+        if (breakAfter_) {
+            EndAtBreak();   // the next block starts the page
+        } else {
+            EndParagraph();
+            if (before && before->tight) JoinSentence();
+        }
         if (sectionAt != kNpos && &state == &top_) {
             CloseBox(state);
             c_.sectionEnds.push_back({static_cast<uint32_t>(c_.nodes.size() - 1), static_cast<uint32_t>(sectionAt - begin_)});
@@ -1314,6 +1364,7 @@ const ParagraphEntry& DocxState::EntryOf(std::string_view markup, uint32_t conte
         }
     }
     entry->taskStyle = list == 0 && props.first < 0;
+    entry->tight = (direct.has & ParagraphProps::kAfter) != 0 && direct.after == 0 && (named ? named->paragraph.after : 0) > 0;
 
     uint32_t base = 0;
     const uint16_t plain = styles.CharIndex(run);

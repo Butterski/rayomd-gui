@@ -581,7 +581,8 @@ void InlineWriter::FindLineStart() {
     case '+':
     case '*':
     case '_':
-        if ((s[0] != '_' && IsSpace(after(1))) || (s[0] != '+' && rule())) force(0, 1);
+        // A '-' alone is an item below another.
+        if ((s[0] != '_' && IsSpace(after(1))) || (s[0] != '+' && rule()) || (whole && s == "-")) force(0, 1);
         break;
     case '`':
     case '~':
