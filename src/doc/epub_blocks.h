@@ -78,7 +78,7 @@ private:
 struct Attributes {
     std::string_view tag;        // the element's qualified name
     std::string_view local;
-    std::string_view classes, style, id, type, role, href, src, alt, width, height, start, value, colspan, rowspan, display;
+    std::string_view classes, style, id, type, role, href, src, alt, label, width, height, start, value, colspan, rowspan, display;
     bool hidden = false;
     size_t hintCount = 0;
 };
@@ -101,7 +101,7 @@ enum class Kind : uint8_t {
 };
 
 // An element's place in the document as far as styles see it: its names, classes and style attribute under
-// those of its ancestors. Elements that agree in all of them share one node, so a style is computed once,
+// those of its ancestors, and what its sheets ask of the element before it. Elements that agree in all of them share one node, so a style is computed once,
 // and one pointer tells all there is to know of the elements open at a place.
 struct StyleNode {
     const StyleNode* parent = nullptr;
@@ -124,10 +124,11 @@ struct StyleNode {
     bool preserve = false;
     bool pre = false;            // in a <pre>
     bool displayMath = false;    // RayoMD's p.math and span.md
-    bool formula = false;        // RayoMD's img.mi
+    bool formula = false;        // RayoMD's svg.mi, before 6.1 img.mi
     bool code = false;
     bool mark = false;
     int8_t script = 0;
+    uint64_t following = 0;      // CssElement::after of the element after it
     Color fill = 0;              // behind its text: an inline background's
     uint16_t chars = 0;
     float listPadding = 0;       // a list's or an item's left padding, an indent instead of a box's padding
@@ -158,8 +159,10 @@ public:
     // Whether these are the sheets `sources` make; takes over their strings if so.
     bool Same(const std::vector<Source>& sources);
     const StyleNode* Root() const { return &root_; }
-    // The node of `element` in `parent`. One past kMaxNodes is made in `spare` and not kept.
-    const StyleNode* Child(const StyleNode* parent, const Element& element, std::unique_ptr<StyleNode>& spare);
+    // The node of `element` in `parent`, `after` its CssElement::after. One past kMaxNodes is made in `spare` and not kept.
+    const StyleNode* Child(const StyleNode* parent, const Element& element, uint64_t after, std::unique_ptr<StyleNode>& spare);
+    // The bits of CssElement::after that tell elements apart.
+    uint64_t Asked() const { return sheet_.AskedOfSiblings(); }
     bool Kept(const StyleNode* node) const { return node->hash != 0; }
     // Whether another reading might pass the limits here: better a new object for it.
     bool NearlyFull() const { return nodes_.size() > kMaxNodes / 4 * 3 || work_ > kMaxWork / 2; }
@@ -180,7 +183,7 @@ public:
 
 private:
     static constexpr size_t kMaxNodes = size_t(1) << 15;
-    void Make(StyleNode& node, const StyleNode* parent, const Element& element, bool idCounts);
+    void Make(StyleNode& node, const StyleNode* parent, const Element& element, uint64_t after, bool idCounts);
     void Grow();
 
     std::vector<Source> sources_;
@@ -200,6 +203,7 @@ struct ChunkStart {
     size_t at = 0;
     size_t tagEnd = 0;                 // the end of the start tag there, which made the reader cut
     const StyleNode* state = nullptr;  // the innermost open element; nullptr when it was not kept
+    uint64_t after = CssElement::kFirst;   // CssElement::after of the element there
 };
 
 // A chapter as it was read.
@@ -222,6 +226,7 @@ struct Notes {
         Chapter* chapter = nullptr;
         size_t at = 0;
         const StyleNode* parent = nullptr;
+        uint64_t after = CssElement::kFirst;
     };
     std::unordered_map<std::string, Note> byName;   // "<part>#<id>"
     std::unordered_set<std::string> references;     // the ids of references, which notes link back to
@@ -306,7 +311,13 @@ private:
         float left = 0, right = 0;      // where it is in the innermost box or cell
         float inLeft = 0, inRight = 0;  // where its content is
         size_t tag = 0;
+        uint32_t nodes = 0;             // the chunk's where it started
+        size_t text = 0;                // the chunk's text there
         const char* closer = nullptr;   // text its end adds
+        uint64_t after = CssElement::kFirst;   // CssElement::after of the next element in it
+        // The last element in it, when it was one block, and its node.
+        const StyleNode* last = nullptr;
+        uint32_t lastNode = 0;
     };
     struct OpenList {
         uint32_t definition = kNone;
@@ -370,18 +381,20 @@ private:
         void Clear();
     };
 
-    void Open(size_t at, const StyleNode* state);
+    void Open(size_t at, const StyleNode* state, uint64_t after);
     bool ReadTokens();
     void Start();
     void End();
-    void MaybeCut();
+    void MaybeCut(uint64_t after);
     std::shared_ptr<const Chunk> Finish(size_t end);
-    void CutChunk(size_t at, size_t tagEnd, const StyleNode* state);
+    void CutChunk(size_t at, size_t tagEnd, const StyleNode* state, uint64_t after);
 
     Frame& Block() { return frames_[frames_.back().block]; }
     void Push(const StyleNode* node, Kind kind);
     void StartBlock(const StyleNode* node, Kind kind);
     void EndBlock();
+    void PopFrame();
+    void SettleLast(Frame& frame);
     void EndBox(Frame& frame);
     void PrepareChild();
     void WrapInBox(Frame& frame);
@@ -418,13 +431,15 @@ private:
     void AddPicture(const StyleNode* node);
     void AddSvg(const StyleNode* node);
     void AddMath(const StyleNode* node);
+    void AddFormula(std::string_view tex);
+    void BoxText();
     void ShowPicture(const StyleNode* node, uint32_t media, std::string_view alt, std::string_view width,
                      std::string_view height);
 
     void AddAnchor(std::string_view id);
     uint32_t AddLink(std::string_view href);
     std::pair<uint32_t, uint32_t> Side(std::string_view text);
-    bool TakeNote();
+    bool TakeNote(uint64_t after);
     bool TakeReference();
     bool IsWayBack();
     void StripNumber(const std::string& label);

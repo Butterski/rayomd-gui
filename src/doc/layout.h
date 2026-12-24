@@ -77,7 +77,7 @@ struct Item {
     uint16_t name = 0;         // ParagraphStyle::name
     uint32_t index = 0;        // Chunk::paragraphs, Chunk::rows, ChunkLayout::boxes
     uint32_t table = kNone;    // a row's: Chunk::tables
-    uint32_t lineBegin = 0;    // ChunkLayout::lines
+    uint32_t lineBegin = 0;    // ChunkLayout::lines; both the line after it for a box's ends and a break: items are in the order of their lines
     uint32_t lineEnd = 0;
     uint32_t rectBegin = 0;    // ChunkLayout::rects: a row's fills and borders, from its top
     uint32_t rectEnd = 0;

@@ -71,6 +71,7 @@ private:
         uint32_t spaceCount = 0;
         Kind kind = Kind::Text;
         bool breakAfter = false;
+        bool kept = false;              // a line may end after it only where its CharStyle::keep cannot be had
         float ascent = 0;               // an object's
         float descent = 0;
     };
@@ -142,6 +143,7 @@ public:
         uint32_t part = 0;
         uint32_t box = 0;               // ChunkLayout::boxes
         float top = 0;
+        size_t rects = 0;               // how many there were: what it draws lies under those of the boxes in it
     };
     void Enter(const Box& box, Open open, float before);
     // Ends the innermost box; its bottom is `y` then, until Pop takes it off `boxes`.
@@ -177,7 +179,7 @@ private:
     bool taken_ = false;
 };
 
-// Appends the fill and borders of a box from `top` to `bottom`, its border's outer edges.
-void AppendBox(std::vector<Rect>& rects, const Box& box, const PlacedBox& placed, float top, float bottom);
+// Adds the fill and borders of a box from `top` to `bottom`, its border's outer edges, as rects[at] and on.
+void AddBox(std::vector<Rect>& rects, size_t at, const Box& box, const PlacedBox& placed, float top, float bottom);
 
 } // namespace rgui::doc

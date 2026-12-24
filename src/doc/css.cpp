@@ -215,25 +215,27 @@ bool ParseColor(std::string_view word, Color& color) {
 // right, bottom, left.
 enum Property : uint8_t {
     kFamily, kSize, kWeight, kSlant, kColor, kAlign, kLineHeight, kIndent, kWhiteSpace, kListStyle, kDecoration, kDisplay,
-    kBackground, kVerticalAlign, kWidth, kHeight, kMaxWidth, kBreakBefore, kBreakAfter, kCollapse,
+    kBackground, kVerticalAlign, kWidth, kHeight, kMaxWidth, kMinWidth, kRatio, kGap, kWrap, kBreakBefore, kBreakAfter, kCollapse,
     kMargin, kPadding = kMargin + 4, kBorderWidth = kPadding + 4, kBorderStyle = kBorderWidth + 4,
-    kBorderColor = kBorderStyle + 4, kProperties = kBorderColor + 4,
+    kBorderColor = kBorderStyle + 4, kProperties = kBorderColor + 4, kVariable = kProperties,
 };
 Property Side(Property first, size_t side) { return static_cast<Property>(first + side); }
 
 struct Value {
-    enum class Kind : uint8_t { Keyword, Length, Color, Family, Current, Inherit, Initial, Unset };
+    // Formula: a length to be worked out for the element (Calculator).
+    enum class Kind : uint8_t { Keyword, Length, Color, Family, Current, Formula, Inherit, Initial, Unset };
     Kind kind = Kind::Keyword;
     uint8_t keyword = 0;       // the property's enumerator, flag or level
     Length length;             // Unit::None: a number without a unit
     Color color = 0;
-    std::string_view text;     // a font-family's list as written
+    std::string_view text;     // a font-family's list, a formula or a variable's value as written
 };
 
 struct Declaration {
     Property property = kFamily;
     bool important = false;
     Value value;
+    std::string_view name;     // a variable's
 };
 
 Value Keyword(uint8_t keyword) {
@@ -264,6 +266,7 @@ constexpr uint8_t U(WhiteSpace v) { return static_cast<uint8_t>(v); }
 constexpr uint8_t U(ListStyle v) { return static_cast<uint8_t>(v); }
 constexpr uint8_t U(Align v) { return static_cast<uint8_t>(v); }
 
+constexpr uint8_t kFlex = 0x80;   // beside a Display: its items lie `gap` apart
 constexpr Word kDisplays[] = {
     {"block", U(Display::Block)}, {"inline", U(Display::Inline)}, {"none", U(Display::None)},
     {"list-item", U(Display::ListItem)}, {"inline-block", U(Display::InlineBlock)}, {"table", U(Display::Table)},
@@ -271,7 +274,7 @@ constexpr Word kDisplays[] = {
     {"table-row-group", U(Display::TableGroup)}, {"table-footer-group", U(Display::TableGroup)},
     {"table-header-group", U(Display::TableHeader)}, {"table-caption", U(Display::Block)},
     {"table-column", U(Display::None)}, {"table-column-group", U(Display::None)}, {"flow-root", U(Display::Block)},
-    {"flex", U(Display::Block)}, {"grid", U(Display::Block)}, {"inline-flex", U(Display::InlineBlock)},
+    {"flex", U(Display::Block) | kFlex}, {"grid", U(Display::Block)}, {"inline-flex", U(Display::InlineBlock) | kFlex},
     {"inline-grid", U(Display::InlineBlock)}, {"run-in", U(Display::Inline)}, {"contents", U(Display::Inline)},
 };
 constexpr Word kWhiteSpaces[] = {
@@ -289,6 +292,7 @@ constexpr Word kAligns[] = {
     {"left", U(Align::Left)}, {"start", U(Align::Left)}, {"center", U(Align::Center)}, {"right", U(Align::Right)},
     {"end", U(Align::Right)}, {"justify", U(Align::Justify)},
 };
+constexpr Word kWraps[] = {{"normal", 0}, {"break-word", 0}, {"anywhere", 1}};
 constexpr Word kWeights[] = {{"normal", 0}, {"bold", 1}, {"bolder", 1}, {"lighter", 0}};
 constexpr Word kSlants[] = {{"normal", 0}, {"italic", 1}, {"oblique", 1}};
 // Sizes in sixteenths of the root's; the last two are steps from the parent's.
@@ -349,6 +353,138 @@ bool ParseLength(std::string_view word, Length& length) {
     return true;
 }
 
+// Whether `word` is a length that depends on more than a font size.
+bool IsFormula(std::string_view word) {
+    if (word.size() > 2 && Is(word.substr(word.size() - 2), "vw")) return true;
+    const size_t open = word.find('(');
+    if (open == std::string_view::npos || word.back() != ')') return false;
+    const std::string_view name = word.substr(0, open);
+    return Is(name, "calc") || Is(name, "min") || Is(name, "max") || Is(name, "clamp") || Is(name, "var");
+}
+
+// Works out formulas: calc(), min(), max() and clamp() of numbers and lengths, with var().
+class Calculator {
+public:
+    // Points for 1em, 1rem and 1vw, and for 100%.
+    Calculator(const CssVariables* variables, double em, double rem, double vw, double whole)
+        : variables_(variables), em_(em), rem_(rem), vw_(vw), whole_(whole) {}
+
+    // False for what is no formula, mixes numbers with lengths or takes too much work.
+    bool Of(std::string_view text, Value& value) {
+        Amount amount;
+        if (!Sum(text, 0, amount) || !(amount.value >= -kMaxLength && amount.value <= kMaxLength)) return false;
+        value = Value();
+        value.kind = Value::Kind::Length;
+        value.length = {static_cast<float>(amount.value), amount.length ? Length::Unit::Points : Length::Unit::None};
+        return true;
+    }
+
+private:
+    struct Amount {
+        double value = 0;
+        bool length = false;
+    };
+    static constexpr int kMaxDepth = 16;
+
+    bool Sum(std::string_view text, int depth, Amount& sum) {
+        Amount product;
+        char sign = '+', times = 0;
+        bool any = false;
+        for (;;) {
+            text = Trimmed(text);
+            Amount term;
+            if (steps_++ > 256 || depth > kMaxDepth || !Term(text, depth, term)) return false;
+            if (times == 0) {
+                product = term;
+            } else if (times == '*') {
+                if (product.length && term.length) return false;
+                product = {product.value * term.value, product.length || term.length};
+            } else {
+                if (term.length || term.value == 0) return false;
+                product.value /= term.value;
+            }
+            text = Trimmed(text);
+            times = !text.empty() && (text[0] == '*' || text[0] == '/') ? text[0] : 0;
+            if (times == 0) {
+                if (any && sum.length != product.length) return false;
+                sum = {sum.value + (sign == '-' ? -product.value : product.value), product.length};
+                any = true;
+                if (text.empty()) return true;
+                sign = text[0];
+                if (sign != '+' && sign != '-') return false;
+            }
+            text.remove_prefix(1);
+        }
+    }
+
+    // The number, length, function or bracket `text` begins with, which is taken off it.
+    bool Term(std::string_view& text, int depth, Amount& term) {
+        size_t open = 0;
+        while (open < text.size() && IsNameByte(text[open])) open++;
+        if (open < text.size() && text[open] == '(' && (open == 0 || !(text[0] >= '0' && text[0] <= '9'))) {
+            const std::string_view name = text.substr(0, open);
+            const size_t close = FindOutside(text, open + 1, ")");
+            if (close == text.size()) return false;
+            const std::string_view inside = text.substr(open + 1, close - open - 1);
+            text.remove_prefix(close + 1);
+            return Function(name, inside, depth + 1, term);
+        }
+        size_t digits = 0;
+        term.value = ToDouble(text, &digits);
+        if (digits == 0) return false;
+        size_t end = digits;
+        while (end < text.size() && (IsNameByte(text[end]) || text[end] == '%') && text[end] != '-') end++;
+        const std::string_view word = text.substr(0, end), unit = text.substr(digits, end - digits);
+        text.remove_prefix(end);
+        if (unit.empty()) return true;
+        term.length = true;
+        if (Is(unit, "vw")) {
+            term.value *= vw_;
+            return true;
+        }
+        Length length;
+        if (!ParseLength(word, length)) return false;
+        term.value = length.value * (length.unit == Length::Unit::Em        ? em_
+                                     : length.unit == Length::Unit::Rem     ? rem_
+                                     : length.unit == Length::Unit::Percent ? whole_ / 100
+                                                                            : 1.0);
+        return true;
+    }
+
+    bool Function(std::string_view name, std::string_view inside, int depth, Amount& result) {
+        if (Is(name, "var")) {
+            const size_t comma = FindOutside(inside, 0, ",");
+            const std::string_view wanted = Trimmed(inside.substr(0, comma));
+            if (variables_) {
+                for (const auto& variable : *variables_) {
+                    if (variable.first == wanted) return Sum(variable.second, depth, result);
+                }
+            }
+            return comma < inside.size() && Sum(inside.substr(comma + 1), depth, result);
+        }
+        if (name.empty() || Is(name, "calc")) return Sum(inside, depth, result);
+        const bool least = Is(name, "min"), most = Is(name, "max"), clamp = Is(name, "clamp");
+        if (!least && !most && !clamp) return false;
+        Amount low;
+        size_t count = 0;
+        for (size_t at = 0; at <= inside.size(); count++) {
+            const size_t end = FindOutside(inside, at, ",");
+            Amount one;
+            if (!Sum(inside.substr(at, end - at), depth, one) || (count > 0 && one.length != result.length)) return false;
+            at = end + 1;
+            if (count == 0) low = one;
+            // clamp(a, b, c) is max(a, min(b, c)).
+            if (count == 0 || (clamp && count == 1) || ((least || clamp) ? one.value < result.value : one.value > result.value)) result = one;
+        }
+        if (clamp && low.value > result.value) result = low;
+        return !clamp || count == 3;
+    }
+
+    const CssVariables* variables_;
+    double em_, rem_, vw_, whole_;
+    int steps_ = 0;
+};
+
 bool ParseSize(std::string_view word, Value& value) {
     if (FindKeyword(kSizes, word, value)) return true;
     value.kind = Value::Kind::Length;
@@ -388,6 +524,13 @@ bool ParseColorValue(std::string_view word, Value& value) {
 
 // One value of a property that takes a single word.
 bool ParseWord(Property property, std::string_view word, Value& value) {
+    const bool length = property == kSize || property == kLineHeight || property == kIndent || property == kWidth || property == kHeight ||
+                        property == kMaxWidth || property == kMinWidth || property == kGap || (property >= kMargin && property < kBorderStyle);
+    if (length && IsFormula(word)) {
+        value.kind = Value::Kind::Formula;
+        value.text = word;
+        return true;
+    }
     switch (property) {
     case kSize: return ParseSize(word, value);
     case kWeight: return ParseWeight(word, value);
@@ -400,6 +543,7 @@ bool ParseWord(Property property, std::string_view word, Value& value) {
     case kDisplay: return FindKeyword(kDisplays, word, value);
     case kBreakBefore:
     case kBreakAfter: return FindKeyword(kBreaks, word, value);
+    case kWrap: return FindKeyword(kWraps, word, value);
     case kCollapse:
         value = Keyword(Is(word, "collapse"));
         return value.keyword != 0 || Is(word, "separate");
@@ -426,7 +570,7 @@ bool ParseWord(Property property, std::string_view word, Value& value) {
                (value.length.unit == Length::Unit::Points || value.length.unit == Length::Unit::Em ||
                 value.length.unit == Length::Unit::Rem);
     }
-    // Lengths: text-indent, width, height, max-width, margins, paddings.
+    // Lengths: text-indent, width, height, max-width, min-width, gap, margins, paddings.
     value.kind = Value::Kind::Length;
     if (property == kMaxWidth && Is(word, "none")) {
         value.length = {0, Length::Unit::Auto};
@@ -434,12 +578,12 @@ bool ParseWord(Property property, std::string_view word, Value& value) {
     }
     if (!ParseLength(word, value.length) || value.length.unit == Length::Unit::None) return false;
     const bool margin = property >= kMargin && property < kPadding;
-    if (value.length.unit == Length::Unit::Auto) return margin || property == kWidth || property == kHeight;
+    if (value.length.unit == Length::Unit::Auto) return margin || property == kWidth || property == kHeight || property == kMinWidth;
     return margin || property == kIndent || value.length.value >= 0;
 }
 
 enum Shorthand : uint8_t {
-    kLonghand, kFourSides, kOneBorder, kAllBorders, kFont, kBackgrounds, kListStyles_, kDecorations, kFamilies,
+    kLonghand, kFourSides, kOneBorder, kAllBorders, kFont, kBackgrounds, kListStyles_, kDecorations, kFamilies, kRatios, kGaps,
 };
 struct PropertyName {
     const char* name;
@@ -448,6 +592,7 @@ struct PropertyName {
 };
 // Sorted by name.
 constexpr PropertyName kNames[] = {
+    {"aspect-ratio", kRatio, kRatios},
     {"background", kBackground, kBackgrounds},
     {"background-color", kBackground, kLonghand},
     {"border", kBorderWidth, kAllBorders},
@@ -474,12 +619,14 @@ constexpr PropertyName kNames[] = {
     {"break-after", kBreakAfter, kLonghand},
     {"break-before", kBreakBefore, kLonghand},
     {"color", kColor, kLonghand},
+    {"column-gap", kGap, kLonghand},
     {"display", kDisplay, kLonghand},
     {"font", kFamily, kFont},
     {"font-family", kFamily, kFamilies},
     {"font-size", kSize, kLonghand},
     {"font-style", kSlant, kLonghand},
     {"font-weight", kWeight, kLonghand},
+    {"gap", kGap, kGaps},
     {"height", kHeight, kLonghand},
     {"line-height", kLineHeight, kLonghand},
     {"list-style", kListStyle, kListStyles_},
@@ -490,6 +637,8 @@ constexpr PropertyName kNames[] = {
     {"margin-right", Property(kMargin + 1), kLonghand},
     {"margin-top", kMargin, kLonghand},
     {"max-width", kMaxWidth, kLonghand},
+    {"min-width", kMinWidth, kLonghand},
+    {"overflow-wrap", kWrap, kLonghand},
     {"padding", kPadding, kFourSides},
     {"padding-bottom", Property(kPadding + 2), kLonghand},
     {"padding-left", Property(kPadding + 3), kLonghand},
@@ -504,6 +653,7 @@ constexpr PropertyName kNames[] = {
     {"vertical-align", kVerticalAlign, kLonghand},
     {"white-space", kWhiteSpace, kLonghand},
     {"width", kWidth, kLonghand},
+    {"word-wrap", kWrap, kLonghand},
 };
 
 const PropertyName* FindProperty(std::string_view name) {
@@ -519,14 +669,21 @@ const PropertyName* FindProperty(std::string_view name) {
 class DeclarationParser {
 public:
     explicit DeclarationParser(std::vector<Declaration>& out) : out_(out) {}
+    static constexpr size_t kMaxVariable = 64;   // bytes of a variable's name, and of its value
 
     // The declarations of a rule's block or a style attribute. `css` holds no comments, and must outlive
     // what is parsed. A declaration that is not valid is passed over whole.
     void Parse(std::string_view css) {
         ForEach(css, [this](std::string_view name, std::string_view value, bool important) {
+            important_ = important;
+            if (name.size() > 2 && name.size() <= kMaxVariable && name.substr(0, 2) == "--" && value.size() <= kMaxVariable) {
+                Value written;
+                written.text = value;
+                out_.push_back({kVariable, important, written, name});
+                return;
+            }
             const PropertyName* property = FindProperty(name);
             if (!property) return;
-            important_ = important;
             const size_t before = out_.size();
             if (!Expand(*property, value)) out_.resize(before);
         });
@@ -554,7 +711,7 @@ public:
     }
 
 private:
-    void Add(Property property, const Value& value) { out_.push_back({property, important_, value}); }
+    void Add(Property property, const Value& value) { out_.push_back({property, important_, value, {}}); }
     void AddInitial(Property property) {
         Value value;
         value.kind = Value::Kind::Initial;
@@ -636,6 +793,31 @@ private:
                 else if (Is(word, "line-through")) lines |= kStrike;
             }
             Add(kDecoration, Keyword(lines));
+            return true;
+        }
+        case kRatios: {   // "3/2", "auto 3 / 2", "1.5"
+            double sides[2] = {0, 1};
+            size_t count = 0;
+            for (rest = text; !Trimmed(rest).empty() && count < 2;) {
+                size_t digits = 0;
+                const std::string_view word = NextWord(rest);
+                const double side = ToDouble(word, &digits);
+                if (digits > 0 && digits == word.size()) sides[count++] = side;
+            }
+            const double ratio = sides[0] > 0 && sides[1] > 0 ? sides[0] / sides[1] : 0;
+            Value value;
+            value.kind = Value::Kind::Length;
+            value.length = {ratio >= 0.001 && ratio <= 1000 ? static_cast<float>(ratio) : 0, Length::Unit::None};
+            Add(kRatio, value);
+            return true;
+        }
+        case kGaps: {     // of rows, then of columns; one for both
+            Value value;
+            for (rest = text; !Trimmed(rest).empty();) {
+                value = Value();
+                if (!ParseWord(kGap, NextWord(rest), value)) return false;
+            }
+            Add(kGap, value);
             return true;
         }
         }
@@ -767,6 +949,8 @@ struct Compound {
     uint32_t tests = 0;        // Sheet::tests
     uint32_t testsEnd = 0;
     bool child = false;        // the compound left of it is the parent's, not an ancestor's
+    bool last = false;         // ":last-child"
+    uint64_t after = 0;        // the bits of CssElement::after it needs
 };
 
 struct Rule {
@@ -775,6 +959,7 @@ struct Rule {
     uint32_t declarations = 0; // Sheet::declarations
     uint32_t declarationsEnd = 0;
     uint32_t specificity = 0;  // ids, then classes and attributes, then names: a byte each
+    bool last = false;         // for the last element of a parent alone
 };
 
 // Whether `list`, words parted by white space, has `word`.
@@ -797,7 +982,12 @@ struct Winner {
     const Declaration* declaration = nullptr;
     uint64_t priority = 0;
 };
-using Winners = std::array<Winner, kProperties>;
+struct Winners {
+    static constexpr size_t kMaxVariables = 16;
+    std::array<Winner, kProperties> of{};
+    Winner lastBelow;                  // the margin below by rules with ":last-child"
+    std::vector<Winner> variables;
+};
 
 // Where a declaration comes from, weakest first.
 enum Origin : uint64_t { kBrowser, kHint, kAuthor, kInline };
@@ -807,7 +997,17 @@ void Apply(const Declaration* first, const Declaration* last, Origin origin, uin
     for (; first != last; ++first) {
         const uint64_t priority =
             (first->important ? uint64_t(1) << 60 : 0) | (origin + 1) << 56 | specificity << 32 | order;
-        Winner& winner = winners[first->property];
+        if (first->property == kVariable) {
+            auto known = winners.variables.begin();
+            while (known != winners.variables.end() && known->declaration->name != first->name) ++known;
+            if (known == winners.variables.end()) {
+                if (winners.variables.size() < Winners::kMaxVariables) winners.variables.push_back({first, priority});
+            } else if (priority >= known->priority) {
+                *known = {first, priority};
+            }
+            continue;
+        }
+        Winner& winner = winners.of[first->property];
         if (priority >= winner.priority) winner = {first, priority};
     }
 }
@@ -876,6 +1076,8 @@ struct StyleSheet::Impl {
     size_t bytes = 0;
     std::vector<Test> tests;
     std::vector<Compound> compounds;
+    std::vector<Compound> siblings;   // what stands left of a '+', once each: bit i + 1 of CssElement::after
+    uint64_t asked = 0;               // the bits of it selectors ask for
     std::vector<Rule> rules;
     std::vector<Declaration> declarations;
     // The rules by what their selector asks of the element itself: its id, else a class, else its name.
@@ -897,6 +1099,7 @@ struct StyleSheet::Impl {
     using Specificity = std::array<uint32_t, 3>;
     bool ParseCompound(std::string_view text, size_t& at, Compound& compound, Specificity& specificity);
     std::string_view Name(std::string_view text, size_t& at);
+    uint64_t SiblingBit(const Compound& compound);
 
     bool Matches(const Compound& compound, const CssElement& element) const;
     bool Matches(const Rule& rule, const CssElement& element, size_t& steps) const;
@@ -1016,13 +1219,39 @@ bool StyleSheet::Impl::ParseCompound(std::string_view text, size_t& at, Compound
             if (includes && (value.empty() || std::any_of(value.begin(), value.end(), IsSpace))) return false;
             add(on, includes ? Test::Kind::Includes : Test::Kind::Equals, value);
             if (includes && on == Test::On::Id) specificity[0]--, specificity[1]++;
+        } else if (c == ':') {
+            size_t end = at + 1;
+            const std::string_view name = Name(text, end);
+            if (Is(name, "first-child")) compound.after |= CssElement::kFirst;
+            else if (Is(name, "last-child")) compound.last = true;
+            else return false;
+            if (end < text.size() && text[end] == '(') return false;
+            specificity[1]++;
+            at = end;
         } else {
             break;
         }
     }
     compound.testsEnd = static_cast<uint32_t>(tests.size());
-    if (at < text.size() && !IsSpace(text[at]) && text[at] != '>') return false;
+    if (at < text.size() && !IsSpace(text[at]) && text[at] != '>' && text[at] != '+') return false;
     return at > begin;
+}
+
+// The bit of CssElement::after for an element after one `compound` matches; 0 when there are none left.
+uint64_t StyleSheet::Impl::SiblingBit(const Compound& compound) {
+    const auto same = [&](const Compound& other) {
+        if (other.name != compound.name || other.after != compound.after || other.testsEnd - other.tests != compound.testsEnd - compound.tests) return false;
+        for (uint32_t i = 0; i < compound.testsEnd - compound.tests; i++) {
+            const Test &a = tests[other.tests + i], &b = tests[compound.tests + i];
+            if (a.on != b.on || a.kind != b.kind || a.value != b.value) return false;
+        }
+        return true;
+    };
+    size_t index = 0;
+    while (index < siblings.size() && !same(siblings[index])) index++;
+    if (index == 63) return 0;
+    if (index == siblings.size()) siblings.push_back(compound);
+    return uint64_t(2) << index;
 }
 
 // Adds the compounds of one selector, the rightmost first.
@@ -1032,21 +1261,40 @@ bool StyleSheet::Impl::AddSelector(std::string_view selector, Rule& rule) {
     size_t at = 0;
     Specificity specificity{};
     bool child = false;
+    uint64_t after = 0;
     selector = Trimmed(selector);
     while (at < selector.size()) {
         if (count == kMaxCompounds || !ParseCompound(selector, at, parsed[count], specificity)) return false;
         parsed[count].child = child;
+        parsed[count].after |= after;
         count++;
         child = false;
-        while (at < selector.size() && (IsSpace(selector[at]) || selector[at] == '>')) {
-            if (selector[at] == '>') {
-                if (child) return false;
-                child = true;
+        after = 0;
+        char combinator = ' ';
+        while (at < selector.size() && (IsSpace(selector[at]) || selector[at] == '>' || selector[at] == '+')) {
+            if (!IsSpace(selector[at])) {
+                if (combinator != ' ') return false;
+                combinator = selector[at];
             }
             at++;
         }
+        // Only the element a rule is for may be the last of its parent.
+        if (at < selector.size() && parsed[count - 1].last) return false;
+        if (combinator == '>') {
+            child = true;
+        } else if (combinator == '+') {
+            // What asks for the element before is a test of the one after it, in the same parent.
+            count--;
+            child = parsed[count].child;
+            after = SiblingBit(parsed[count]);
+            parsed[count] = Compound();
+            if (after == 0) return false;
+        }
     }
-    if (count == 0 || child) return false;
+    if (count == 0 || child || after != 0) return false;
+    rule.last = parsed[count - 1].last;
+    for (size_t i = 0; i < count; i++) asked |= parsed[i].after;
+    for (const Compound& sibling : siblings) asked |= sibling.after;
     rule.compounds = static_cast<uint32_t>(compounds.size());
     while (count > 0) compounds.push_back(parsed[--count]);
     rule.compoundsEnd = static_cast<uint32_t>(compounds.size());
@@ -1063,11 +1311,12 @@ void StyleSheet::Impl::AddRule(std::string_view selectors, std::string_view bloc
     if (rule.declarations == rule.declarationsEnd) return;
     for (size_t at = 0; at <= selectors.size() && rules.size() < kMaxRules;) {
         const size_t end = FindOutside(selectors, at, ",");
-        const size_t testsBefore = tests.size();
+        const size_t testsBefore = tests.size(), siblingsBefore = siblings.size();
         const bool added = AddSelector(selectors.substr(at, end - at), rule);
         at = end + 1;
         if (!added) {
             tests.resize(testsBefore);
+            siblings.resize(siblingsBefore);
             continue;
         }
         const uint32_t index = static_cast<uint32_t>(rules.size());
@@ -1165,6 +1414,7 @@ void StyleSheet::Impl::Parse(std::string_view css, std::vector<FontFace>* fonts)
 
 bool StyleSheet::Impl::Matches(const Compound& compound, const CssElement& element) const {
     if (!compound.name.empty() && compound.name != element.name) return false;
+    if ((element.after & compound.after) != compound.after) return false;
     for (uint32_t t = compound.tests; t < compound.testsEnd; t++) {
         const Test& test = tests[t];
         const std::string_view value = test.on == Test::On::Class ? element.classes
@@ -1221,6 +1471,13 @@ void StyleSheet::Impl::Cascade(const CssElement& element, Origin origin, Winners
             if (steps > kMaxSteps) return;
             if (!Matches(rule, element, steps)) continue;
             steps += rule.declarationsEnd - rule.declarations;
+            if (rule.last) {
+                Winners last;
+                Apply(declarations.data() + rule.declarations, declarations.data() + rule.declarationsEnd, origin, rule.specificity, index, last);
+                const Winner& below = last.of[Side(kMargin, 2)];
+                if (below.declaration && below.priority >= winners.lastBelow.priority) winners.lastBelow = below;
+                continue;
+            }
             Apply(declarations.data() + rule.declarations, declarations.data() + rule.declarationsEnd, origin,
                   rule.specificity, index, winners);
         }
@@ -1258,9 +1515,19 @@ bool StyleSheet::NamesId(std::string_view id) const {
     return impl_->anyId || std::binary_search(impl_->ids.begin(), impl_->ids.end(), id);
 }
 
+uint64_t StyleSheet::Following(const CssElement& element) const {
+    uint64_t after = 0;
+    for (size_t i = 0; i < impl_->siblings.size(); i++) {
+        if (impl_->Matches(impl_->siblings[i], element)) after |= uint64_t(2) << i;
+    }
+    return after;
+}
+
+uint64_t StyleSheet::AskedOfSiblings() const { return impl_->asked; }
+
 CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, std::string_view inlineStyle, float rootSize,
                              float width, size_t* work) const {
-    Winners winners{};
+    Winners winners;
     size_t steps = 0;
     Impl::Browser().Cascade(element, kBrowser, winners, steps);
     std::vector<Declaration> own;
@@ -1286,17 +1553,51 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     style.indent = parent.indent;
     style.whiteSpace = parent.whiteSpace;
     style.listStyle = parent.listStyle;
+    style.anywhere = parent.anywhere;
+    style.variables = parent.variables;
+    if (!winners.variables.empty()) {
+        auto variables = std::make_shared<CssVariables>();
+        for (const Winner& own : winners.variables) variables->emplace_back(own.declaration->name, own.declaration->value.text);
+        if (parent.variables) {
+            const size_t declared = variables->size();
+            for (const auto& variable : *parent.variables) {
+                const auto end = variables->begin() + static_cast<std::ptrdiff_t>(declared);
+                const bool over = std::any_of(variables->begin(), end, [&](const auto& v) { return v.first == variable.first; });
+                if (!over && variables->size() < Winners::kMaxVariables) variables->push_back(variable);
+            }
+        }
+        style.variables = std::move(variables);
+    }
     style.underline = parent.underline;
     style.strike = parent.strike;
 
+    // The value `property` got, a formula worked out in `room`; null for none.
+    const auto given = [&](Property property, const Winner& winner, Value& room) -> const Value* {
+        if (!winner.declaration) return nullptr;
+        const Value& value = winner.declaration->value;
+        if (value.kind != Kind::Formula) return &value;
+        const double em = property == kSize ? parent.size : style.size;
+        const double whole = property == kSize || property == kLineHeight ? em : width;
+        // A page is wider than its text: by the margins browsers and reading systems have.
+        Calculator calculator(style.variables.get(), em, rootSize, width * 0.0115, whole);
+        if (!calculator.Of(value.text, room)) return nullptr;
+        if (room.length.unit == Unit::None && property != kLineHeight) {
+            if (room.length.value != 0) return nullptr;
+            room.length.unit = Unit::Points;
+        }
+        const bool signless = (property < kMargin && property != kIndent) || property >= kPadding;
+        if (signless) room.length.value = std::max(room.length.value, 0.0f);
+        return &room;
+    };
     // fn(value) with the value `property` got, where it is one of its own; `field` of the parent's or the
     // initial style for "inherit" and "initial".
     const auto take = [&](Property property, auto field, const auto& fn) {
-        const Declaration* declaration = winners[property].declaration;
-        if (!declaration || declaration->value.kind == Kind::Unset) return;
-        if (declaration->value.kind == Kind::Inherit) style.*field = parent.*field;
-        else if (declaration->value.kind == Kind::Initial) style.*field = initial.*field;
-        else fn(declaration->value);
+        Value room;
+        const Value* const value = given(property, winners.of[property], room);
+        if (!value || value->kind == Kind::Unset) return;
+        if (value->kind == Kind::Inherit) style.*field = parent.*field;
+        else if (value->kind == Kind::Initial) style.*field = initial.*field;
+        else fn(*value);
     };
     const auto points = [&](const Length& length, float percentOf) {
         switch (length.unit) {
@@ -1339,12 +1640,19 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     take(kIndent, &CssStyle::indent, [&](const Value& v) { style.indent = points(v.length, width); });
     take(kWhiteSpace, &CssStyle::whiteSpace, [&](const Value& v) { style.whiteSpace = static_cast<WhiteSpace>(v.keyword); });
     take(kListStyle, &CssStyle::listStyle, [&](const Value& v) { style.listStyle = static_cast<ListStyle>(v.keyword); });
-    if (const Declaration* lines = winners[kDecoration].declaration; lines && lines->value.kind == Kind::Keyword) {
+    take(kWrap, &CssStyle::anywhere, [&](const Value& v) { style.anywhere = v.keyword != 0; });
+    if (const Declaration* lines = winners.of[kDecoration].declaration; lines && lines->value.kind == Kind::Keyword) {
         style.underline = style.underline || (lines->value.keyword & kUnderline) != 0;
         style.strike = style.strike || (lines->value.keyword & kStrike) != 0;
     }
 
-    take(kDisplay, &CssStyle::display, [&](const Value& v) { style.display = static_cast<Display>(v.keyword); });
+    bool flex = false;
+    take(kDisplay, &CssStyle::display, [&](const Value& v) {
+        flex = (v.keyword & kFlex) != 0;
+        style.display = static_cast<Display>(v.keyword & ~kFlex);
+    });
+    if (flex) take(kGap, &CssStyle::gap, [&](const Value& v) { style.gap = std::max(0.0f, points(v.length, width)); });
+    take(kRatio, &CssStyle::ratio, [&](const Value& v) { style.ratio = v.length.value; });
     take(kBackground, &CssStyle::background, [&](const Value& v) {
         style.background = v.kind == Kind::Current ? style.color : v.color;
     });
@@ -1357,7 +1665,8 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     length(kWidth, &CssStyle::width);
     length(kHeight, &CssStyle::height);
     length(kMaxWidth, &CssStyle::maxWidth);
-    if (const Declaration* vertical = winners[kVerticalAlign].declaration) {
+    length(kMinWidth, &CssStyle::minWidth);
+    if (const Declaration* vertical = winners.of[kVerticalAlign].declaration) {
         const Value& v = vertical->value;
         if (v.kind == Kind::Inherit) {
             style.script = parent.script;
@@ -1382,9 +1691,10 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     constexpr Edge Borders::*kEdges[4] = {&Borders::top, &Borders::right, &Borders::bottom, &Borders::left};
     for (size_t side = 0; side < 4; side++) {
         const auto sideOf = [&](Property first, const Sides& inherited, bool parentAuto, Sides& sides, bool* automatic) {
-            const Declaration* declaration = winners[Side(first, side)].declaration;
-            if (!declaration) return;
-            const Value& v = declaration->value;
+            Value room;
+            const Value* const value = given(Side(first, side), winners.of[Side(first, side)], room);
+            if (!value) return;
+            const Value& v = *value;
             if (v.kind == Kind::Inherit) {
                 sides.*kSides[side] = inherited.*kSides[side];
                 if (automatic) *automatic = parentAuto;
@@ -1397,21 +1707,28 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
         sideOf(kMargin, parent.margin, side == 1 ? parent.autoRight : parent.autoLeft, style.margin, automatic);
         sideOf(kPadding, parent.padding, false, style.padding, nullptr);
 
-        const Declaration* line = winners[Side(kBorderStyle, side)].declaration;
+        const Declaration* line = winners.of[Side(kBorderStyle, side)].declaration;
         const Edge& above = parent.borders.*kEdges[side];
         const bool inheritLine = line && line->value.kind == Kind::Inherit;
         const bool drawn = inheritLine ? above.width > 0 : line && line->value.kind == Kind::Keyword && line->value.keyword;
         if (!drawn) continue;
         Edge& edge = style.borders.*kEdges[side];
-        const Declaration* thick = winners[Side(kBorderWidth, side)].declaration;
-        edge.width = thick && thick->value.kind == Kind::Length    ? points(thick->value.length, 0)
-                     : thick && thick->value.kind == Kind::Inherit ? above.width
-                                                                   : 2.25f;
-        const Declaration* color = winners[Side(kBorderColor, side)].declaration;
+        Value room;
+        const Value* const thick = given(Side(kBorderWidth, side), winners.of[Side(kBorderWidth, side)], room);
+        edge.width = thick && thick->kind == Kind::Length    ? points(thick->length, 0)
+                     : thick && thick->kind == Kind::Inherit ? above.width
+                                                             : 2.25f;
+        const Declaration* color = winners.of[Side(kBorderColor, side)].declaration;
         edge.color = color && color->value.kind == Kind::Color     ? color->value.color
                      : color && color->value.kind == Kind::Inherit ? above.color
                                                                    : style.color;
         if (edge.width <= 0) edge = {};
+    }
+    style.lastBelow = style.margin.bottom;
+    if (winners.lastBelow.declaration && winners.lastBelow.priority >= winners.of[Side(kMargin, 2)].priority) {
+        Value room;
+        const Value* const below = given(Side(kMargin, 2), winners.lastBelow, room);
+        if (below && below->kind == Kind::Length) style.lastBelow = points(below->length, width);
     }
     return style;
 }

@@ -38,13 +38,14 @@ struct CharStyle {
     bool strike = false;
     bool code = false;         // inline code
     bool mark = false;         // highlighted text
+    bool keep = false;         // no line ends in it, as long as it fits one
     float size = 11;           // points, a script's before it is made smaller
     Color color = kBlack;
     Color fill = 0;            // behind the text
 
     bool operator==(const CharStyle& o) const {
         return family == o.family && script == o.script && bold == o.bold && italic == o.italic &&
-               underline == o.underline && strike == o.strike && code == o.code && mark == o.mark && size == o.size &&
+               underline == o.underline && strike == o.strike && code == o.code && mark == o.mark && keep == o.keep && size == o.size &&
                color == o.color && fill == o.fill;
     }
 };
@@ -116,7 +117,7 @@ enum class ObjectKind : uint8_t {
     NoteNumber, // the note's own number, at its start
     Page,       // the page's number and the number of pages (a header's or footer's fields)
     Pages,
-    Label,      // a list item's box "☐" or "☑", which is not text of the document: `text`
+    Label,      // text in a box of its own `width`, as an EPUB's "☐" and "☑" of a task: `text`
 };
 
 struct Object {
@@ -168,7 +169,7 @@ struct Paragraph {
     uint32_t list = kNone;
     uint8_t listLevel = 0;
     bool item = false;
-    bool task = false;         // a task item (its box is a Label object)
+    bool task = false;         // a task item: its box is its first text, or a Label object
     bool sourced = false;      // source and sourceEnd are its content's place in the Markdown
     uint32_t source = 0;
     uint32_t sourceEnd = 0;
@@ -213,6 +214,11 @@ struct Cell {
     Borders borders;
     Sides padding;
     uint8_t valign = 0;        // 0 top, 1 middle, 2 bottom
+    // Of an automatic table: the least and the most its text's width may count for, 0 for as it is, and whether
+    // words may be cut wherever the column ends.
+    float least = 0;
+    float most = 0;
+    bool cuts = false;
 };
 struct Row {
     bool header = false;       // repeated on every page the table reaches

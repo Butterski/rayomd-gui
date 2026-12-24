@@ -860,7 +860,11 @@ void DocumentWriter::WriteParagraph(const Chunk& chunk, const Paragraph& p) {
     const bool heading = style.role == Role::Heading || style.role == Role::Title;
     const std::vector<ListDefinition>& lists = ListsOf(chunk);
     const bool listed = p.item && !heading && p.list < lists.size() && p.listLevel < lists[p.list].levels.size();
-    const std::string_view text = chunk.Text(p);
+    std::string_view text = chunk.Text(p);
+    // A box that is an object stands for its text.
+    const Run* const start = p.runBegin < p.runEnd ? &chunk.runs[p.runBegin] : nullptr;
+    const Object* const label = start && start->object != kNone && chunk.objects[start->object].kind == ObjectKind::Label ? &chunk.objects[start->object] : nullptr;
+    if (label) text = chunk.Text(label->textBegin, label->textEnd);
     const bool boxed = text.size() > 2 && text.substr(0, 2) == std::string_view(kCheckbox, 2) && text[2] >= '\x90' && text[2] <= '\x92';
     const ListLevel* const listLevel = listed ? &lists[p.list].levels[p.listLevel] : nullptr;
     const bool unmarked = listLevel && !listLevel->ordered && listLevel->text.empty();
@@ -1321,7 +1325,9 @@ void DocumentWriter::WriteInline(const Chunk& chunk, const Paragraph& p, InlineP
             case ObjectKind::Formula: {
                 const char next = r + 1 < p.runEnd ? chunk.text[chunk.runs[r + 1].begin] : ' ';
                 const bool display = object.display && !cell && place != InlinePlace::Heading;
+                if (display && pieces_.size() > first && !IsSpace(pieces_.back().text.back())) raw(" ");
                 raw(FormulaMarkdown(chunk.Text(object.textBegin, object.textEnd), display, next >= '0' && next <= '9', cell));
+                if (display && std::string_view(" .,;:!?)").find(next) == std::string_view::npos) raw(" ");
                 break;
             }
             case ObjectKind::NoteMark: {

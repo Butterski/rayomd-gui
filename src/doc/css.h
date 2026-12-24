@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // The CSS of EPUB chapters: a style sheet's rules and the cascade for one element at a time, as far
-// as a reading view needs: type, class, id, attribute and universal selectors with descendant and child
-// combinators and selector lists; the properties Style has. At-rules other than @font-face, and
-// what it does not know, are passed over.
+// as a reading view needs: type, class, id, attribute and universal selectors with descendant, child
+// and next-sibling combinators, :first-child and selector lists; the properties Style has, their lengths also
+// as calc(), min(), max() and clamp() with var(). Of a rule with :last-child the margin below counts alone, as an
+// element's style is asked for before what follows it is read. At-rules other than @font-face, and what it does
+// not know, are passed over.
 #pragma once
 
 #include "doc/flow.h"
@@ -12,6 +14,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rgui::doc {
@@ -27,6 +30,9 @@ enum class Display : uint8_t { Inline, Block, ListItem, None, Table, TableRow, T
 enum class WhiteSpace : uint8_t { Normal, Pre, PreWrap, NoWrap };
 enum class ListStyle : uint8_t { None, Disc, Circle, Square, Decimal, LowerAlpha, UpperAlpha, LowerRoman, UpperRoman };
 
+// The custom properties ("--name") an element has, its parent's among them.
+using CssVariables = std::vector<std::pair<std::string, std::string>>;
+
 // An element's computed style. `inherited` properties come from its parent (Inherit).
 struct CssStyle {
     // Inherited.
@@ -40,6 +46,8 @@ struct CssStyle {
     float indent = 0;                // points
     WhiteSpace whiteSpace = WhiteSpace::Normal;
     ListStyle listStyle = ListStyle::Disc;
+    bool anywhere = false;           // overflow-wrap: anywhere: the least width of its text is a character's
+    std::shared_ptr<const CssVariables> variables;   // null for none
     // Drawn on the text inside, though CSS does not call them inherited.
     bool underline = false;
     bool strike = false;
@@ -47,6 +55,7 @@ struct CssStyle {
     Display display = Display::Inline;
     Color background = 0;
     Sides margin;                    // points
+    float lastBelow = 0;             // margin.bottom, were it the last element in its parent
     bool autoLeft = false;           // margin-left / margin-right: auto
     bool autoRight = false;
     Sides padding;
@@ -54,6 +63,9 @@ struct CssStyle {
     Length width;
     Length height;
     Length maxWidth;
+    Length minWidth;
+    float ratio = 0;                 // aspect-ratio: width by height, 0 for none
+    float gap = 0;                   // between the items of a flex container, 0 for any other element
     int8_t script = 0;               // vertical-align: super 1, sub -1
     float rise = 0;                  // vertical-align as a length, points
     uint8_t valign = 0;              // a cell's: 0 top (or baseline), 1 middle, 2 bottom
@@ -72,6 +84,9 @@ struct CssElement {
     std::string_view hints;          // what its presentational attributes (align, bgcolor) say, as declarations;
                                      // they count over the browser's rules and under every sheet's
     const CssElement* parent = nullptr;
+    // What a sheet's sibling selectors see of the element before it: StyleSheet::Following of that one.
+    static constexpr uint64_t kFirst = 1;   // there is none
+    uint64_t after = kFirst;
 };
 
 struct FontFace {
@@ -98,6 +113,9 @@ public:
                      float width, size_t* work = nullptr) const;
     // Whether an element's style may depend on its having the id `id`.
     bool NamesId(std::string_view id) const;
+    // CssElement::after of the element that follows `element` in their parent, and which of its bits selectors ask for.
+    uint64_t Following(const CssElement& element) const;
+    uint64_t AskedOfSiblings() const;
     const std::vector<FontFace>& Fonts() const { return fonts_; }
 
 private:

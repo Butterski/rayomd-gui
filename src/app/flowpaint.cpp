@@ -195,7 +195,8 @@ void FlowPainter::DrawObject(const doc::ChunkLayout& part, const doc::Span& span
         Flush();
         return;
     }
-    Text(layout_.FaceOf(span), part.TextOf(span.object), span.size, 0, x + span.x * scale_, baseline - span.rise * scale_, Premultiplied(style.color));
+    const float left = object.kind == doc::ObjectKind::Label ? object.left : 0;
+    Text(layout_.FaceOf(span), part.TextOf(span.object), span.size, 0, x + (span.x + left) * scale_, baseline - span.rise * scale_, Premultiplied(style.color));
 }
 
 void FlowPainter::DrawLine(const doc::ChunkLayout& part, uint32_t partIndex, const doc::Line& line, float x, float y) {

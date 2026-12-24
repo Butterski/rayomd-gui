@@ -83,7 +83,7 @@ uint64_t Bits(float value) {
 
 } // namespace
 
-// ".../math/m12.svg": where RayoMD puts an EPUB's formulas.
+// ".../math/m12.svg": where RayoMD put an EPUB's formulas before 6.1.
 bool IsFormulaFile(std::string_view path) {
     const size_t folder = path.rfind("math/m");
     if (folder == std::string_view::npos || folder == 0 || (path[folder - 1] != '/' && path[folder - 1] != '#')) return false;
@@ -212,7 +212,7 @@ uint16_t Numbered(const Style& style, uint64_t hash, std::unordered_map<uint64_t
 
 uint16_t StyleTable::Char(const CharStyle& s) {
     uint64_t hash = Mix(s.family, static_cast<uint64_t>(s.script + 1) | s.bold << 2 | s.italic << 3 | s.underline << 4 |
-                                      s.strike << 5 | s.code << 6 | s.mark << 7 | Bits(s.size) << 32);
+                                      s.strike << 5 | s.code << 6 | s.mark << 7 | s.keep << 8 | Bits(s.size) << 32);
     hash = Mix(hash, static_cast<uint64_t>(s.color) << 32 | s.fill);
     return Numbered(s, hash, chars_, styles_->chars, overflowed_,
                     [&](const CharStyle& style) { Edit().chars.push_back(style); });
@@ -350,6 +350,9 @@ void Element::Read(const XmlReader& reader) {
             break;
         case 9:
             if (n == "epub:type") type = v;
+            break;
+        case 10:
+            if (n == "aria-label") label = v;
             break;
         case 11:
             if (n == "cellpadding") hint(Hint::Cellpadding, v);
@@ -513,7 +516,9 @@ void ChapterStyles::Grow() {
     slots_ = std::move(slots);
 }
 
-const StyleNode* ChapterStyles::Child(const StyleNode* parent, const Element& element, std::unique_ptr<StyleNode>& spare) {
+const StyleNode* ChapterStyles::Child(const StyleNode* parent, const Element& element, uint64_t after,
+                                      std::unique_ptr<StyleNode>& spare) {
+    after &= Asked();
     const bool idCounts = !element.id.empty() && sheet_.NamesId(element.id);
     key_.assign(element.tag);
     key_ += element.href.data() ? '\2' : '\1';
@@ -531,6 +536,10 @@ const StyleNode* ChapterStyles::Child(const StyleNode* parent, const Element& el
         key_ += '\3';
         key_ += element.id;
     }
+    if (after != 0) {
+        key_ += '\4';
+        key_.append(reinterpret_cast<const char*>(&after), sizeof after);
+    }
     uint64_t hash = 0;
     size_t slot = 0;
     if (Kept(parent)) {
@@ -542,20 +551,20 @@ const StyleNode* ChapterStyles::Child(const StyleNode* parent, const Element& el
     }
     if (hash == 0 || nodes_.size() >= kMaxNodes) {
         spare = std::make_unique<StyleNode>();
-        Make(*spare, parent, element, idCounts);
+        Make(*spare, parent, element, after, idCounts);
         return spare.get();
     }
     nodes_.emplace_back();
     StyleNode& node = nodes_.back();
     node.hash = hash;
     node.key = key_;
-    Make(node, parent, element, idCounts);
+    Make(node, parent, element, after, idCounts);
     slots_[slot] = &node;
     if (nodes_.size() * 2 > slots_.size()) Grow();
     return &node;
 }
 
-void ChapterStyles::Make(StyleNode& node, const StyleNode* parent, const Element& element, bool idCounts) {
+void ChapterStyles::Make(StyleNode& node, const StyleNode* parent, const Element& element, uint64_t after, bool idCounts) {
     node.parent = parent;
     node.tag = element.tag;
     node.name = LowerCase(element.local);
@@ -571,8 +580,9 @@ void ChapterStyles::Make(StyleNode& node, const StyleNode* parent, const Element
     for (size_t i = 0; i < element.hintCount; i++) {
         AddHint(node.name, element.hints[i].hint, element.hints[i].value, node.hints, node.cellHints);
     }
-    node.element = {node.name, node.id, node.classes, node.type, node.hints, &parent->element};
+    node.element = {node.name, node.id, node.classes, node.type, node.hints, &parent->element, after};
     const StyleSheet& sheet = Exhausted() ? BrowserSheet() : sheet_;
+    node.following = sheet_.Following(node.element);
     node.style = sheet.Resolve(node.element, parent->style, DecodedValue(element.style), kRootSize, kWidth, &work_);
     CssStyle& style = node.style;
 
@@ -601,7 +611,7 @@ void ChapterStyles::Make(StyleNode& node, const StyleNode* parent, const Element
     }
     node.displayMath = (node.name == "p" && HasToken(node.classes, "math")) ||
                        (node.name == "span" && HasToken(node.classes, "md"));
-    node.formula = node.kind == Kind::Picture && HasToken(node.classes, "mi");
+    node.formula = (node.kind == Kind::Svg || node.kind == Kind::Picture) && HasToken(node.classes, "mi");
 
     if (node.block) {
         if (node.kind == Kind::List || node.kind == Kind::Item) {
@@ -616,7 +626,7 @@ void ChapterStyles::Make(StyleNode& node, const StyleNode* parent, const Element
             node.hard = Any(style.borders) || style.background != 0 || Any(style.padding) || node.boxRole != Role::Body ||
                         (automatic && GivenWidth(style) > 0);
         }
-        node.soft = node.kind != Kind::Page && Any(style.margin);
+        node.soft = node.kind != Kind::Page && (Any(style.margin) || style.lastBelow != 0);
     } else {
         node.code = !node.pre && (parent->code || node.name == "code");
         node.mark = parent->mark || node.name == "mark";
@@ -640,6 +650,7 @@ void ChapterStyles::Make(StyleNode& node, const StyleNode* parent, const Element
     chars.strike = style.strike;
     chars.code = node.code;
     chars.mark = node.mark;
+    chars.keep = style.whiteSpace == WhiteSpace::NoWrap;
     chars.size = std::max(style.size, 1.0f);
     chars.color = style.color;
     chars.fill = node.fill;
@@ -777,18 +788,22 @@ std::shared_ptr<const Chunk> BlockBuilder::Finish(size_t end) {
     chunk->lists.assign(out_.lists.begin(), out_.lists.end());
     chunk->markup = end - chunkAt_;
     out_.Clear();
+    for (Frame& frame : frames_) {
+        frame.nodes = 0;
+        frame.last = nullptr;
+    }
     return chunk;
 }
 
-void BlockBuilder::CutChunk(size_t at, size_t tagEnd, const StyleNode* state) {
+void BlockBuilder::CutChunk(size_t at, size_t tagEnd, const StyleNode* state, uint64_t after) {
     chapter_->chunks.push_back(Finish(at));
-    chapter_->starts.push_back({at, tagEnd, sheets_->Kept(state) ? state : nullptr});
+    chapter_->starts.push_back({at, tagEnd, sheets_->Kept(state) ? state : nullptr, after});
     chunkAt_ = at;
 }
 
 // At the start tag of a block in transparent elements alone: ends the chunk here when it is long enough, and
-// goes on with the chunks of the earlier reading where they fit.
-void BlockBuilder::MaybeCut() {
+// goes on with the chunks of the earlier reading where they fit. `after`: the block's CssElement::after.
+void BlockBuilder::MaybeCut(uint64_t after) {
     const size_t at = reader_.TokenAt();
     const bool enough = at - chunkAt_ >= chunkMarkup_;
     // An anchor before this block stands with its text.
@@ -799,11 +814,11 @@ void BlockBuilder::MaybeCut() {
         const ChunkStart& start = old_->starts[tail_];
         const size_t place = start.at + shift_;
         if (at < changedEnd_ && at < place) {
-            if (enough && !waiting) CutChunk(at, reader_.At(), state);
+            if (enough && !waiting) CutChunk(at, reader_.At(), state, after);
             return;
         }
         if (at < place) return;   // the old chunks are met ahead
-        if (at > place || start.state != state || !state) {
+        if (at > place || start.state != state || !state || start.after != after) {
             tail_ = ends;         // the markup around them is another now
         } else if (!enough || waiting) {
             tail_++;
@@ -812,14 +827,14 @@ void BlockBuilder::MaybeCut() {
             chapter_->chunks.push_back(Finish(at));
             for (size_t i = tail_; i < ends; i++) {
                 const ChunkStart& taken = old_->starts[i];
-                chapter_->starts.push_back({taken.at + shift_, taken.tagEnd + shift_, taken.state});
+                chapter_->starts.push_back({taken.at + shift_, taken.tagEnd + shift_, taken.state, taken.after});
                 chapter_->chunks.push_back(old_->chunks[i]);
             }
             ended_ = true;
             return;
         }
     }
-    if (enough && !waiting) CutChunk(at, reader_.At(), state);
+    if (enough && !waiting) CutChunk(at, reader_.At(), state, after);
 }
 
 namespace {
@@ -846,8 +861,8 @@ size_t CommonEnd(std::string_view a, std::string_view b, size_t limit) {
 
 } // namespace
 
-// The frames and the reader for going on at `at` inside the elements of `state`.
-void BlockBuilder::Open(size_t at, const StyleNode* state) {
+// The frames and the reader for going on at `at` inside the elements of `state`, `after` the next one's CssElement::after.
+void BlockBuilder::Open(size_t at, const StyleNode* state, uint64_t after) {
     out_.Clear();
     lists_.clear();
     tableDepth_ = 0;
@@ -865,6 +880,7 @@ void BlockBuilder::Open(size_t at, const StyleNode* state) {
         frame.block = frame.kind == Kind::Inline ? frames_.back().block : static_cast<uint32_t>(frames_.size());
         frame.transparent = true;
         frame.used = true;
+        frame.after = i > 0 ? path[i - 1]->following : after;
         frames_.push_back(frame);
         if (path[i]->parent) reader_.Enter(path[i]->tag);
     }
@@ -882,6 +898,7 @@ bool BlockBuilder::Read(Chapter& chapter, size_t at, const StyleNode* state, con
     tail_ = 0;
     chapter.starts.clear();
     chapter.chunks.clear();
+    uint64_t after = CssElement::kFirst & sheets_->Asked();
     if (old && !old->starts.empty() && old->starts[0].state == state && sheets_->Kept(state)) {
         const size_t from = old->starts[0].at;
         const std::string_view before = std::string_view(*old->bytes).substr(from);
@@ -893,12 +910,13 @@ bool BlockBuilder::Read(Chapter& chapter, size_t at, const StyleNode* state, con
         while (kept + 1 < count && old->starts[kept + 1].state && old->starts[kept + 1].tagEnd - from <= same) kept++;
         for (size_t i = 0; i < kept; i++) {
             const ChunkStart& start = old->starts[i];
-            chapter.starts.push_back({start.at - from + at, start.tagEnd - from + at, start.state});
+            chapter.starts.push_back({start.at - from + at, start.tagEnd - from + at, start.state, start.after});
             chapter.chunks.push_back(old->chunks[i]);
         }
         if (kept == count) return true;
         at = old->starts[kept].at - from + at;
         state = old->starts[kept].state;
+        after = old->starts[kept].after;
         const size_t end = CommonEnd(before, now, std::min(before.size(), now.size()) - same);
         old_ = old;
         shift_ = xhtml_.size() - old->bytes->size();
@@ -906,8 +924,8 @@ bool BlockBuilder::Read(Chapter& chapter, size_t at, const StyleNode* state, con
         tail_ = kept + 1;
         while (tail_ < count && old->starts[tail_].at < old->bytes->size() - end) tail_++;
     }
-    Open(at, state);
-    chapter.starts.push_back({at, at, sheets_->Kept(state) ? state : nullptr});
+    Open(at, state, after);
+    chapter.starts.push_back({at, at, sheets_->Kept(state) ? state : nullptr, after});
     if (chapter.chunks.empty()) AddAnchor({});
     if (!ReadTokens()) return false;
     if (chapter.chunks.size() == chapter.starts.size()) return true;   // went over to the old chunks
@@ -943,14 +961,18 @@ bool BlockBuilder::ReadTokens() {
 void BlockBuilder::Start() {
     element_.Read(reader_);
     if (spares_.size() <= frames_.size()) spares_.resize(frames_.size() + 1);
-    const StyleNode* const node = sheets_->Child(frames_.back().node, element_, spares_[frames_.size()]);
-    if (node->kind == Kind::Skip || element_.hidden || (notes_ && !element_.id.empty() && TakeNote())) {
+    Frame& parent = frames_.back();
+    const uint64_t after = parent.after & sheets_->Asked();
+    const StyleNode* const node = sheets_->Child(parent.node, element_, after, spares_[frames_.size()]);
+    parent.after = node->following;
+    parent.last = nullptr;
+    if (node->kind == Kind::Skip || element_.hidden || (notes_ && !element_.id.empty() && TakeNote(after))) {
         reader_.Skip();
         return;
     }
     if (node->block) {
         CloseParagraph();
-        if (opaque_ == 0) MaybeCut();
+        if (opaque_ == 0) MaybeCut(after);
         if (ended_) return;
     }
     if (!element_.id.empty()) AddAnchor(element_.id);
@@ -1037,7 +1059,7 @@ void BlockBuilder::End() {
     const Frame& frame = frames_.back();
     if (frame.closer) Text(frame.closer, false);
     switch (frame.kind) {
-    case Kind::Inline: break;
+    case Kind::Inline: BoxText(); break;
     case Kind::Table: EndTable(); break;
     case Kind::TableGroup: {
         CloseParagraph();
@@ -1051,14 +1073,47 @@ void BlockBuilder::End() {
         CloseParagraph();
         EndRow(TableNow());
         break;
-    case Kind::TableCell: CloseParagraph(); break;   // it ends where the next begins, or its row ends
+    case Kind::TableCell:
+        CloseParagraph();
+        SettleLast(frames_.back());
+        break;   // it ends where the next begins, or its row ends
     default:
         if (frame.node->kind == Kind::Page && frame.node->name == "body") ended_ = true;
         EndBlock();
         return;
     }
-    opaque_ -= !frames_.back().transparent;
+    PopFrame();
+}
+
+// The innermost element ends: its parent notes the block it made.
+void BlockBuilder::PopFrame() {
+    const Frame& frame = frames_.back();
+    opaque_ -= !frame.transparent;
+    const StyleNode* const node = frame.node;
+    const uint32_t begin = frame.nodes;
     frames_.pop_back();
+    if (frames_.empty() || begin >= out_.nodes.size() || out_.nodes[begin].end != out_.nodes.size()) return;
+    frames_.back().last = node;
+    frames_.back().lastNode = begin;
+}
+
+// The last element in `frame` is known to be that now: the margin below its block is what the sheet says for one.
+void BlockBuilder::SettleLast(Frame& frame) {
+    if (!frame.last) return;
+    const CssStyle& style = frame.last->style;
+    const float below = style.margin.bottom;
+    if (below == style.lastBelow || frame.last->kind == Kind::TableCell) return;
+    const Node& node = out_.nodes[frame.lastNode];
+    if (node.kind == Node::Kind::Paragraph) {
+        ParagraphStyle own = styles_.ParagraphAt(out_.paragraphs[node.index].style);
+        if (own.after != below) return;
+        own.after = style.lastBelow;
+        out_.paragraphs[node.index].style = styles_.Paragraph(own);
+    } else if (node.kind == Node::Kind::Box) {
+        out_.boxes[node.index].margin.bottom = style.lastBelow;
+    } else if (node.kind == Node::Kind::Table) {
+        out_.tables[node.index].after = style.lastBelow;
+    }
 }
 
 void BlockBuilder::Push(const StyleNode* node, Kind kind) {
@@ -1071,6 +1126,8 @@ void BlockBuilder::Push(const StyleNode* node, Kind kind) {
     frame.list = top.list;
     frame.level = top.level;
     frame.tag = reader_.TokenAt();
+    frame.nodes = static_cast<uint32_t>(out_.nodes.size());
+    frame.text = out_.text.Size();
     frames_.push_back(frame);
     opaque_++;
 }
@@ -1102,9 +1159,9 @@ void BlockBuilder::EndBlock() {
     Frame& frame = frames_.back();
     if (frame.kind == Kind::Item && itemPending_) FlushItem();
     if (frame.kind == Kind::List) lists_.pop_back();
+    SettleLast(frame);
     if (frame.box != kNone) EndBox(frame);
-    opaque_ -= !frame.transparent;
-    frames_.pop_back();
+    PopFrame();
 }
 
 namespace {
@@ -1385,6 +1442,29 @@ void BlockBuilder::Collapsed(std::string_view text, bool references) {
     AddRun(Run::Kind::Text, begin, out_.text.Size());
 }
 
+// An inline box of a given width around a few characters, as that of a task's "☐", ends: they are an object of that width.
+void BlockBuilder::BoxText() {
+    const Frame& frame = frames_.back();
+    const CssStyle& style = frame.node->style;
+    if (style.display != Display::InlineBlock || style.width.unit != Length::Unit::Points || !open_) return;
+    const size_t begin = std::max<size_t>(frame.text, paragraph_.textBegin);
+    const std::string_view text = Trimmed(out_.text.View().substr(begin));
+    if (text.empty() || text.size() > 16 || out_.runs.empty()) return;
+    Run& run = out_.runs.back();
+    if (run.kind != Run::Kind::Text || run.begin > begin) return;
+    Object object;
+    object.kind = ObjectKind::Label;
+    std::tie(object.textBegin, object.textEnd) = Side(text);
+    object.width = style.width.value;
+    object.left = std::clamp(style.margin.left, -object.width, 200.0f);
+    object.right = std::clamp(style.margin.right, -object.width, 200.0f);
+    paragraph_.task = paragraph_.item && (text == "\xE2\x98\x90" || text == "\xE2\x98\x91");
+    out_.text.Cut(begin);
+    run.end = static_cast<uint32_t>(begin);
+    if (run.begin == run.end) out_.runs.pop_back();
+    AddObject(object);
+}
+
 // White space as written: line ends as breaks, tabs as tabs.
 void BlockBuilder::Preserved(std::string_view text, bool references) {
     if (text.empty()) return;
@@ -1663,6 +1743,9 @@ void BlockBuilder::StartCell(OpenTable& table, const StyleNode* node, uint32_t s
         cell.padding = style.padding;
         cell.valign = style.valign;
         cell.fill = style.background;
+        if (style.minWidth.unit == Length::Unit::Points) cell.least = style.minWidth.value;
+        if (style.maxWidth.unit == Length::Unit::Points) cell.most = style.maxWidth.value;
+        cell.cuts = style.anywhere;
     }
     for (const StyleNode* behind : {table.row, table.group, table.node}) {
         if (cell.fill == 0 && behind) cell.fill = behind->style.background;
@@ -1769,6 +1852,7 @@ void BlockBuilder::ShowPicture(const StyleNode* node, uint32_t media, std::strin
     if (style.height.unit == Length::Unit::Points) object.height = style.height.value;
     else if (style.height.unit == Length::Unit::None) object.height = AttributeLength(height, percent) * 0.75f;
     if (percent && style.height.unit == Length::Unit::None) object.height = 0;
+    if (object.width > 0 && object.height == 0 && style.ratio > 0) object.height = object.width / style.ratio;
     if (style.maxWidth.unit == Length::Unit::Points && object.width > style.maxWidth.value) {
         object.height *= style.maxWidth.value / object.width;
         object.width = style.maxWidth.value;
@@ -1778,29 +1862,34 @@ void BlockBuilder::ShowPicture(const StyleNode* node, uint32_t media, std::strin
     if (!node->block) {
         object.left = std::clamp(style.margin.left, -object.width / 2, 200.0f);
         object.right = std::clamp(style.margin.right, -object.width / 2, 200.0f);
+        if (open_ && out_.runs.size() > paragraph_.runBegin) object.left += std::min(Block().node->style.gap, 200.0f);
     }
     AddObject(object);
     formula_ = node->formula;
+}
+
+// RayoMD's own: its TeX, typeset here as the picture was, without one to decode and sharp at any size.
+void BlockBuilder::AddFormula(std::string_view written) {
+    Object object;
+    object.kind = ObjectKind::Formula;
+    std::string tex;
+    for (size_t at = 0; at <= written.size();) {
+        const size_t end = std::min(written.find('\n', at), written.size());
+        if (at > 0) tex += '\n';
+        tex += DecodedValue(written.substr(at, end - at));
+        at = end + 1;
+    }
+    std::tie(object.textBegin, object.textEnd) = Side(tex);
+    AddObject(object);
+    formula_ = true;
+    reader_.Skip();
 }
 
 void BlockBuilder::AddPicture(const StyleNode* node) {
     uint32_t media = kNone;
     const std::string target = LinkTarget(chapter_->part, element_.src);
     if (node->formula && !element_.alt.empty() && IsFormulaFile(target)) {
-        // RayoMD's own: its TeX, typeset here as the picture was, without one to decode and sharp at any size.
-        Object object;
-        object.kind = ObjectKind::Formula;
-        std::string tex;
-        for (size_t at = 0; at <= element_.alt.size();) {
-            const size_t end = std::min(element_.alt.find('\n', at), element_.alt.size());
-            if (at > 0) tex += '\n';
-            tex += DecodedValue(element_.alt.substr(at, end - at));
-            at = end + 1;
-        }
-        std::tie(object.textBegin, object.textEnd) = Side(tex);
-        AddObject(object);
-        formula_ = true;
-        reader_.Skip();
+        AddFormula(element_.alt);
         return;
     }
     if (target.size() > 1 && target[0] == '#') media = media_.Part(target.substr(1, target.find('#', 1) - 1));
@@ -1810,6 +1899,10 @@ void BlockBuilder::AddPicture(const StyleNode* node) {
 
 // An <svg>: a picture of its own, or the raster picture it only frames, as covers are written.
 void BlockBuilder::AddSvg(const StyleNode* node) {
+    if (node->formula && !element_.label.empty()) {
+        AddFormula(element_.label);
+        return;
+    }
     const size_t begin = reader_.TokenAt();
     const size_t depth = reader_.Depth();
     const std::string_view width = element_.width, height = element_.height;
@@ -1887,7 +1980,7 @@ uint32_t BlockBuilder::AddLink(std::string_view href) {
 }
 
 // Whether the element just started is a note some reference names, which is read later, from its place.
-bool BlockBuilder::TakeNote() {
+bool BlockBuilder::TakeNote(uint64_t after) {
     if (inNote_ && reader_.TokenAt() == noteAt_) return false;
     Notes::Note* note = notes_->Find(chapter_->part + '#' + DecodedValue(element_.id));
     if (!note || note->chapter) return false;
@@ -1896,6 +1989,7 @@ bool BlockBuilder::TakeNote() {
     note->at = reader_.TokenAt();
     const StyleNode* parent = frames_.back().node;
     note->parent = sheets_->Kept(parent) ? parent : sheets_->Root();
+    note->after = after;
     for (Frame& frame : frames_) frame.lostNote = true;
     return true;
 }
@@ -1964,7 +2058,7 @@ std::shared_ptr<const Chunk> BlockBuilder::ReadNote(const Notes::Note& note, con
     cancel_ = cancel;
     old_ = nullptr;
     tail_ = 0;
-    Open(note.at, note.parent);
+    Open(note.at, note.parent, note.after);
     opaque_ = 1;   // one chunk
     inNote_ = true;
     noteAt_ = note.at;

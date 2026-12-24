@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "core/epub.h"
+#include "doc/epub_reader.h"
 #include "doc/fonts.h"
+#include "doc/layout.h"
 #include "runner.h"
 
 #include <cstdio>
@@ -15,6 +18,23 @@ const text::FontIndex& Index() {
     static text::FontIndex index;
     return index;
 }
+
+// `markdown` as the EPUB view lays it out, in a sheet `width` wide.
+std::shared_ptr<const doc::Layout> SheetsOf(const std::string& markdown, float width = 552) {
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    CHECK(TinyPdf::Internal::BuildEpubEntries(markdown, {}, entries).Ok());
+    doc::Package package;
+    for (auto& entry : entries) package.Add(entry.name, std::make_shared<const std::string>(entry.Bytes()));
+    doc::EpubReader reader;
+    static doc::FontLibrary fonts(Index());
+    doc::Layouter layouter(fonts);
+    doc::LayoutParams params;
+    params.sheetWidth = width;
+    const auto layout = layouter.LayOut(reader.Read(package, false, nullptr), params);
+    CHECK(layout != nullptr);
+    return layout ? layout : std::make_shared<const doc::Layout>();
+}
+std::string TextOf(const doc::ChunkLayout& part, const doc::Line& line) { return part.chunk->text.substr(line.begin, line.end - line.begin); }
 
 } // namespace
 
@@ -60,4 +80,61 @@ RGUI_TEST("doc.fonts.threads") {
     }
     for (std::thread& thread : threads) thread.join();
     for (const float width : widths) CHECK_EQ(width, widths[0]);
+}
+
+RGUI_TEST("doc.layout.boxes_in_boxes") {
+    // What a box draws lies under what the boxes in it draw: a changed line's tint is on the code's fill.
+    const auto layout = SheetsOf("```diff\n x\n+y\n-z\n```\n\n> a\n>\n> ```\n> b\n> ```\n");
+    const std::vector<doc::Rect>& rects = layout->rects;
+    CHECK_EQ(rects.size(), 6u);
+    if (rects.size() != 6) return;
+    CHECK_EQ(rects[0].color, 0xFFF2F2EDu);
+    CHECK_EQ(rects[1].color, 0xFFDAFBE1u);
+    CHECK_EQ(rects[2].color, 0xFFFFEBE9u);
+    CHECK_NEAR(rects[1].w, rects[0].w, 1e-3);   // from edge to edge
+    CHECK_EQ(rects[3].color, 0xFFF0F2F5u);
+    CHECK_EQ(rects[5].color, 0xFFF2F2EDu);
+    // In a cell as well.
+    const auto cell = SheetsOf("| a |\n|---|\n| b |\n\n- [ ] t\n");
+    CHECK(!cell->parts.empty());
+}
+
+RGUI_TEST("doc.layout.items_by_line") {
+    // Boxes and breaks stand in the order of lines too, which places in the text are found by.
+    const auto layout = SheetsOf("a\n\nb\n\n> c\n\nd\n\n> e\n>\n> > f\n\n```\ng\n```\n\nh\n");
+    for (const auto& part : layout->parts) {
+        uint32_t line = 0;
+        for (const doc::Item& item : part->items) {
+            CHECK_EQ(item.lineBegin, line);
+            line = item.lineEnd;
+        }
+        CHECK_EQ(line, part->lines.size());
+    }
+}
+
+RGUI_TEST("doc.layout.epub_lines") {
+    if (doc::FontLibrary(Index()).Get("Arial", false, false).Find('a').id == 0) return;   // no fonts here
+    // A task's box hangs in the indent, its text is where the next line's is.
+    const auto tasks = SheetsOf("- [ ] word word word word word word word word word word word word word word word word word word word word word word word\n");
+    const doc::ChunkLayout& part = *tasks->parts[0];
+    CHECK_EQ(part.lines.size(), 2u);
+    if (part.lines.size() == 2) {
+        const doc::Span& box = part.spans[part.lines[0].spanBegin];
+        CHECK_NEAR(box.width, 0, 1e-3);
+        CHECK_NEAR(part.spans[part.lines[0].spanBegin + 1].x, part.lines[1].x, 1e-3);
+    }
+    // No line ends in short code, but in code longer than the line.
+    std::string text;
+    for (int i = 0; i < 40; i++) text += "`ab-cd` ";
+    const auto code = SheetsOf(text + "\n", 300);
+    CHECK(code->parts[0]->lines.size() > 4);
+    for (const doc::Line& line : code->parts[0]->lines) CHECK_EQ(TextOf(*code->parts[0], line).substr(0, 5), "ab-cd");
+    const auto narrow = SheetsOf("`ab-cd`\n", 120);
+    CHECK_EQ(narrow->parts[0]->lines.size(), 1u);
+    CHECK_EQ(SheetsOf("`abc-def-gh`\n", 72 + 40)->parts[0]->lines.size(), 2u);
+    // Six columns of long words on one page: smaller, and none past its edge.
+    std::string row = "|";
+    for (int i = 0; i < 6; i++) row += "wwwwwwwwwwwwwwwwwwww|";
+    const auto table = SheetsOf(row + "\n|-|-|-|-|-|-|\n" + row + "\n");
+    for (const doc::Span& span : table->parts[0]->spans) CHECK(span.x + span.width <= 480.1f);
 }

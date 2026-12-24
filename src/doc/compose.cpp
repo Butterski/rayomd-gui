@@ -15,6 +15,8 @@ namespace {
 constexpr float kSlack = 0.02f;
 // The width content is measured in for its own.
 constexpr float kUnbounded = 1e6f;
+// The least width of a cell whose words may be cut anywhere: about a letter's.
+constexpr float kLetter = 8;
 
 // Word and LibreOffice lay lines out in twentieths of a point; so do pages here, or a page would hold a line
 // less than theirs.
@@ -173,14 +175,17 @@ void Stacker::Leave(const Box& box) {
     }
 }
 
-void AppendBox(std::vector<Rect>& rects, const Box& box, const PlacedBox& placed, float top, float bottom) {
+void AddBox(std::vector<Rect>& rects, size_t at, const Box& box, const PlacedBox& placed, float top, float bottom) {
     if (bottom <= top) return;
-    if (box.fill) rects.push_back({placed.x, top, placed.width, bottom - top, box.fill});
+    Rect made[5];
+    size_t count = 0;
+    if (box.fill) made[count++] = {placed.x, top, placed.width, bottom - top, box.fill};
     const Borders& b = box.borders;
-    if (b.left.width > 0) rects.push_back({placed.x, top, b.left.width, bottom - top, b.left.color});
-    if (b.right.width > 0) rects.push_back({placed.x + placed.width - b.right.width, top, b.right.width, bottom - top, b.right.color});
-    if (b.top.width > 0) rects.push_back({placed.x, top, placed.width, b.top.width, b.top.color});
-    if (b.bottom.width > 0) rects.push_back({placed.x, bottom - b.bottom.width, placed.width, b.bottom.width, b.bottom.color});
+    if (b.left.width > 0) made[count++] = {placed.x, top, b.left.width, bottom - top, b.left.color};
+    if (b.right.width > 0) made[count++] = {placed.x + placed.width - b.right.width, top, b.right.width, bottom - top, b.right.color};
+    if (b.top.width > 0) made[count++] = {placed.x, top, placed.width, b.top.width, b.top.color};
+    if (b.bottom.width > 0) made[count++] = {placed.x, bottom - b.bottom.width, placed.width, b.bottom.width, b.bottom.color};
+    rects.insert(rects.begin() + static_cast<std::ptrdiff_t>(at), made, made + count);
 }
 
 // ---- measuring ----------------------------------------------------------------------------------------
@@ -202,6 +207,7 @@ void Composer::MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32
     const Typeface& face = *font.face;
     const Glyph* const latin = face.Latin();
     const float space = latin[' '].advance * font.size;
+    const bool keep = flow_->styles->chars[r.style].keep;
     uint32_t i = r.begin;
     while (i < r.end) {
         Segment segment;
@@ -248,6 +254,10 @@ void Composer::MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32
         if (i == r.end && i < end && segment.spaceCount == 0 && last != 0 && !segment.breakAfter) {
             size_t length = 1;
             segment.breakAfter = BreaksBetween(last, Decode(text, i, length));
+        }
+        if (keep && segment.breakAfter && i < r.end) {
+            segment.breakAfter = false;
+            segment.kept = true;
         }
         segments_.push_back(segment);
     }
@@ -326,7 +336,10 @@ void Composer::MeasureObject(uint32_t run, const ComposeStyles::Font& font, floa
     case ObjectKind::NoteNumber: text(number(numbers_->note)); break;
     case ObjectKind::Page: text(number(static_cast<uint32_t>(std::max(0, numbers_->page)))); break;
     case ObjectKind::Pages: text(number(static_cast<uint32_t>(std::max(0, numbers_->pages)))); break;
-    case ObjectKind::Label: text(std::string(c_->Text(object.textBegin, object.textEnd))); break;
+    case ObjectKind::Label:
+        text(std::string(c_->Text(object.textBegin, object.textEnd)));
+        if (object.width > 0) segment.width = std::max(0.0f, object.width + object.left + object.right);
+        break;
     }
     segments_.push_back(segment);
 }
@@ -626,6 +639,16 @@ void Composer::ComposeParagraph(uint32_t index, float x, float width, Item& item
                      (segments_[end].kind == Segment::Kind::Text || segments_[end].kind == Segment::Kind::Object));
             const bool fits = pen + needed <= right + kSlack || (tabPiece != kNone && pen + needed - right < 0.5f);
             if (!fits && !pieces_.empty() && pen > begin) break;
+            if (!fits) {
+                // Wider than a whole line: lines end in it after all.
+                bool any = false;
+                for (size_t i = at; i < end; i++) {
+                    any = any || segments_[i].kept;
+                    segments_[i].breakAfter = segments_[i].breakAfter || segments_[i].kept;
+                    segments_[i].kept = false;
+                }
+                if (any) continue;
+            }
             if (fits) {
                 for (; at < end; at++) {
                     const Segment& s = segments_[at];
@@ -703,16 +726,19 @@ void Composer::ComposeBlocks(uint32_t begin, uint32_t end, float x, float width,
             const uint32_t slot = static_cast<uint32_t>(out_->boxes.size() - 1);
             item.kind = Item::Kind::BoxOpen;
             item.index = slot;
+            item.lineBegin = item.lineEnd = static_cast<uint32_t>(out_->lines.size());
             item.keepNext = box.keepNext;
             items.push_back(item);
             ComposeBlocks(i + 1, node.end, placed.x + edge, inner, items);
             item.kind = Item::Kind::BoxClose;
+            item.lineBegin = item.lineEnd = static_cast<uint32_t>(out_->lines.size());
             items.push_back(item);
             break;
         }
         case Node::Kind::Table: ComposeRows(i, x, width, items); break;
         case Node::Kind::PageBreak:
             item.kind = Item::Kind::Break;
+            item.lineBegin = item.lineEnd = static_cast<uint32_t>(out_->lines.size());
             items.push_back(item);
             break;
         case Node::Kind::Row:
@@ -736,11 +762,12 @@ float Composer::ComposeCell(uint32_t node, float x, float width, uint32_t& lineB
         const Item& item = items[i];
         if (item.kind == Item::Kind::BoxOpen) {
             const float before = i + 1 < items.size() && items[i + 1].kind == Item::Kind::Paragraph ? items[i + 1].before : 0;
-            stacker.Enter(c_->boxes[out_->boxes[item.index].box], {0, item.index, 0}, before);
+            stacker.Enter(c_->boxes[out_->boxes[item.index].box], {0, item.index, 0, boxes.size()}, before);
         } else if (item.kind == Item::Kind::BoxClose) {
             const PlacedBox& placed = out_->boxes[item.index];
             stacker.Leave(c_->boxes[placed.box]);
-            AppendBox(boxes, c_->boxes[placed.box], placed, stacker.boxes.back().top, stacker.y);
+            const Stacker::Open& open = stacker.boxes.back();
+            AddBox(boxes, open.rects, c_->boxes[placed.box], placed, open.top, stacker.y);
             stacker.Pop();
         } else if (item.kind != Item::Kind::Break) {
             const bool alike = previous && previous->name == item.name && previous->kind == Item::Kind::Paragraph && item.kind == Item::Kind::Paragraph;
@@ -817,6 +844,10 @@ void Composer::ColumnWidths(uint32_t node, float width, std::vector<float>& colu
             if (cell.merged || cell.column >= count) continue;
             float cellLeast = 0, cellMost = 0;
             ContentWidths(i + 1, c_->nodes[i].end, cellLeast, cellMost);
+            if (cell.cuts) cellLeast = std::min(cellLeast, kLetter);
+            if (cell.most > 0) cellMost = std::min(cellMost, cell.most);
+            cellLeast = std::max(cellLeast, cell.least);
+            cellMost = std::max(cellMost, cellLeast);
             const float sides = cell.padding.left + cell.padding.right + 0.1f;
             if (cell.span > 1) {
                 spanned.push_back({cell.column, cell.span, cellLeast + sides, cellMost + sides});

@@ -157,6 +157,7 @@ void Paginator::StartPage() {
     stacker_.Drop();
     for (Stacker::Open& open : stacker_.boxes) {
         open.top = stacker_.y;
+        open.rects = l_.rects.size();
         stacker_.y += TopEdge(BoxOf(open));
     }
     // Footnotes that go on from the page before take their room first.
@@ -181,7 +182,7 @@ void Paginator::EndPage() {
         const Stacker::Open& open = stacker_.boxes[i];
         const Box& box = BoxOf(open);
         edge += BottomEdge(box);
-        AppendBox(l_.rects, box, Part(open.part).boxes[open.box], top_ + open.top, top_ + edge);
+        AddBox(l_.rects, open.rects, box, Part(open.part).boxes[open.box], top_ + open.top, top_ + edge);
     }
     page_.footBegin = std::min(page_.footBegin != 0 ? page_.footBegin : 0xFFFFFFFFu, static_cast<uint32_t>(l_.placed.size()));
     PlaceNotes();
@@ -485,7 +486,7 @@ void Paginator::PlaceItem(uint32_t part, const std::vector<Item>& items, size_t 
         const Box& box = BoxOf(stacker_.boxes.back());
         stacker_.Leave(box);
         const Stacker::Open open = stacker_.boxes.back();
-        AppendBox(l_.rects, box, layout.boxes[open.box], top_ + open.top, top_ + stacker_.y);
+        AddBox(l_.rects, open.rects, box, layout.boxes[open.box], top_ + open.top, top_ + stacker_.y);
         stacker_.Pop();
         edges_ -= BottomEdge(box);
         return;
@@ -515,7 +516,7 @@ void Paginator::PlaceItem(uint32_t part, const std::vector<Item>& items, size_t 
             }
         }
         if (pageEmpty_ && !keepBefore_ && l_.flow->paged) before = -stacker_.Gap(0);
-        stacker_.Enter(box, {part, item.index, 0}, before);
+        stacker_.Enter(box, {part, item.index, 0, l_.rects.size()}, before);
         edges_ += BottomEdge(box);
         return;
     }
