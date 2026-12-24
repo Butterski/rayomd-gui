@@ -2,8 +2,10 @@
 #include "doc/pictures.h"
 
 #include "core/form_raster.h"
+#include "core/image_info.h"
 #include "core/inflate.h"
 #include "core/png_filter.h"
+#include "gfx/kernels.h"
 #include "pdf/images.h"
 #include "pdf/jpeg.h"
 
@@ -284,6 +286,33 @@ bool DecodePng(std::string_view bytes, gfx::Image& image) {
     return static_cast<uint32_t>(image.width) == header.width && static_cast<uint32_t>(image.height) == header.height;
 }
 
+// `image` as the EXIF orientation `turn` shows it, 2 to 8.
+gfx::Image Turned(const gfx::Image& image, uint8_t turn) {
+    const gfx::Kernels& kernels = gfx::ActiveKernels();
+    const size_t width = static_cast<size_t>(image.width), height = static_cast<size_t>(image.height);
+    gfx::Image out;
+    out.width = SwapsSides(turn) ? image.height : image.width;
+    out.height = SwapsSides(turn) ? image.width : image.height;
+    out.opaque = image.opaque;
+    out.pixels.resize(width * height);
+    const uint32_t* const from = image.pixels.data();
+    uint32_t* const to = out.pixels.data();
+    if (SwapsSides(turn)) {
+        // 5 is the plain transpose; the rows of the file are read upwards for 6 and 7, those shown written upwards for 7 and 8.
+        const bool readUp = turn == 6 || turn == 7, writeUp = turn == 7 || turn == 8;
+        const ptrdiff_t across = static_cast<ptrdiff_t>(width), down = static_cast<ptrdiff_t>(height);
+        kernels.transposePixels(readUp ? from + (height - 1) * width : from, readUp ? -across : across,
+                                writeUp ? to + (width - 1) * height : to, writeUp ? -down : down, width, height);
+        return out;
+    }
+    for (size_t y = 0; y < height; y++) {
+        const uint32_t* const row = from + (turn == 2 ? y : height - 1 - y) * width;
+        if (turn == 4) std::memcpy(to + y * width, row, width * sizeof(uint32_t));
+        else kernels.reversePixels(to + y * width, row, width);
+    }
+    return out;
+}
+
 } // namespace
 
 PictureType TypeOf(std::string_view bytes) {
@@ -294,7 +323,13 @@ PictureType TypeOf(std::string_view bytes) {
     return IsSvg(bytes) ? PictureType::Svg : PictureType::Unknown;
 }
 
-bool PictureSize(std::string_view bytes, int& width, int& height) {
+uint8_t PictureTurn(std::string_view bytes) {
+    uint32_t width = 0, height = 0;
+    uint8_t turn = 1;
+    return TinyPdf::Internal::ImagePixelSize(bytes, width, height, turn) ? turn : 1;
+}
+
+bool PictureSize(std::string_view bytes, int& width, int& height, uint8_t turn) {
     switch (TypeOf(bytes)) {
     case PictureType::Png: {
         PngHeader header;
@@ -306,8 +341,8 @@ bool PictureSize(std::string_view bytes, int& width, int& height) {
     case PictureType::Jpeg: {
         pdf::JpegInfo info;
         if (!pdf::ReadJpegInfo(Bytes(bytes), bytes.size(), info, nullptr)) return false;
-        width = info.width;
-        height = info.height;
+        width = SwapsSides(turn) ? info.height : info.width;
+        height = SwapsSides(turn) ? info.width : info.height;
         return true;
     }
     case PictureType::Gif: {
@@ -323,9 +358,9 @@ bool PictureSize(std::string_view bytes, int& width, int& height) {
     }
 }
 
-bool DecodePicture(std::string_view bytes, int width, int height, gfx::Image& image) {
+bool DecodePicture(std::string_view bytes, int width, int height, gfx::Image& image, uint8_t turn) {
     int fullWidth = 0, fullHeight = 0;
-    if (!PictureSize(bytes, fullWidth, fullHeight)) return false;
+    if (!PictureSize(bytes, fullWidth, fullHeight, turn)) return false;
     if (static_cast<uint64_t>(fullWidth) * static_cast<uint64_t>(fullHeight) > kMaxPicturePixels) return false;
     const int level = width > 0 && height > 0 ? pdf::ImageLevel(fullWidth, fullHeight, width, height) : 0;
     int reduced = 0;   // by the decoder already
@@ -344,6 +379,7 @@ bool DecodePicture(std::string_view bytes, int width, int height, gfx::Image& im
     default: return false;
     }
     if (level > reduced) decoded = pdf::ReduceImage(decoded, level - reduced);
+    if (turn > 1) decoded = Turned(decoded, turn);
     decoded.id = image.id;
     decoded.version = image.version;
     image = std::move(decoded);

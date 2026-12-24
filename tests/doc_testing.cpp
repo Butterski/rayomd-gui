@@ -383,4 +383,11 @@ std::string DumpFlow(const Flow& flow) {
     return std::move(dumper.out);
 }
 
+std::string WithOrientation(const std::string& jpeg, int orientation) {
+    // Big-endian TIFF: one directory of one entry, tag 0x0112, a short.
+    std::string exif("\xFF\xE1\x00\x22" "Exif\0\0" "MM\0*\0\0\0\x08" "\0\x01" "\x01\x12\0\x03\0\0\0\x01\0?\0\0" "\0\0\0\0", 36);
+    exif[exif.size() - 7] = static_cast<char>(orientation);
+    return jpeg.substr(0, 2) + exif + jpeg.substr(2);
+}
+
 } // namespace rgui::test

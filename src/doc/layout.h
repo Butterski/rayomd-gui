@@ -136,7 +136,7 @@ struct ChunkLayout {
     std::string_view TextOf(uint32_t object) const;   // empty for none
     // What it was made with besides the chunk.
     float width = 0;
-    uint64_t numbers = 0;                  // of the notes and list markers in it, as far as they moved text
+    uint64_t numbers = 0;                  // of what moved its text besides: note numbers, list markers, pictures that give their own size
 };
 
 // An item on a page: a paragraph's lines [lineBegin, lineEnd), or a row between `top` and `bottom`, those

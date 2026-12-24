@@ -219,6 +219,18 @@ void rgui_blend_mask_scalar(uint32_t* dst, size_t dstStride, const uint8_t* mask
     for (size_t r = 0; r < h; r++) rgui_blend_solid_scalar(dst + r * dstStride, mask + r * maskStride, w, color);
 }
 
+void rgui_transpose_pixels_scalar(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
+                                  size_t h) {
+    for (size_t y = 0; y < h; y++) {
+        const uint32_t* const row = src + static_cast<ptrdiff_t>(y) * srcStride;
+        for (size_t x = 0; x < w; x++) dst[static_cast<ptrdiff_t>(x) * dstStride + static_cast<ptrdiff_t>(y)] = row[x];
+    }
+}
+
+void rgui_reverse_pixels_scalar(uint32_t* dst, const uint32_t* src, size_t n) {
+    for (size_t i = 0; i < n; i++) dst[i] = src[n - 1 - i];
+}
+
 } // extern "C"
 
 namespace rgui::gfx {
@@ -226,17 +238,17 @@ namespace rgui::gfx {
 const Kernels& ScalarKernels() {
     static const Kernels kernels{rgui_accumulate_row_scalar, rgui_blend_solid_scalar, rgui_blend_span_scalar,
                                  rgui_ycc_to_bgra_scalar,    rgui_bilinear_row_scalar, rgui_blend_mask_scalar,
-                                 "scalar"};
+                                 rgui_transpose_pixels_scalar, rgui_reverse_pixels_scalar, "scalar"};
     return kernels;
 }
 
 const Kernels& ActiveKernels() {
     static const Kernels sse2{rgui_accumulate_row_sse2, rgui_blend_solid_sse2,   rgui_blend_span_sse2,
                               rgui_ycc_to_bgra_sse2,    rgui_bilinear_row_sse2, rgui_blend_mask_sse2,
-                              "sse2"};
+                              rgui_transpose_pixels_sse2, rgui_reverse_pixels_sse2, "sse2"};
     static const Kernels avx2{rgui_accumulate_row_avx2, rgui_blend_solid_avx2,   rgui_blend_span_avx2,
                               rgui_ycc_to_bgra_avx2,    rgui_bilinear_row_avx2, rgui_blend_mask_avx2,
-                              "avx2"};
+                              rgui_transpose_pixels_avx2, rgui_reverse_pixels_avx2, "avx2"};
     // libgcc's check includes the OS saving the ymm state (OSXSAVE and XCR0).
     static const Kernels* const active = [] {
         __builtin_cpu_init();

@@ -41,6 +41,7 @@ struct Layouter::Impl {
         float maxHeight = 0;
         std::vector<uint32_t> listItems;    // its paragraphs with a marker
         std::vector<uint32_t> noteMarks;    // ids of the notes it refers to, in order
+        std::vector<uint32_t> ownSized;     // Flow::media of its pictures whose files give a side: another file, another room
     };
 
     explicit Impl(FontLibrary& library) : fonts(library), formulas(library), styles(library), composer(styles, formulas) {}
@@ -642,7 +643,12 @@ Layouter::Impl::Kept Layouter::Impl::Facts(const std::shared_ptr<const Chunk>& c
         if (chunk->paragraphs[i].item) kept.listItems.push_back(i);
     }
     for (const Run& run : chunk->runs) {
-        if (run.object != kNone && chunk->objects[run.object].kind == ObjectKind::NoteMark) kept.noteMarks.push_back(chunk->objects[run.object].id);
+        if (run.object == kNone) continue;
+        const Object& object = chunk->objects[run.object];
+        if (object.kind == ObjectKind::NoteMark) kept.noteMarks.push_back(object.id);
+        if (object.kind == ObjectKind::Picture && object.media != kNone && (object.width <= 0 || object.height <= 0)) {
+            kept.ownSized.push_back(object.media);
+        }
     }
     return kept;
 }
@@ -844,6 +850,7 @@ std::shared_ptr<const Layout> Layouter::LayOut(const std::shared_ptr<const Flow>
             const auto number = layout->noteNumbers.find(id);
             key = key * 0x9E3779B97F4A7C15ull + (number != layout->noteNumbers.end() ? number->second : 0) + 1;
         }
+        for (const uint32_t media : parts[i].ownSized) key = key * 0x9E3779B97F4A7C15ull + flow->media[media].key;
         if (!numbers.pushes.empty()) {
             key ^= HashBytes(std::string_view(reinterpret_cast<const char*>(numbers.pushes.data()), numbers.pushes.size() * sizeof(float)));
         }

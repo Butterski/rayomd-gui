@@ -420,6 +420,65 @@ RGUI_TEST("kernels.bilinear_row") {
     }
 }
 
+// ---- transpose_pixels, reverse_pixels ----
+
+using TransposeFn = void (*)(const uint32_t*, ptrdiff_t, uint32_t*, ptrdiff_t, size_t, size_t);
+
+RGUI_TEST("kernels.transpose_pixels") {
+    for (const auto& variant :
+         Variants<TransposeFn>("kernels.transpose_pixels", rgui_transpose_pixels_sse2, rgui_transpose_pixels_avx2)) {
+        Rng rng{0xA0761D6478BD642Full};
+        for (int testCase = 0; testCase < kCases; testCase++) {
+            const size_t w = testCase < 40 ? static_cast<size_t>(testCase) : rng.Below(50), h = rng.Below(50);
+            const size_t srcStride = w + rng.Below(5), dstStride = h + rng.Below(5);
+            const bool up = rng.Below(2) != 0, down = rng.Below(2) != 0;
+            std::vector<uint32_t> src(srcStride * h + 1);
+            for (uint32_t& pixel : src) pixel = rng.U32();
+            Buffer out(rng, (dstStride * w + 1) * 4, rng.Below(32));
+            Buffer expect = out;
+            const auto run = [&](TransposeFn fn, Buffer& to) {
+                uint32_t* const dst = reinterpret_cast<uint32_t*>(to.Data());
+                const ptrdiff_t across = static_cast<ptrdiff_t>(srcStride), along = static_cast<ptrdiff_t>(dstStride);
+                fn(up && h ? src.data() + (h - 1) * srcStride : src.data(), up ? -across : across,
+                   down && w ? dst + (w - 1) * dstStride : dst, down ? -along : along, w, h);
+            };
+            run(rgui_transpose_pixels_scalar, expect);
+            run(variant.fn, out);
+            if (!SameBytes(out, expect)) {
+                Report(variant.isa, testCase, "w " + std::to_string(w) + ", h " + std::to_string(h));
+                break;
+            }
+        }
+    }
+    const uint32_t src[6] = {1, 2, 3, 4, 5, 6};   // two rows of three
+    uint32_t dst[6] = {};
+    rgui_transpose_pixels_scalar(src, 3, dst, 2, 3, 2);
+    const uint32_t expect[6] = {1, 4, 2, 5, 3, 6};
+    CHECK(std::memcmp(dst, expect, sizeof dst) == 0);
+}
+
+using ReverseFn = void (*)(uint32_t*, const uint32_t*, size_t);
+
+RGUI_TEST("kernels.reverse_pixels") {
+    for (const auto& variant : Variants<ReverseFn>("kernels.reverse_pixels", rgui_reverse_pixels_sse2, rgui_reverse_pixels_avx2)) {
+        Rng rng{0xE7037ED1A0B428DBull};
+        for (int testCase = 0; testCase < kCases; testCase++) {
+            const size_t n = Length(rng, testCase);
+            std::vector<uint32_t> src(n + 1), reversed(n + 1);
+            for (uint32_t& pixel : src) pixel = rng.U32();
+            rgui_reverse_pixels_scalar(reversed.data(), src.data(), n);
+            Buffer out(rng, n * 4, rng.Below(32));
+            Buffer expect = out;
+            expect.Put(reversed.data(), n * 4);
+            variant.fn(reinterpret_cast<uint32_t*>(out.Data()), src.data(), n);
+            if (!SameBytes(out, expect) || (n > 0 && (reversed[0] != src[n - 1] || reversed[n - 1] != src[0]))) {
+                Report(variant.isa, testCase, "n " + std::to_string(n));
+                break;
+            }
+        }
+    }
+}
+
 // ---- ycc_to_bgra ----
 
 using YccFn = void (*)(const uint8_t* const*, uint32_t*, size_t);

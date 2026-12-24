@@ -56,6 +56,7 @@ private:
         std::shared_ptr<const std::string> svg;
         int width = 0;
         int height = 0;
+        uint8_t turn = 1;   // Media::turn
     };
     // Shared with tasks posted to the UI thread, which may run after this is gone.
     struct Link {

@@ -3,6 +3,7 @@
 
 #include "doc/formula.h"
 #include "doc/hash.h"
+#include "doc/pictures.h"
 
 #include "common/text_utils.h"
 #include "core/inline_markdown.h"
@@ -294,6 +295,9 @@ void MediaTable::Refresh(Package& package) {
         std::shared_ptr<const std::string> bytes = package.Part(media.name);
         if (bytes == media.bytes || (bytes && media.bytes && *bytes == *media.bytes)) continue;
         media.key = bytes ? HashBytes(*bytes) : 0;
+        // The same bytes in a DOCX are shown another way, and so have another key.
+        media.turn = bytes ? PictureTurn(*bytes) : 1;
+        media.key ^= static_cast<uint64_t>(media.turn - 1) << 56;
         media.bytes = std::move(bytes);
     }
 }

@@ -97,6 +97,7 @@ const gfx::Image* PictureStore::Picture(const doc::Media& media, int width, int 
             job.bytes = media.bytes;
             job.width = width;
             job.height = height;
+            job.turn = media.turn;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 queue_.push_back(std::move(job));
@@ -124,7 +125,7 @@ void PictureStore::Run() {
         const std::shared_ptr<const std::string>& vector =
             job.svg ? job.svg : doc::TypeOf(*job.bytes) == doc::PictureType::Svg ? job.bytes : job.svg;
         const bool drawn = vector ? DrawSvg(*vector, job.width, job.height, image) || (job.svg && job.bytes && doc::DecodePicture(*job.bytes, job.width, job.height, image))
-                                  : doc::DecodePicture(*job.bytes, job.width, job.height, image);
+                                  : doc::DecodePicture(*job.bytes, job.width, job.height, image, job.turn);
         std::shared_ptr<const gfx::Image> made;
         if (drawn) {
             image.id = g_nextImage.fetch_add(1, std::memory_order_relaxed);

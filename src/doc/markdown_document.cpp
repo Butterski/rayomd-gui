@@ -1131,10 +1131,14 @@ std::string DocumentWriter::PictureMarkdown(const Chunk& chunk, const Object& ob
     float width = 0, height = 0;
     if (sized && (object.width > 0 || object.percent > 0)) {
         const Media& media = flow_.media[object.media];
+        // The Markdown's picture stands upright. A DOCX has the size of its photo as the file is.
+        const uint8_t turn = media.bytes ? PictureTurn(*media.bytes) : 1;
+        float shownWidth = object.width, shownHeight = object.height;
+        if (flow_.paged && SwapsSides(turn) && shownHeight > 0) std::swap(shownWidth, shownHeight);
         int w = 0, h = 0;
         if (object.percent > 0) {
             width = object.percent;
-        } else if (media.bytes && PictureSize(*media.bytes, w, h) && w > 0 && h > 0) {
+        } else if (media.bytes && PictureSize(*media.bytes, w, h, turn) && w > 0 && h > 0) {
             // What the engine would show: 96 pixels to the inch, an SVG's PNG two a point, no wider than the text.
             const float scale = media.svg ? 0.5f : 0.75f;
             const float ownWidth = static_cast<float>(w) * scale, ownHeight = static_cast<float>(h) * scale;
@@ -1146,9 +1150,9 @@ std::string DocumentWriter::PictureMarkdown(const Chunk& chunk, const Object& ob
             }
             const float fit = std::min({1.0f, room / ownWidth, tall / ownHeight});
             const auto far = [](float a, float b) { return a > b * 1.02f + 1 || b > a * 1.02f + 1; };
-            if (far(object.width, ownWidth * fit) || (object.height > 0 && far(object.height, ownHeight * fit))) {
-                width = object.width;
-                if (object.height > 0 && far(object.height, object.width * ownHeight / ownWidth)) height = object.height;
+            if (far(shownWidth, ownWidth * fit) || (shownHeight > 0 && far(shownHeight, ownHeight * fit))) {
+                width = shownWidth;
+                if (shownHeight > 0 && far(shownHeight, shownWidth * ownHeight / ownWidth)) height = shownHeight;
             }
         } else if (!media.bytes && !flow_.paged) {
             width = object.width;

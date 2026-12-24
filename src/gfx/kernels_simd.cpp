@@ -141,9 +141,80 @@ RGUI_AVX2 inline __m256i BlendWords(__m256i d, __m256i cov, __m256i color) {
     return _mm256_and_si256(_mm256_add_epi16(s, Mul255Words(d, keep)), _mm256_set1_epi16(0xFF));
 }
 
+// transpose_pixels' tiles, a side the pixels of a register: rows of src into columns of dst.
+inline void TransposeFour(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride) {
+    const auto row = [&](ptrdiff_t y) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + y * srcStride)); };
+    const auto put = [&](ptrdiff_t x, __m128i v) { _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + x * dstStride), v); };
+    const __m128i r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3);
+    const __m128i a = _mm_unpacklo_epi32(r0, r1), b = _mm_unpacklo_epi32(r2, r3);
+    const __m128i c = _mm_unpackhi_epi32(r0, r1), d = _mm_unpackhi_epi32(r2, r3);
+    put(0, _mm_unpacklo_epi64(a, b));
+    put(1, _mm_unpackhi_epi64(a, b));
+    put(2, _mm_unpacklo_epi64(c, d));
+    put(3, _mm_unpackhi_epi64(c, d));
+}
+
+RGUI_AVX2 inline void TransposeEight(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride) {
+    // Four columns at a time, the rows below in the high lanes, so that no step crosses the lanes.
+    for (ptrdiff_t half = 0; half < 8; half += 4) {
+        __m256i r[4];
+        for (ptrdiff_t y = 0; y < 4; y++) {
+            const uint32_t* const top = src + y * srcStride + half;
+            r[y] = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(top))),
+                                           _mm_loadu_si128(reinterpret_cast<const __m128i*>(top + 4 * srcStride)), 1);
+        }
+        const __m256i a = _mm256_unpacklo_epi32(r[0], r[1]), b = _mm256_unpacklo_epi32(r[2], r[3]);
+        const __m256i c = _mm256_unpackhi_epi32(r[0], r[1]), d = _mm256_unpackhi_epi32(r[2], r[3]);
+        uint32_t* const out = dst + half * dstStride;
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out), _mm256_unpacklo_epi64(a, b));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + dstStride), _mm256_unpackhi_epi64(a, b));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 2 * dstStride), _mm256_unpacklo_epi64(c, d));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 3 * dstStride), _mm256_unpackhi_epi64(c, d));
+    }
+}
+
 } // namespace
 
 extern "C" {
+
+void rgui_transpose_pixels_sse2(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
+                                size_t h) {
+    const ptrdiff_t wide = static_cast<ptrdiff_t>(w & ~size_t(3)), high = static_cast<ptrdiff_t>(h & ~size_t(3));
+    for (ptrdiff_t y = 0; y < high; y += 4) {
+        for (ptrdiff_t x = 0; x < wide; x += 4) TransposeFour(src + y * srcStride + x, srcStride, dst + x * dstStride + y, dstStride);
+    }
+    rgui_transpose_pixels_scalar(src + wide, srcStride, dst + wide * dstStride, dstStride, w & 3, h & ~size_t(3));
+    rgui_transpose_pixels_scalar(src + high * srcStride, srcStride, dst + high, dstStride, w, h & 3);
+}
+
+RGUI_AVX2 void rgui_transpose_pixels_avx2(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride,
+                                          size_t w, size_t h) {
+    const ptrdiff_t wide = static_cast<ptrdiff_t>(w & ~size_t(7)), high = static_cast<ptrdiff_t>(h & ~size_t(7));
+    for (ptrdiff_t y = 0; y < high; y += 8) {
+        for (ptrdiff_t x = 0; x < wide; x += 8) TransposeEight(src + y * srcStride + x, srcStride, dst + x * dstStride + y, dstStride);
+    }
+    rgui_transpose_pixels_sse2(src + wide, srcStride, dst + wide * dstStride, dstStride, w & 7, h & ~size_t(7));
+    rgui_transpose_pixels_sse2(src + high * srcStride, srcStride, dst + high, dstStride, w, h & 7);
+}
+
+void rgui_reverse_pixels_sse2(uint32_t* dst, const uint32_t* src, size_t n) {
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const __m128i px = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + n - 4 - i));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_shuffle_epi32(px, 0x1B));
+    }
+    rgui_reverse_pixels_scalar(dst + i, src, n - i);
+}
+
+RGUI_AVX2 void rgui_reverse_pixels_avx2(uint32_t* dst, const uint32_t* src, size_t n) {
+    const __m256i backwards = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256i px = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + n - 8 - i));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_permutevar8x32_epi32(px, backwards));
+    }
+    rgui_reverse_pixels_sse2(dst + i, src, n - i);
+}
 
 void rgui_blend_mask_sse2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
                           uint32_t color) {

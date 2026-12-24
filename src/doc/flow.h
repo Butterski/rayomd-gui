@@ -334,7 +334,10 @@ struct Media {
     std::string name;
     std::shared_ptr<const std::string> bytes;
     std::shared_ptr<const std::string> svg;   // the vector picture `bytes` stands in for, when there is one
-    uint64_t key = 0;                          // of its bytes: equal for equal pictures
+    uint64_t key = 0;                          // of its bytes and `turn`: equal for equal pictures
+    // The EXIF orientation it is shown by, 1 to 8 (doc::PictureTurn): an EPUB's photos, as browsers and readers show
+    // them. 1 in a DOCX, whose pictures Word shows as their files are.
+    uint8_t turn = 1;
 };
 
 // A font an EPUB brings (@font-face), TrueType or OpenType.

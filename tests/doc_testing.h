@@ -16,4 +16,7 @@ std::string CheckFlow(const doc::Flow& flow);
 // its chunks begin: two flows that show the same are the same text.
 std::string DumpFlow(const doc::Flow& flow);
 
+// `jpeg` with an EXIF segment that gives it `orientation`, 1 to 8, as cameras write it.
+std::string WithOrientation(const std::string& jpeg, int orientation);
+
 } // namespace rgui::test

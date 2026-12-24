@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doc/pictures.h"
+#include "doc_testing.h"
 #include "runner.h"
 
 #include "common/crc32.h"
@@ -453,6 +454,47 @@ RGUI_TEST("doc.pictures.reduced") {
         CHECK(!DecodePicture(other, 0, 0, image));
     }
     CHECK(!DecodePicture(Jpeg("arithmetic.jpg"), 0, 0, image));
+}
+
+// A photo turned as each orientation says, whole and reduced: every pixel where the unturned picture has it.
+RGUI_TEST("doc.pictures.turned") {
+    std::string jpeg;
+    CHECK(RayoMd::File::ReadAll(std::filesystem::path(rgui::test::SourceDir()) / "tests" / "data" / "jpeg" / "444.jpg", 1u << 24, jpeg));
+    int w = 0, h = 0;
+    CHECK(PictureSize(jpeg, w, h));
+    CHECK(w != h);
+    CHECK_EQ(int(rgui::doc::PictureTurn(jpeg)), 1);
+    CHECK_EQ(int(rgui::doc::PictureTurn("GIF89a")), 1);
+    CHECK_EQ(int(rgui::doc::PictureTurn(rgui::test::WithOrientation(jpeg, 9))), 1);
+    for (int turn = 1; turn <= 8; turn++) {
+        const std::string turned = rgui::test::WithOrientation(jpeg, turn);
+        CHECK_EQ(int(rgui::doc::PictureTurn(turned)), turn);
+        const uint8_t how = static_cast<uint8_t>(turn);
+        int across = 0, down = 0;
+        CHECK(PictureSize(turned, across, down, how));
+        CHECK_EQ(across, turn >= 5 ? h : w);
+        CHECK_EQ(down, turn >= 5 ? w : h);
+        for (const int part : {1, 2}) {
+            Image flat, image;
+            CHECK(DecodePicture(jpeg, (w + part - 1) / part, (h + part - 1) / part, flat));
+            CHECK(DecodePicture(turned, (across + part - 1) / part, (down + part - 1) / part, image, how));
+            CHECK_EQ(image.width, turn >= 5 ? flat.height : flat.width);
+            CHECK_EQ(image.height, turn >= 5 ? flat.width : flat.height);
+            CHECK(image.opaque);
+            bool same = true;
+            for (int y = 0; y < image.height && same; y++) {
+                for (int x = 0; x < image.width && same; x++) {
+                    // Where the pixel is in the file: EXIF names the sides that its first row and column are on.
+                    const int right = flat.width - 1, bottom = flat.height - 1;
+                    const std::pair<int, int> from[9] = {{}, {x, y}, {right - x, y}, {right - x, bottom - y}, {x, bottom - y},
+                                                         {y, x}, {y, bottom - x}, {right - y, bottom - x}, {right - y, x}};
+                    same = image.pixels[static_cast<size_t>(y * image.width + x)] ==
+                           flat.pixels[static_cast<size_t>(from[turn].second * flat.width + from[turn].first)];
+                }
+            }
+            CHECK(same);
+        }
+    }
 }
 
 RGUI_TEST("doc.pictures.gif") {

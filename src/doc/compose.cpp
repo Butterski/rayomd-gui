@@ -54,7 +54,7 @@ bool Letter(uint32_t cp) { return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <
 // height or its viewBox.
 void NaturalSize(const Media& media, float& width, float& height) {
     int pixelWidth = 0, pixelHeight = 0;
-    if (media.bytes && PictureSize(*media.bytes, pixelWidth, pixelHeight)) {
+    if (media.bytes && PictureSize(*media.bytes, pixelWidth, pixelHeight, media.turn)) {
         width = static_cast<float>(pixelWidth) * 0.75f;
         height = static_cast<float>(pixelHeight) * 0.75f;
         return;

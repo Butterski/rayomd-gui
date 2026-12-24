@@ -25,6 +25,9 @@
 //   (v + 32768) >> 16. Reads rowA and rowB only at xs[i] and xs[i] + 1.
 // blend_mask: blend_solid of each of h rows, row r of dst at dst + r * dstStride (pixels) under
 //   coverage at mask + r * maskStride (bytes), w pixels each (a glyph or icon mask drawn whole).
+// transpose_pixels: dst[x * dstStride + y] = src[y * srcStride + x] for x in [0, w), y in [0, h); a negative
+//   stride, from the last row on, mirrors that side. The two do not overlap.
+// reverse_pixels: dst[i] = src[n - 1 - i] for i in [0, n). The two do not overlap.
 #pragma once
 
 #include <cstddef>
@@ -41,6 +44,9 @@ void rgui_bilinear_row_scalar(const uint32_t* rowA, const uint32_t* rowB, uint32
                               const uint32_t* ws, size_t n, uint32_t* dst);
 void rgui_blend_mask_scalar(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w,
                             size_t h, uint32_t color);
+void rgui_transpose_pixels_scalar(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
+                                  size_t h);
+void rgui_reverse_pixels_scalar(uint32_t* dst, const uint32_t* src, size_t n);
 
 // The x86-64 assembly (gfx/x86_64/*.S): same signatures and results, any n including 0, any
 // pointer alignment. The avx2 variants need a CPU with AVX2.
@@ -64,6 +70,12 @@ void rgui_blend_mask_sse2(uint32_t* dst, size_t dstStride, const uint8_t* mask, 
                           uint32_t color);
 void rgui_blend_mask_avx2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
                           uint32_t color);
+void rgui_transpose_pixels_sse2(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
+                                size_t h);
+void rgui_transpose_pixels_avx2(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
+                                size_t h);
+void rgui_reverse_pixels_sse2(uint32_t* dst, const uint32_t* src, size_t n);
+void rgui_reverse_pixels_avx2(uint32_t* dst, const uint32_t* src, size_t n);
 
 } // extern "C"
 
@@ -78,6 +90,9 @@ struct Kernels {
                         size_t n, uint32_t* dst);
     void (*blendMask)(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
                       uint32_t color);
+    void (*transposePixels)(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
+                            size_t h);
+    void (*reversePixels)(uint32_t* dst, const uint32_t* src, size_t n);
     const char* isa;  // "scalar", "sse2" or "avx2"
 };
 
