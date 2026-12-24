@@ -437,6 +437,15 @@ void Epubs(const fs::path& source) {
         if (entry.name == "OEBPS/style.css") css = entry.Bytes();
     }
     Write("css", "engine.css", css);
+    // Text from the right, and the style sheet of such a book; formulas, tables that are too wide.
+    const std::string turned = Read(source / "tests/corpus/from_right.md"), blocks = Read(source / "tests/corpus/blocks.md");
+    Write("epub", "from-right.md", ' ' + turned);
+    Write("epub", "corpus-blocks.md", ' ' + blocks);
+    std::vector<TinyPdf::Internal::PackageEntry> others;
+    TinyPdf::Internal::BuildEpubEntries(turned, TinyPdf::PdfOptions(), others);
+    for (const auto& entry : others) {
+        if (entry.name == "OEBPS/style.css") Write("css", "engine-turned.css", entry.Bytes());
+    }
     for (const auto& entry : entries) {
         const std::string& text = entry.Bytes();
         const size_t body = text.find("<body>");
@@ -462,6 +471,8 @@ void Epubs(const fs::path& source) {
 void Docxs(const fs::path& source) {
     const std::string tester = Read(source / "external/rayomd/tester.md");
     Write("docx", "tester.md", ' ' + tester);
+    Write("docx", "from-right.md", ' ' + Read(source / "tests/corpus/from_right.md"));
+    Write("docx", "corpus-blocks.md", ' ' + Read(source / "tests/corpus/blocks.md") + "\n\nIn $$x$$ a sentence $$y$$\n");
     Write("docx", "blocks.md",
           "\"# A\n\ntext[^1] **b** `c` <u>u</u>\n\n- a\n  1. b\n- [x] c\n\n> [!NOTE]\n> q\n\n> - l\n\n```diff\n+a\n-b\n```\n\n"
           "| a | b |\n|:-:|--:|\n| $x$ | y |\n\n$$\nx^2\n$$\n\n\\pagebreak\n\n[to](#a) [TOC]\n\n[TOC]\n\n[^1]: note\n");
