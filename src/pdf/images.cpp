@@ -295,25 +295,39 @@ gfx::Image ReduceImage(const gfx::Image& image, int shift) {
     return out;
 }
 
+const PdfValue& ImageEntry(const PdfFile& file, const ImageSource& source, std::string_view key, std::string_view brief) {
+    const PdfValue& dict = file.Resolve(*source.entry);
+    const PdfValue& value = file.Get(dict, key);
+    return value.IsNull() && source.isInline ? file.Get(dict, brief) : value;
+}
+
+bool IsStencil(const PdfFile& file, const ImageSource& source) {
+    return ImageEntry(file, source, "ImageMask", "IM").Bool(false);
+}
+
 uint64_t ImageDecodeCost(const PdfFile& file, const PdfValue& stream) {
     const PdfValue& dict = file.Resolve(stream);
     const uint64_t pixels = PixelCount(file, dict);
     if (pixels == 0) return 0;
-    uint64_t cost = 4 * pixels;
+    uint64_t cost = 8 * pixels;
     const PdfValue& mask = file.Get(dict, "SMask");
-    if (mask.IsStream()) cost += PixelCount(file, mask);
+    if (mask.IsStream()) cost += 2 * PixelCount(file, mask);
     return cost;
 }
 
-bool DecodeImage(const PdfFile& file, const PdfValue& stream, gfx::Image& out, std::string* reason, int level,
-                 uint64_t* budget) {
-    const PdfValue& dict = file.Resolve(stream);
+bool DecodeImage(const PdfFile& file, const ImageSource& source, gfx::Image& out, std::string* reason, int level,
+                 PageWork& work) {
+    if (source.isInline) {
+        SetReason(reason, "inline");
+        return false;
+    }
+    const PdfValue& dict = file.Resolve(*source.entry);
     PdfRawStream raw;
     if (!file.RawStream(dict, raw)) {
         SetReason(reason, "stream");
         return false;
     }
-    if (file.Get(dict, "ImageMask").Bool(false)) {
+    if (IsStencil(file, source)) {
         SetReason(reason, "image-mask");
         return false;
     }
@@ -321,13 +335,9 @@ bool DecodeImage(const PdfFile& file, const PdfValue& stream, gfx::Image& out, s
     const PdfValue* parms = nullptr;
     if (!ReadFilter(file, raw, filter, parms, reason)) return false;
     level = std::clamp(level, 0, kMaxImageLevel);
-    if (budget) {
-        const uint64_t cost = ImageDecodeCost(file, dict);
-        if (cost > *budget) {
-            SetReason(reason, "budget");
-            return false;
-        }
-        *budget -= cost;
+    if (!work.Decode(ImageDecodeCost(file, dict))) {
+        SetReason(reason, "budget");
+        return false;
     }
     const PdfValue& mask = file.Get(dict, "SMask");
     gfx::Image image;
@@ -389,70 +399,28 @@ bool DecodeImage(const PdfFile& file, const PdfValue& stream, gfx::Image& out, s
     return true;
 }
 
-std::shared_ptr<const gfx::Image> ImageCache::Load(const PdfFile& file, const PdfValue& entry, std::string* reason,
-                                                   int level, uint64_t* budget, bool* kept) {
+std::shared_ptr<const gfx::Image> ImageCache::Load(const PdfFile& file, const ImageSource& source, std::string* reason,
+                                                   int level, PageWork& work, bool* kept) {
     level = std::clamp(level, 0, kMaxImageLevel);
-    const PdfHash key = file.ValueHash(entry);
-    if (auto found = Find(key, level)) {
-        if (kept) *kept = true;
-        return found;
-    }
+    if (kept) *kept = !source.isInline;
+    PdfHash hash;
     std::shared_ptr<gfx::Image> image;
-    // A finer level kept: reduced from it, no decoding.
-    for (int finer = level - 1; finer >= 0 && !image; finer--) {
-        if (auto source = Find(key, finer)) image = std::make_shared<gfx::Image>(ReduceImage(*source, level - finer));
+    if (!source.isInline) {
+        hash = file.ValueHash(*source.entry);
+        if (auto found = cache_.Find({hash, level})) return found;
+        // A finer level kept: reduced from it, no decoding.
+        for (int finer = level - 1; finer >= 0 && !image; finer--) {
+            if (const auto fine = cache_.Find({hash, finer})) image = std::make_shared<gfx::Image>(ReduceImage(*fine, level - finer));
+        }
     }
     if (!image) {
         image = std::make_shared<gfx::Image>();
-        if (!DecodeImage(file, entry, *image, reason, level, budget)) return nullptr;
+        if (!DecodeImage(file, source, *image, reason, level, work)) return nullptr;
     }
-    image->id = key.lo ^ (static_cast<uint64_t>(level) << 56);
-    const bool inserted = Insert(key, level, image);
-    if (kept) *kept = inserted;
-    return image;
-}
-
-std::shared_ptr<const gfx::Image> ImageCache::Find(const PdfHash& key, int level) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto found = map_.find(Key{key, level});
-    if (found == map_.end()) return nullptr;
-    lru_.splice(lru_.begin(), lru_, found->second);
-    return found->second->image;
-}
-
-bool ImageCache::Insert(const PdfHash& key, int level, std::shared_ptr<const gfx::Image> image) {
-    if (!image) return false;
-    const size_t bytes = gfx::HeldBytes(image->pixels) + sizeof(gfx::Image) + 64;
-    if (bytes > budget_) return false;
-    const Key k{key, level};
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (map_.count(k)) return false;  // another thread was first; the caller's copy is not the kept one
-    lru_.push_front(Entry{k, std::move(image), bytes});
-    map_.emplace(k, lru_.begin());
-    bytes_ += bytes;
-    while (bytes_ > budget_ && lru_.size() > 1) {
-        bytes_ -= lru_.back().bytes;
-        map_.erase(lru_.back().key);
-        lru_.pop_back();
-    }
-    return true;
-}
-
-size_t ImageCache::Bytes() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return bytes_;
-}
-
-size_t ImageCache::Count() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return map_.size();
-}
-
-void ImageCache::Clear() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    map_.clear();
-    lru_.clear();
-    bytes_ = 0;
+    if (source.isInline) return image;
+    image->id = hash.lo ^ (static_cast<uint64_t>(level) << 56);
+    const size_t bytes = gfx::HeldBytes(image->pixels) + sizeof(gfx::Image);
+    return cache_.Insert({hash, level}, std::move(image), bytes, kept);
 }
 
 ImageCache& SharedImageCache() {

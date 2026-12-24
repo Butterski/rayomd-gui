@@ -22,26 +22,29 @@
 // glyphs in the glyph caches.
 #pragma once
 
+#include "pdf/lru.h"
+#include "pdf/pagework.h"
 #include "pdf/reader.h"
+#include "pdf/type3.h"
 #include "text/fontindex.h"
 #include "text/glyphsource.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <list>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
 namespace rgui::pdf {
 
 // One shown code.
 struct PdfGlyph {
-    uint16_t glyph = 0;
-    double width = 0;      // advance in thousandths of text space
+    uint16_t glyph = 0;      // of Source(); of a Type 3 font the code
+    bool shown = true;       // false: the code has no glyph, only its advance
     bool wordSpace = false;  // a single-byte code 32: Tw applies
+    double width = 0;        // advance in thousandths of text space; of a vertical font downwards, negative
+    double originX = 0;      // vertical: where the glyph's origin lies from the pen, in thousandths, taken
+    double originY = 0;      // from it (the position vector)
 };
 
 class PdfFont {
@@ -49,10 +52,16 @@ public:
     virtual ~PdfFont() = default;
 
     // The next code of `bytes` from `at`, which moves past it. False at the end (a trailing
-    // partial code is dropped).
+    // partial code is dropped). An unsupported font may have codes and advances too: what follows
+    // its text then keeps its place.
     virtual bool Next(std::string_view bytes, size_t& at, PdfGlyph& out) const = 0;
-    // Where the glyphs' outlines come from; nullptr for an unsupported font.
+    // Where the glyphs' outlines come from, with whatever shape the font gives them in its
+    // UnitsToEm; nullptr for a Type 3 and for an unsupported font.
     virtual const text::GlyphSource* Source() const = 0;
+    // The glyph streams of a Type 3 font.
+    virtual const Type3Font* Type3() const { return nullptr; }
+    // Whether lines run downwards (PdfGlyph::originX and originY count).
+    virtual bool Vertical() const { return false; }
     // For an unsupported font, what the renderer reports ("font:Type3", "font:no-substitute:
     // Helvetica", ...); empty otherwise.
     virtual std::string_view Unsupported() const { return {}; }
@@ -61,8 +70,10 @@ public:
 };
 
 // Reads the font dictionary `font` (resolved) of `file`. Never nullptr: a font that cannot be
-// read is an unsupported one. `index` finds the faces of the standard fonts; nullptr has none.
-std::shared_ptr<const PdfFont> LoadFont(const PdfFile& file, const PdfValue& font, const text::FontIndex* index);
+// read is an unsupported one, "font:budget" when `work` ran out. `index` finds the faces of the
+// standard fonts; nullptr has none.
+std::shared_ptr<const PdfFont> LoadFont(const PdfFile& file, const PdfValue& font, const text::FontIndex* index,
+                                        PageWork& work);
 
 // Fonts keyed by PdfFile::ValueHash of the font's entry (its dictionaries and programs, whatever
 // the object numbers) and the font index, least recently used evicted beyond a byte budget.
@@ -71,30 +82,19 @@ class FontCache {
 public:
     static constexpr size_t kDefaultBudget = 64u << 20;
 
-    explicit FontCache(size_t budgetBytes = kDefaultBudget) : budget_(budgetBytes) {}
-    FontCache(const FontCache&) = delete;
-    FontCache& operator=(const FontCache&) = delete;
+    explicit FontCache(size_t budgetBytes = kDefaultBudget) : cache_(budgetBytes) {}
 
-    // The font of `entry` (a font dictionary or a reference to one), from the cache or read now.
-    std::shared_ptr<const PdfFont> Load(const PdfFile& file, const PdfValue& entry, const text::FontIndex* index);
+    // The font of `entry` (a font dictionary or a reference to one), from the cache or read now. Kept
+    // but for Type 3 fonts, which live in their file, and what `work` ended.
+    std::shared_ptr<const PdfFont> Load(const PdfFile& file, const PdfValue& entry, const text::FontIndex* index,
+                                        PageWork& work);
 
-    size_t Bytes() const;
-    size_t Count() const;
-    void Clear();
+    size_t Bytes() const { return cache_.Bytes(); }
+    size_t Count() const { return cache_.Count(); }
+    void Clear() { cache_.Clear(); }
 
 private:
-    struct Entry {
-        PdfHash key;
-        std::shared_ptr<const PdfFont> font;
-        size_t bytes = 0;
-    };
-    using List = std::list<Entry>;
-
-    mutable std::mutex mutex_;
-    size_t budget_;
-    size_t bytes_ = 0;
-    List lru_;  // most recent first
-    std::unordered_map<PdfHash, List::iterator, PdfHashHasher> map_;
+    LruCache<PdfHash, PdfFont, PdfHashHasher> cache_;
 };
 
 // The process's font cache, which preview builds share.

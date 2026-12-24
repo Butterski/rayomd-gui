@@ -92,6 +92,9 @@ public:
     // Draws `samples` taken by SampleImage with this matrix, under the clip, times `opacity`.
     void DrawSamples(const ImageSamples& samples, const Matrix& unitSquareToDevice, uint8_t opacity);
 
+    // `paint` through the alpha of `image`, placed and sampled as DrawImage does.
+    void DrawStencil(const Image& image, const Matrix& unitSquareToDevice, const Paint& paint, bool smooth);
+
     // An 8-bit coverage mask (glyphs, icons) in `color`: alpha row r starts at alpha + r * stride
     // and covers dst.y0 + r; dst's size is the mask's.
     void DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t color);

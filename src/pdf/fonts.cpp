@@ -3,12 +3,15 @@
 
 #include "common/text_utils.h"
 #include "core/math_layout.h"
+#include "pdf/filters.h"
 #include "text/cff_outlines.h"
 #include "text/mapped_file.h"
 #include "text/sfnt.h"
 
 #include <algorithm>
 #include <array>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace rgui::pdf {
@@ -180,24 +183,29 @@ std::shared_ptr<const PdfFont> LoadStandard(const PdfFile& file, const PdfValue&
 
 // ---- embedded programs -----------------------------------------------------------------
 
-// A font program's bytes, copied out of the file. False, with `what` set, when the stream is
-// missing or filtered.
-bool ReadProgram(const PdfFile& file, const PdfValue& stream, std::string& out, std::string& what) {
-    std::string_view data;
-    std::string error;
-    if (!file.StreamData(stream, data, &error)) {
-        what = "font:" + (error.empty() ? std::string("program") : error);
-        return false;
+// The decoded bytes of a font program or a map, held apart from the file. nullptr, with `what` set,
+// when the stream is missing or cannot be decoded.
+std::shared_ptr<const std::string> ReadProgram(const PdfFile& file, const PdfValue& stream, PageWork& work, std::string& what) {
+    DecodedStream decoded;
+    std::string reason;
+    if (!DecodeStream(file, stream, kMaxFontBytes, work, decoded, &reason) || decoded.codec != ImageCodec::None) {
+        what = "font:" + (reason.empty() ? std::string("program") : reason);
+        return nullptr;
     }
-    out.assign(data.data(), data.size());
-    return true;
+    if (decoded.data.owner) return decoded.data.owner;
+    return std::make_shared<const std::string>(decoded.data.bytes);
+}
+
+const uint8_t* Octets(const std::string& data) {
+    return reinterpret_cast<const uint8_t*>(data.data());
 }
 
 class Type1CFont final : public PdfFont {
 public:
-    bool Init(const PdfFile& file, const PdfValue& dict, const PdfValue& program, std::string& what) {
-        if (!ReadProgram(file, program, program_, what)) return false;
-        if (!cff_.Open(reinterpret_cast<const uint8_t*>(program_.data()), program_.size())) {
+    bool Init(const PdfFile& file, const PdfValue& dict, const PdfValue& program, PageWork& work, std::string& what) {
+        program_ = ReadProgram(file, program, work, what);
+        if (!program_) return false;
+        if (!cff_.Open(Octets(*program_), program_->size())) {
             what = "font:Type1C-unreadable";
             return false;
         }
@@ -221,10 +229,10 @@ public:
         return true;
     }
     const text::GlyphSource* Source() const override { return &cff_; }
-    size_t Bytes() const override { return sizeof(*this) + program_.size(); }
+    size_t Bytes() const override { return sizeof(*this) + program_->size(); }
 
 private:
-    std::string program_;
+    std::shared_ptr<const std::string> program_;
     text::CffOutlines cff_;
     std::array<uint16_t, 256> glyphs_{};
     std::array<double, 256> widths_{};
@@ -272,23 +280,25 @@ class CidFont final : public PdfFont {
 public:
     // `program` is a FontFile2 (TrueType), or a FontFile3 of subtype CIDFontType0C (bare CFF) or
     // OpenType.
-    bool Init(const PdfFile& file, const PdfValue& cidFont, const PdfValue& program, bool cff, std::string& what) {
-        if (!ReadProgram(file, program, program_, what)) return false;
-        const uint8_t* data = reinterpret_cast<const uint8_t*>(program_.data());
+    bool Init(const PdfFile& file, const PdfValue& cidFont, const PdfValue& program, bool cff, PageWork& work,
+              std::string& what) {
+        program_ = ReadProgram(file, program, work, what);
+        if (!program_) return false;
+        const uint8_t* const data = Octets(*program_);
         if (cff) {
             useCff_ = true;
-            if (!cff_.Open(data, program_.size())) {
+            if (!cff_.Open(data, program_->size())) {
                 what = "font:CIDFontType0C-unreadable";
                 return false;
             }
-        } else if (!face_.Open(data, program_.size())) {
+        } else if (!face_.Open(data, program_->size())) {
             what = "font:FontFile2-unreadable";
             return false;
         }
         const PdfValue& map = file.Get(cidFont, "CIDToGIDMap");
         if (map.IsStream()) {
-            if (!ReadProgram(file, map, cidToGid_, what)) return false;
-            identity_ = false;
+            cidToGid_ = ReadProgram(file, map, work, what);
+            if (!cidToGid_) return false;
         }
         widths_ = ReadCidWidths(file, cidFont);
         file.Number(file.Get(cidFont, "DW"), defaultWidth_);
@@ -305,14 +315,12 @@ public:
         at += 2;
         if (useCff_) {
             out.glyph = cff_.IsCidKeyed() ? cff_.Charset().GlyphFor(static_cast<uint16_t>(cid)) : static_cast<uint16_t>(cid);
-        } else if (identity_) {
+        } else if (!cidToGid_) {
             out.glyph = static_cast<uint16_t>(cid);
         } else {
             const size_t offset = static_cast<size_t>(cid) * 2;
-            out.glyph = offset + 1 < cidToGid_.size()
-                            ? static_cast<uint16_t>((static_cast<uint8_t>(cidToGid_[offset]) << 8) |
-                                                    static_cast<uint8_t>(cidToGid_[offset + 1]))
-                            : 0;
+            const uint8_t* const pair = Octets(*cidToGid_) + offset;
+            out.glyph = offset + 1 < cidToGid_->size() ? static_cast<uint16_t>(pair[0] << 8 | pair[1]) : 0;
         }
         out.width = Width(cid);
         out.wordSpace = false;
@@ -322,7 +330,7 @@ public:
         return useCff_ ? static_cast<const text::GlyphSource*>(&cff_) : &face_;
     }
     size_t Bytes() const override {
-        return sizeof(*this) + program_.size() + cidToGid_.size() + widths_.size() * sizeof(WidthRun);
+        return sizeof(*this) + program_->size() + (cidToGid_ ? cidToGid_->size() : 0) + widths_.size() * sizeof(WidthRun);
     }
 
 private:
@@ -335,9 +343,8 @@ private:
         return cid <= it->last ? it->width : defaultWidth_;
     }
 
-    std::string program_;
-    std::string cidToGid_;
-    bool identity_ = true;
+    std::shared_ptr<const std::string> program_;
+    std::shared_ptr<const std::string> cidToGid_;  // big-endian glyph numbers by CID; nullptr: the CIDs
     bool useCff_ = false;
     text::FontFace face_;
     text::CffOutlines cff_;
@@ -349,7 +356,7 @@ std::string NameOr(std::string_view name, std::string_view fallback) {
     return std::string(name.empty() ? fallback : name);
 }
 
-std::shared_ptr<const PdfFont> LoadType0(const PdfFile& file, const PdfValue& dict) {
+std::shared_ptr<const PdfFont> LoadType0(const PdfFile& file, const PdfValue& dict, PageWork& work) {
     const PdfValue& encoding = file.Get(dict, "Encoding");
     if (!encoding.IsName("Identity-H") && !encoding.IsName("Identity-V")) return Unsupported("font:Type0-encoding");
     const auto& descendants = file.Get(dict, "DescendantFonts").Array();
@@ -362,7 +369,7 @@ std::shared_ptr<const PdfFont> LoadType0(const PdfFile& file, const PdfValue& di
     if (subtype == "CIDFontType2") {
         const PdfValue& program = file.Get(descriptor, "FontFile2");
         if (!program.IsStream()) return Unsupported("font:CIDFontType2-not-embedded");
-        if (!font->Init(file, cidFont, program, false, what)) return Unsupported(what);
+        if (!font->Init(file, cidFont, program, false, work, what)) return Unsupported(what);
         return font;
     }
     if (subtype == "CIDFontType0") {
@@ -371,13 +378,14 @@ std::shared_ptr<const PdfFont> LoadType0(const PdfFile& file, const PdfValue& di
         if (!program.IsStream() || (kind != "CIDFontType0C" && kind != "OpenType")) {
             return Unsupported("font:CIDFontType0-" + NameOr(kind, "not-embedded"));
         }
-        if (!font->Init(file, cidFont, program, kind == "CIDFontType0C", what)) return Unsupported(what);
+        if (!font->Init(file, cidFont, program, kind == "CIDFontType0C", work, what)) return Unsupported(what);
         return font;
     }
     return Unsupported("font:" + NameOr(subtype, "Type0"));
 }
 
-std::shared_ptr<const PdfFont> LoadType1(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index) {
+std::shared_ptr<const PdfFont> LoadType1(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index,
+                                         PageWork& work) {
     const PdfValue& descriptor = file.Get(dict, "FontDescriptor");
     const PdfValue& program = file.Get(descriptor, "FontFile3");
     if (program.IsStream()) {
@@ -385,7 +393,7 @@ std::shared_ptr<const PdfFont> LoadType1(const PdfFile& file, const PdfValue& di
         if (kind != "Type1C") return Unsupported("font:Type1-" + NameOr(kind, "FontFile3"));
         auto font = std::make_shared<Type1CFont>();
         std::string what;
-        if (!font->Init(file, dict, program, what)) return Unsupported(what);
+        if (!font->Init(file, dict, program, work, what)) return Unsupported(what);
         return font;
     }
     if (!file.Get(descriptor, "FontFile").IsNull() || !file.Get(descriptor, "FontFile2").IsNull()) {
@@ -396,61 +404,27 @@ std::shared_ptr<const PdfFont> LoadType1(const PdfFile& file, const PdfValue& di
 
 } // namespace
 
-std::shared_ptr<const PdfFont> LoadFont(const PdfFile& file, const PdfValue& font, const text::FontIndex* index) {
+std::shared_ptr<const PdfFont> LoadFont(const PdfFile& file, const PdfValue& font, const text::FontIndex* index,
+                                        PageWork& work) {
     const PdfValue& dict = file.Resolve(font);
     if (!dict.IsDict()) return Unsupported("font:missing");
     const std::string_view subtype = file.Get(dict, "Subtype").Name();
-    if (subtype == "Type0") return LoadType0(file, dict);
-    if (subtype == "Type1") return LoadType1(file, dict, index);
+    if (subtype == "Type0") return LoadType0(file, dict, work);
+    if (subtype == "Type1") return LoadType1(file, dict, index, work);
     return Unsupported("font:" + NameOr(subtype, "?"));
 }
 
-std::shared_ptr<const PdfFont> FontCache::Load(const PdfFile& file, const PdfValue& entry,
-                                               const text::FontIndex* index) {
+std::shared_ptr<const PdfFont> FontCache::Load(const PdfFile& file, const PdfValue& entry, const text::FontIndex* index,
+                                               PageWork& work) {
     // The index chooses the faces of standard fonts: the same dictionary under another index is
     // another font.
     PdfHash key = file.ValueHash(entry);
     key.hi ^= static_cast<uint64_t>(reinterpret_cast<uintptr_t>(index)) * 0x9E3779B97F4A7C15ull;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto found = map_.find(key);
-        if (found != map_.end()) {
-            lru_.splice(lru_.begin(), lru_, found->second);
-            return found->second->font;
-        }
-    }
-    std::shared_ptr<const PdfFont> font = LoadFont(file, entry, index);
-    const size_t bytes = font->Bytes() + 64;
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto found = map_.find(key);
-    if (found != map_.end()) return found->second->font;  // another thread was first
-    if (bytes > budget_) return font;
-    lru_.push_front(Entry{key, font, bytes});
-    map_.emplace(key, lru_.begin());
-    bytes_ += bytes;
-    while (bytes_ > budget_ && !lru_.empty()) {
-        bytes_ -= lru_.back().bytes;
-        map_.erase(lru_.back().key);
-        lru_.pop_back();
-    }
-    return font;
-}
-
-size_t FontCache::Bytes() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return bytes_;
-}
-
-size_t FontCache::Count() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return map_.size();
-}
-
-void FontCache::Clear() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    map_.clear();
-    lru_.clear();
-    bytes_ = 0;
+    if (auto found = cache_.Find(key)) return found;
+    std::shared_ptr<const PdfFont> font = LoadFont(file, entry, index, work);
+    if (font->Type3() || work.Stopped()) return font;
+    const size_t bytes = font->Bytes();
+    return cache_.Insert(key, std::move(font), bytes);
 }
 
 FontCache& SharedFontCache() {

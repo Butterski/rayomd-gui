@@ -119,6 +119,18 @@ inline void MulRow(const uint8_t* a, const uint8_t* b, uint8_t* out, int n) {
     for (; i < n; ++i) out[i] = static_cast<uint8_t>(Mul255(a[i], b[i]));
 }
 
+// out[i] = Mul255(a[i], the alpha of p[i]) for i in [0, n); out may be a.
+inline void MulRowByAlpha(const uint8_t* a, const uint32_t* p, uint8_t* out, int n) {
+    int i = 0;
+    for (; i + 16 <= n; i += 16) {
+        const auto alphas = [&](int at) { return _mm_srli_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + at)), 24); };
+        const __m128i y = _mm_packus_epi16(_mm_packs_epi32(alphas(0), alphas(4)), _mm_packs_epi32(alphas(8), alphas(12)));
+        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), Mul255x16(x, y));
+    }
+    for (; i < n; ++i) out[i] = static_cast<uint8_t>(Mul255(a[i], p[i] >> 24));
+}
+
 // out[i] = Mul255(a[i], k) for i in [0, n).
 inline void MulRowBy(const uint8_t* a, uint8_t k, uint8_t* out, int n) {
     const __m128i y = _mm_set1_epi8(static_cast<char>(k));
@@ -279,6 +291,7 @@ struct Canvas::Impl {
     struct SolidSink;
     struct GradientSink;
     struct ImageSink;
+    struct StencilSink;
     struct SamplesSink;
 };
 
@@ -352,6 +365,19 @@ int64_t Fixed(double v) {
     if (!(v > -kLimit)) v = -kLimit;
     if (v > kLimit) v = kLimit;
     return static_cast<int64_t>(RayoMd::ExactMath::Floor(v * 65536.0));
+}
+
+// Whether `image` has all the pixels its size says.
+bool Complete(const Image& image) {
+    return image.width > 0 && image.height > 0 &&
+           image.pixels.size() >= static_cast<size_t>(image.width) * static_cast<size_t>(image.height);
+}
+
+// Device pixels to those of `image`, whose square `m` places; false when `m` cannot be undone. The way
+// there is divided rather than multiplied by a reciprocal, so that a scale of 1 stays exact.
+bool DeviceToImage(const Image& image, const Matrix& m, Matrix& out) {
+    const double w = image.width, h = image.height;
+    return Matrix{m.a / w, m.b / w, m.c / h, m.d / h, m.e, m.f}.Invert(out);
 }
 
 // The 0x00XX00XX channels of a pixel spread into two 32-bit lanes of a 64-bit word.
@@ -465,6 +491,24 @@ struct Canvas::Impl::ImageSink final : SpanSink {
         const uint8_t* cov = Coverage(c, alpha, y, x0, w, opacity);
         SampleSpan(image, inv, smooth, y, x0, w, cov, c.src.data(), c.columns, c.k);
         c.SpanRow(y, x0, w, c.src.data(), cov, image.opaque && opacity == 255);
+    }
+};
+
+// A colour through the samples' alpha.
+struct Canvas::Impl::StencilSink final : SpanSink {
+    Impl& c;
+    const Image& image;
+    Matrix inv;  // device to image pixels
+    uint32_t color;
+    bool smooth;
+    StencilSink(Impl& canvas, const Image& img, const Matrix& inverse, uint32_t col, bool sm)
+        : c(canvas), image(img), inv(inverse), color(col), smooth(sm) {}
+
+    void Span(int y, int x0, int w, const uint8_t* alpha) override {
+        const uint8_t* cov = c.Masked(alpha, y, x0, w);
+        SampleSpan(image, inv, smooth, y, x0, w, nullptr, c.src.data(), c.columns, c.k);
+        MulRowByAlpha(cov, c.src.data(), c.cov.data(), w);
+        c.SolidRow(y, x0, w, c.cov.data(), color);
     }
 };
 
@@ -588,8 +632,7 @@ void Canvas::StrokePath(const Path& path, const Matrix& m, const StrokeStyle& st
 }
 
 bool Canvas::CopiedImageRect(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, RectI& rect) {
-    if (!image.opaque || opacity != 255 || image.width <= 0 || image.height <= 0) return false;
-    if (image.pixels.size() < static_cast<size_t>(image.width) * static_cast<size_t>(image.height)) return false;
+    if (!image.opaque || opacity != 255 || !Complete(image)) return false;
     const Matrix& m = unitSquareToDevice;
     if (!(m.b == 0 && m.c == 0 && m.a == image.width && m.d == image.height && m.e > -1e9 && m.e < 1e9 &&
           m.f > -1e9 && m.f < 1e9 && m.e == RayoMd::ExactMath::Floor(m.e) && m.f == RayoMd::ExactMath::Floor(m.f))) {
@@ -603,10 +646,8 @@ bool Canvas::CopiedImageRect(const Image& image, const Matrix& unitSquareToDevic
 void Canvas::DrawImage(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth) {
     Impl& c = *impl_;
     const RectI clip = c.Clip().rect;
-    if (clip.Empty() || opacity == 0 || image.width <= 0 || image.height <= 0 || c.Stopped()) return;
-    if (image.pixels.size() < static_cast<size_t>(image.width) * static_cast<size_t>(image.height)) return;
+    if (clip.Empty() || opacity == 0 || !Complete(image) || c.Stopped()) return;
     const Matrix& m = unitSquareToDevice;
-    const double w = image.width, h = image.height;
     // An opaque image at an integer translation and scale 1: rows copied as they are.
     RectI copied;
     if (c.Clip().mask < 0 && CopiedImageRect(image, m, opacity, copied)) {
@@ -619,14 +660,24 @@ void Canvas::DrawImage(const Image& image, const Matrix& unitSquareToDevice, uin
         }
         return;
     }
-    // Image pixels to device, divided rather than multiplied by a reciprocal so that a scale of 1
-    // stays exact; its inverse maps each pixel centre back.
-    const Matrix imageToDevice{m.a / w, m.b / w, m.c / h, m.d / h, m.e, m.f};
     Matrix inv;
-    if (!imageToDevice.Invert(inv)) return;
+    if (!DeviceToImage(image, m, inv)) return;
     c.raster.Reset(clip);
     c.raster.AddPath(c.unitSquare, m);
     Impl::ImageSink sink(c, image, inv, opacity, smooth);
+    c.raster.Sweep(FillRule::NonZero, sink);
+}
+
+void Canvas::DrawStencil(const Image& image, const Matrix& unitSquareToDevice, const Paint& paint, bool smooth) {
+    Impl& c = *impl_;
+    const RectI clip = c.Clip().rect;
+    Matrix inv;
+    if (clip.Empty() || (paint.color >> 24) == 0 || !Complete(image) || c.Stopped() || !DeviceToImage(image, unitSquareToDevice, inv)) {
+        return;
+    }
+    c.raster.Reset(clip);
+    c.raster.AddPath(c.unitSquare, unitSquareToDevice);
+    Impl::StencilSink sink(c, image, inv, paint.color, smooth);
     c.raster.Sweep(FillRule::NonZero, sink);
 }
 
@@ -635,13 +686,10 @@ bool Canvas::SampleImage(const Image& image, const Matrix& unitSquareToDevice, b
     out.rect = RectI{};
     out.pixels.clear();
     const RectI surface{0, c.top, c.target.width, c.top + c.target.height};
-    if (c.target.pixels == nullptr || surface.Empty() || c.Stopped() || image.width <= 0 || image.height <= 0) return false;
-    if (image.pixels.size() < static_cast<size_t>(image.width) * static_cast<size_t>(image.height)) return false;
+    if (c.target.pixels == nullptr || surface.Empty() || c.Stopped() || !Complete(image)) return false;
     const Matrix& m = unitSquareToDevice;
-    const double w = image.width, h = image.height;
-    const Matrix imageToDevice{m.a / w, m.b / w, m.c / h, m.d / h, m.e, m.f};
     Matrix inv;
-    if (!imageToDevice.Invert(inv)) return false;
+    if (!DeviceToImage(image, m, inv)) return false;
     c.raster.Reset(surface);
     c.raster.AddPath(c.unitSquare, m);
     const RectI rect = c.raster.Bounds().Intersect(surface);

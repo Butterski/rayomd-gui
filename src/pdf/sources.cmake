@@ -7,6 +7,8 @@ list(APPEND RGUI_CORE_SOURCES
     pdf/fonts.cpp
     pdf/function.cpp
     pdf/images.cpp
+    pdf/interpreter.cpp
+    pdf/interpreter_xobject.cpp
     pdf/jpeg.cpp
     pdf/reader.cpp
     pdf/renderer.cpp

@@ -3,12 +3,13 @@
 // an image, by interpreting its content stream with gfx::Canvas.
 //
 // What it draws: paths (fill, stroke, both; nonzero and even-odd), clips (W, W*), the line
-// state (w J j M d), colours in DeviceGray, DeviceRGB and DeviceCMYK (CMYK -> RGB as
-// (1 - c)(1 - k), ...), ExtGState /ca /CA /LW /LC /LJ /ML /D, text in the fonts of pdf/fonts.h
-// (render modes 0-3; 4-7 as 0-3), image XObjects (pdf/images.h), form XObjects nested at most
-// 16 deep, and axial shadings (ShadingType 2, FunctionType 2 or 3 of type-2 functions). Marked
-// content, compatibility sections and inline images are skipped. Whatever else a page uses is
-// left out and named in RenderStats::unknown.
+// state (w J j M d), colours in the spaces of pdf/colorspace.h, ExtGState /ca /CA /LW /LC /LJ /ML /D,
+// text in the fonts of pdf/fonts.h (render modes 0-3; 4-7 as 0-3), images (pdf/images.h), form
+// XObjects nested at most 16 deep, and axial shadings (ShadingType 2, FunctionType 2 or 3 of
+// type-2 functions). The pages of other programs' PDF files that the engine puts into a document
+// come as such forms, their streams compressed as they were (pdf/filters.h). Marked content and
+// compatibility sections are skipped. Whatever else a page uses is left out and named in
+// RenderStats::unknown.
 //
 // Thread safety: any number of threads may render pages of the same PdfFile at once. Each
 // thread keeps its own glyph cache and canvas (thread_local); fonts and images come from the
@@ -16,6 +17,7 @@
 #pragma once
 
 #include "gfx/surface.h"
+#include "pdf/filters.h"
 #include "pdf/fonts.h"
 #include "pdf/images.h"
 #include "pdf/reader.h"
@@ -36,7 +38,7 @@ struct RenderStats {
     // "op:<operator>", "font:<what>", "image:<reason>", "shading:<what>", "shading-exponent",
     // "colorspace:<name>", "pattern", "filter:<name>", "contents", "form-depth", "operators",
     // "gs:<key>", "clip-depth"; and where the page's limits stopped it: "budget" (glyphs,
-    // pixels, dashes or decoded image bytes), "geometry" (segments and outline points).
+    // pixels, dashes or decoding), "geometry" (segments and outline points).
     std::vector<std::string> unknown;
     uint32_t operators = 0;      // operators run, form contents included
     uint32_t glyphs = 0;         // glyphs shown: from the glyph cache ...
@@ -48,7 +50,7 @@ struct RenderStats {
     uint64_t geometry = 0;       // flattened segments and stroke outline points
     uint64_t pixels = 0;         // pixels swept or written
     uint64_t dashes = 0;
-    uint64_t imageBytes = 0;     // decode cost of the images decoded for it (ImageDecodeCost)
+    uint64_t decoded = 0;        // units of decoding: streams, fonts and images not in a cache
     uint64_t maskBytes = 0;      // the most bytes of clip masks held at once
     uint64_t glyphCacheBytes = 0;  // the rendering thread's glyph cache after the page
     bool cancelled = false;      // RenderEnvironment::cancel was set: the render was abandoned
@@ -71,10 +73,12 @@ struct RenderEnvironment {
     // within about a millisecond (the flag is polled every 64 operators, every glyph, dash and
     // band of 16 rows, every 4096 segments) and return false. nullptr: never.
     const std::atomic<bool>* cancel = nullptr;
+    // Decoded operators of forms; nullptr decodes them on every use.
+    StreamCache* streams = nullptr;
 };
 
 // The process's environment: a font index of the default directories (started on first use),
-// SharedImageCache() and SharedFontCache().
+// SharedImageCache(), SharedFontCache() and SharedStreamCache().
 const RenderEnvironment& DefaultRenderEnvironment();
 
 // Page sizes the renderer refuses: wider or taller than this, or more pixels than kMaxPixels.
@@ -95,8 +99,8 @@ struct RenderLimits {
     // Pixels swept or written: this many times the page's pixels, plus kPixelsBase.
     static constexpr uint64_t kPixelsPerPagePixel = 64;
     static constexpr uint64_t kPixelsBase = 1u << 24;
-    // Decode cost of the images decoded (ImageDecodeCost: 4 bytes a pixel, 1 a mask pixel).
-    static constexpr uint64_t kImageBytes = uint64_t(512) << 20;
+    // Decoding of streams, fonts and images, in units of about a nanosecond (PageWork).
+    static constexpr uint64_t kDecode = uint64_t(1) << 30;
     // Decoded images the page keeps for its later uses beyond those the image cache keeps;
     // past this, an image is decoded again (and paid again) at each use.
     static constexpr uint64_t kHeldImageBytes = uint64_t(64) << 20;

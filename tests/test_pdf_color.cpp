@@ -120,6 +120,24 @@ RGUI_TEST("pdf.filters") {
     CHECK(rgui::pdf::DecodeInline(*brief, brief->Object(5), "414243>", 100, work, out, nullptr) && out.data.bytes == "ABC");
 }
 
+// A form whose operators are compressed is drawn, and inflated once for later renders.
+RGUI_TEST("pdf.render_compressed_form") {
+    const std::string pdf = PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 100, 100,
+                                    {Stream(Compress("1 0 0 rg 0 0 100 100 re f"), " /Subtype /Form /BBox [0 0 100 100] /Filter /FlateDecode")});
+    rgui::pdf::StreamCache streams;
+    rgui::pdf::RenderEnvironment environment;
+    environment.streams = &streams;
+    for (const bool again : {false, true}) {
+        const auto file = PdfFile::Parse(pdf, nullptr);
+        rgui::gfx::Image image;
+        rgui::pdf::RenderStats stats;
+        CHECK(rgui::pdf::RenderPage(*file, 0, 20, image, &stats, environment));
+        CHECK(stats.unknown.empty() && image.pixels[210] == 0xFFFF0000u);
+        CHECK_EQ(stats.decoded == 0, again);
+    }
+    CHECK_EQ(streams.Count(), size_t(1));
+}
+
 RGUI_TEST("pdf.approx") {
     namespace approx = rgui::pdf::approx;
     CHECK_NEAR(approx::Power(0.5, 1 / 2.4), 0.749153538438340749, 1e-12);

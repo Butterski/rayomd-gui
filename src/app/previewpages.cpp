@@ -404,6 +404,7 @@ void PreviewPages::Run() {
         }
         pdf::RenderEnvironment environment{fontIndex_, &pdf::SharedImageCache(), &pdf::SharedFontCache()};
         environment.cancel = cancel.get();
+        environment.streams = &pdf::SharedStreamCache();
         // Drawn into storage of an image the cache dropped, when there is one.
         auto image = pdf::NewRecycledImage();
         pdf::RenderStats stats;

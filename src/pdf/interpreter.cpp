@@ -1,0 +1,852 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "pdf/interpreter.h"
+
+#include "common/thread_object.h"
+#include "pdf/numeric.h"
+
+#include <algorithm>
+
+namespace rgui::pdf {
+namespace {
+
+using RayoMd::ExactMath::Floor;
+using RayoMd::ExactMath::LRound;
+
+constexpr size_t kMaxSaves = 64;
+// Groups a band notes at most (BandIndex): 1 MiB of them.
+constexpr size_t kMaxGroups = size_t(1) << 16;
+
+// `op` is the operator `name`: compared in place, whatever GCC inlines around the comparison
+// (std::string_view's operator== left out of line costs a call and a memcmp each).
+template <size_t N>
+__attribute__((always_inline)) inline bool Is(std::string_view op, const char (&name)[N]) {
+    return op.size() == N - 1 && __builtin_memcmp(op.data(), name, N - 1) == 0;
+}
+
+// The glyphs every rendering thread has rasterized, so that a glyph is rasterized once for all.
+text::GlyphStore& RenderGlyphStore() {
+    static text::GlyphStore store;
+    return store;
+}
+
+} // namespace
+
+Scratch::Scratch() : glyphs(text::GlyphCache::kDefaultBudget, &RenderGlyphStore()) {}
+
+Scratch& ThreadScratch() {
+    RAYOMD_THREAD_OBJECT(Scratch, scratch);   // never a plain thread_local: MinGW (thread_object.h)
+    return scratch;
+}
+
+Interpreter::Interpreter(const PdfFile& file, const RenderEnvironment& env, RenderStats& stats, Scratch& scratch,
+                         PageWork& work, const Matrix& base, uint64_t maskLimit, const Band* band)
+    : file_(file), env_(env), stats_(stats), s_(scratch), canvas_(scratch.canvas), work_(work), maskLimit_(maskLimit),
+      band_(band), fill_(band ? band->fill : nullptr) {
+    gs_.ctm = base;
+    gs_.fill.space = gs_.stroke.space = ColorSpace::Device(1).get();
+}
+
+void Interpreter::Run(std::string_view content, const PdfValue& resources, int depth) {
+    ContentLexer lexer(content);
+    std::string_view op;
+    Operands operands;
+    const bool indexed = depth == 0 && band_ && (band_->skip || fill_);
+    size_t next = 0;   // the first of band_->skip not passed yet
+    while (!stopped_) {
+        const size_t at = lexer.Offset();
+        if (indexed && Pass(lexer, at, next)) continue;
+        if (!lexer.Next(op, operands)) break;
+        if (++stats_.operators > RenderLimits::kOperators) {
+            stats_.AddUnknown("operators");
+            stopped_ = true;
+            break;
+        }
+        if ((stats_.operators & 63) == 0 && !work_.Poll()) {
+            stopped_ = true;
+            break;
+        }
+        if (indexed && fill_ && op.size() == 1 && op[0] == 'q') OpenGroup(at);
+        Operator(op, operands, lexer, resources, depth);
+        if (indexed && fill_) CloseGroups(lexer.Offset());
+        // A limit of the canvas, the rasterizer or the stroker ran out (RenderPage names it).
+        if (work_.Stopped()) stopped_ = true;
+    }
+}
+
+// ---- the groups of a band's BandIndex -------------------------------------------------
+
+// At `at`, between two operators: true when the group of band_->skip there lies outside the
+// band, and `lexer` now continues after it. `next` follows the groups passed.
+__attribute__((noinline)) bool Interpreter::Pass(ContentLexer& lexer, size_t at, size_t& next) const {
+    const std::vector<BandIndex::Group>* skip = band_->skip;
+    if (!skip) return false;
+    while (next < skip->size() && (*skip)[next].begin < at) next++;
+    if (next == skip->size() || (*skip)[next].begin != at || (*skip)[next].end <= at) return false;
+    const BandIndex::Group& group = (*skip)[next];
+    const double s = band_->scale;
+    if (!(group.bottom * s + BandIndex::kMarginPx < band_->top || group.top * s - BandIndex::kMarginPx > band_->bottom)) {
+        return false;
+    }
+    lexer.Seek(group.end);
+    return true;
+}
+
+// A `q` at `at`: a group opens when its q saves the state and no path is being built, so that
+// passing over it to its Q leaves the state as reading it does (CloseGroups checks the rest).
+__attribute__((noinline)) void Interpreter::OpenGroup(size_t at) {
+    if (stack_.size() >= kMaxSaves || !path_.Empty() || hasCurrent_ || pendingClip_ || at > UINT32_MAX ||
+        fill_->size() >= kMaxGroups) {
+        return;
+    }
+    open_.push_back({fill_->size(), stack_.size(), tm_, tlm_, kInfinity, -kInfinity});
+    fill_->push_back({static_cast<uint32_t>(at), 0, 0, 0});
+}
+
+// After an operator that ends at `end`: the groups its Q closed get their end and rows, those
+// that leave a path, a clip or text matrices behind none (Fill drops them); a group's rows
+// count for the group around it.
+__attribute__((noinline)) void Interpreter::CloseGroups(size_t end) {
+    while (!open_.empty() && stack_.size() <= open_.back().depth) {
+        const Open g = open_.back();
+        open_.pop_back();
+        BandIndex::Group& group = (*fill_)[g.group];
+        if (path_.Empty() && !hasCurrent_ && !pendingClip_ && SameMatrix(tm_, g.tm) && SameMatrix(tlm_, g.tlm) &&
+            end <= UINT32_MAX) {
+            group.end = static_cast<uint32_t>(end);
+            group.top = static_cast<float>(g.y0 / band_->scale);
+            group.bottom = static_cast<float>(g.y1 / band_->scale);
+        }
+        NoteRows(g.y0, g.y1);
+    }
+}
+
+// Drawing in device rows [y0, y1] (not finite: anywhere), for the group being read.
+__attribute__((noinline)) void Interpreter::NoteRows(double y0, double y1) {
+    if (open_.empty()) return;
+    Open& g = open_.back();
+    if (!(y0 > -kInfinity && y1 < kInfinity)) {
+        y0 = -kInfinity;
+        y1 = kInfinity;
+    }
+    g.y0 = std::min(g.y0, y0);
+    g.y1 = std::max(g.y1, y1);
+}
+
+// The rows of path_'s points under the CTM, grown by the stroke's reach.
+__attribute__((noinline)) void Interpreter::NotePath(bool stroke) {
+    const Matrix& m = gs_.ctm;
+    double y0 = kInfinity, y1 = -kInfinity;
+    for (const gfx::PointF& p : path_.Points()) {
+        const double y = m.b * p.x + m.d * p.y + m.f;
+        if (!Finite(y)) return NoteRows(-kInfinity, kInfinity);
+        y0 = std::min(y0, y);
+        y1 = std::max(y1, y);
+    }
+    if (y0 > y1) return;  // no points
+    const double reach = stroke ? gfx::StrokeReach(m, gs_.line) : 0;
+    NoteRows(y0 - reach, y1 + reach);
+}
+
+// The rows of the unit square under `m` (an image).
+__attribute__((noinline)) void Interpreter::NoteSquare(const Matrix& m) {
+    const double ys[4] = {m.f, m.b + m.f, m.d + m.f, m.b + m.d + m.f};
+    for (const double y : ys) {
+        if (!Finite(y)) return NoteRows(-kInfinity, kInfinity);
+    }
+    NoteRows(std::min({ys[0], ys[1], ys[2], ys[3]}), std::max({ys[0], ys[1], ys[2], ys[3]}));
+}
+
+// ---- operands and resources ------------------------------------------------------------------------
+
+// Exactly `n` finite numbers.
+bool Interpreter::Numbers(const Operands& ops, size_t n, double* out) {
+    if (ops.size() != n) return false;
+    for (size_t i = 0; i < n; i++) {
+        if (!ops[i].IsNumber()) return false;
+        out[i] = ops[i].Number();
+        if (!Finite(out[i])) return false;
+    }
+    return true;
+}
+
+// The entry `name` of the resource category `category`, resolved, and its entry as written
+// (a reference: what caches hash); null when absent.
+const PdfValue& Interpreter::Resource(const PdfValue& resources, std::string_view category, std::string_view name,
+                                      const PdfValue** entry) const {
+    const PdfValue& dict = file_.Get(resources, category);
+    const PdfValue* found = dict.IsDict() ? dict.Find(name) : nullptr;
+    if (entry) *entry = found;
+    return found ? file_.Resolve(*found) : file_.Get(dict, name);
+}
+
+// The colour space `value` names or is; nullptr, and noted, for one that cannot be read.
+const ColorSpace* Interpreter::SpaceOf(const PdfValue& value, const PdfValue& resources) {
+    const PdfValue& known = value.IsName() ? Resource(resources, "ColorSpace", value.Name()) : value;
+    const auto found = spaces_.find(&known);
+    if (!known.IsNull() && found != spaces_.end()) return found->second.get();
+    std::string reason;
+    std::shared_ptr<const ColorSpace> space = ColorSpace::Read(file_, value, resources, work_, &reason);
+    if (!space) stats_.AddUnknown(reason);
+    const ColorSpace* const read = space.get();
+    // What is no resource is a device space, which nobody frees.
+    if (!known.IsNull()) spaces_.emplace(&known, std::move(space));
+    return read;
+}
+
+const PdfFont* Interpreter::FontOf(const PdfValue& resources, std::string_view name) {
+    const PdfValue* entry = nullptr;
+    const PdfValue& dict = Resource(resources, "Font", name, &entry);
+    if (!entry || !dict.IsDict()) {
+        stats_.AddUnknown("font:missing");
+        return nullptr;
+    }
+    auto found = fonts_.find(&dict);
+    if (found == fonts_.end()) {
+        std::shared_ptr<const PdfFont> font = env_.fonts ? env_.fonts->Load(file_, *entry, env_.fontIndex, work_)
+                                                         : LoadFont(file_, dict, env_.fontIndex, work_);
+        found = fonts_.emplace(&dict, std::move(font)).first;
+    }
+    return found->second.get();
+}
+
+// The operators of the stream `entry` (or that it refers to); false, and noted, without them.
+bool Interpreter::Content(const PdfValue& entry, PdfData& out) {
+    std::string reason;
+    DecodedStream decoded;
+    const bool read = env_.streams ? env_.streams->Load(file_, entry, work_, decoded.data, &reason)
+                                   : DecodeStream(file_, entry, kMaxContentBytes, work_, decoded, &reason);
+    out = std::move(decoded.data);
+    if (!read) stats_.AddUnknown(reason);
+    return read;
+}
+
+// ---- graphics state ------------------------------------------------------------------
+
+void Interpreter::Save() {
+    if (stack_.size() >= kMaxSaves) {
+        ignoredSaves_++;
+        return;
+    }
+    stack_.push_back(gs_);
+}
+
+void Interpreter::Restore() {
+    if (ignoredSaves_ > 0) {
+        ignoredSaves_--;
+        return;
+    }
+    if (stack_.size() <= floor_) return;  // unbalanced, or below the form being run
+    gs_ = stack_.back();
+    stack_.pop_back();
+    PopClipsTo(gs_.clips);
+}
+
+void Interpreter::PopClipsTo(size_t clips) {
+    while (clipDepth_ > clips) {
+        canvas_.PopClip();
+        clipDepth_--;
+    }
+}
+
+// Intersects the clip with `path` (user space) under the CTM. A clip set again at the same
+// save level (no q since the last one) is intersected into the top clip in place: Q drops
+// both at once anyway. Past kClipDepth clips or the page's mask bytes, every clip is.
+void Interpreter::Clip(const gfx::Path& path, gfx::FillRule rule) {
+    const size_t levelClips = stack_.empty() ? 0 : stack_.back().clips;
+    bool inPlace = clipDepth_ > levelClips;
+    if (!inPlace && clipDepth_ > 0 &&
+        (clipDepth_ >= RenderLimits::kClipDepth || canvas_.MaskBytes() > maskLimit_)) {
+        stats_.AddUnknown("clip-depth");
+        inPlace = true;
+    }
+    RectI rect;
+    const bool isRect = PixelRect(path, rect);
+    if (inPlace) {
+        if (isRect) {
+            canvas_.IntersectClipRect(rect);
+        } else {
+            canvas_.IntersectClipPath(path, gs_.ctm, rule);
+        }
+    } else {
+        if (isRect) {
+            canvas_.PushClipRect(rect);
+        } else {
+            canvas_.PushClipPath(path, gs_.ctm, rule);
+        }
+        clipDepth_++;
+    }
+    gs_.clips = clipDepth_;
+    stats_.maskBytes = std::max<uint64_t>(stats_.maskBytes, canvas_.MaskBytes());
+}
+
+// A rectangle path whose device corners fall on whole pixels: a rectangle clip, no mask.
+bool Interpreter::PixelRect(const gfx::Path& path, RectI& out) const {
+    const auto& verbs = path.Verbs();
+    const auto& pts = path.Points();
+    if (verbs.size() != 5 || verbs[0] != gfx::Verb::MoveTo || verbs[4] != gfx::Verb::Close) return false;
+    for (int i = 1; i < 4; i++) {
+        if (verbs[static_cast<size_t>(i)] != gfx::Verb::LineTo) return false;
+    }
+    double x[4], y[4];
+    for (int i = 0; i < 4; i++) {
+        gs_.ctm.Apply(pts[static_cast<size_t>(i)].x, pts[static_cast<size_t>(i)].y, x[i], y[i]);
+        if (!(x[i] > -1e7 && x[i] < 1e7 && y[i] > -1e7 && y[i] < 1e7)) return false;
+        if (x[i] != Floor(x[i]) || y[i] != Floor(y[i])) return false;
+    }
+    // Axis-aligned: consecutive corners share an x or a y, alternately.
+    const bool startsHorizontal = y[0] == y[1];
+    for (int i = 0; i < 4; i++) {
+        const int j = (i + 1) & 3;
+        const bool horizontal = ((i & 1) == 0) == startsHorizontal;
+        if (horizontal ? y[i] != y[j] : x[i] != x[j]) return false;
+    }
+    out = {static_cast<int>(std::min({x[0], x[1], x[2], x[3]})), static_cast<int>(std::min({y[0], y[1], y[2], y[3]})),
+           static_cast<int>(std::max({x[0], x[1], x[2], x[3]})), static_cast<int>(std::max({y[0], y[1], y[2], y[3]}))};
+    return true;
+}
+
+void Interpreter::SetDash(const PdfValue& array, double phase) {
+    gs_.line.dash.clear();
+    const auto& items = file_.Resolve(array).Array();
+    if (items.size() > 64) return;  // solid
+    for (const PdfValue& item : items) {
+        double v = 0;
+        if (!file_.Number(item, v) || !Finite(v)) {
+            gs_.line.dash.clear();
+            return;
+        }
+        gs_.line.dash.push_back(ToFloat(v));
+    }
+    gs_.line.dashPhase = Finite(phase) ? ToFloat(phase) : 0;
+}
+
+void Interpreter::SetLineWidth(double w) { gs_.line.width = ToFloat(w < 0 ? -w : w); }
+
+void Interpreter::SetCap(int64_t v) { gs_.line.cap = v == 1 ? gfx::LineCap::Round : v == 2 ? gfx::LineCap::Square : gfx::LineCap::Butt; }
+
+void Interpreter::SetJoin(int64_t v) {
+    gs_.line.join = v == 1 ? gfx::LineJoin::Round : v == 2 ? gfx::LineJoin::Bevel : gfx::LineJoin::Miter;
+}
+
+void Interpreter::SetMiter(double v) { gs_.line.miterLimit = ToFloat(v < 1 ? 1 : v); }
+
+void Interpreter::ExtGState(const PdfValue& dict) {
+    if (!dict.IsDict()) {
+        stats_.AddUnknown("gs:missing");
+        return;
+    }
+    double v = 0;
+    if (file_.Number(file_.Get(dict, "ca"), v) && Finite(v)) gs_.fill.alpha = ToByte(v);
+    if (file_.Number(file_.Get(dict, "CA"), v) && Finite(v)) gs_.stroke.alpha = ToByte(v);
+    if (file_.Number(file_.Get(dict, "LW"), v) && Finite(v)) SetLineWidth(v);
+    if (file_.Number(file_.Get(dict, "ML"), v) && Finite(v)) SetMiter(v);
+    const PdfValue& cap = file_.Get(dict, "LC");
+    if (cap.IsNumber()) SetCap(cap.Int());
+    const PdfValue& join = file_.Get(dict, "LJ");
+    if (join.IsNumber()) SetJoin(join.Int());
+    const PdfValue& dash = file_.Get(dict, "D");
+    if (dash.IsArray() && dash.Array().size() == 2) {
+        double phase = 0;
+        file_.Number(dash.Array()[1], phase);
+        SetDash(dash.Array()[0], phase);
+    }
+    const PdfValue& mask = file_.Get(dict, "SMask");
+    if (!mask.IsNull() && !mask.IsName("None")) stats_.AddUnknown("gs:SMask");
+    const PdfValue& bm = file_.Get(dict, "BM");
+    const PdfValue& mode = bm.IsArray() && !bm.Array().empty() ? file_.Resolve(bm.Array()[0]) : bm;
+    if (!mode.IsNull() && !mode.IsName("Normal") && !mode.IsName("Compatible")) stats_.AddUnknown("gs:BM");
+}
+
+// ---- colour --------------------------------------------------------------------------
+
+void Interpreter::SetColorSpace(Ink& ink, const PdfValue& name, const PdfValue& resources) {
+    ink.space = SpaceOf(name, resources);
+    ink.paintable = ink.space && ink.space->Kind() != ColorSpace::Family::Pattern;
+    if (!ink.paintable) return;
+    double initial[ColorSpace::kMaxComponents];
+    ink.space->Initial(initial);
+    Mix(ink, initial);
+}
+
+// The colour of components in the ink's space. A function may take long, and a page may ask it at
+// every operator.
+void Interpreter::Mix(Ink& ink, const double* c) {
+    if (ink.space->Kind() == ColorSpace::Family::Tint && !work_.Decode(ink.space->Cost())) return;
+    ink.color = ink.space->Rgb(c);
+    ink.paintable = true;
+}
+
+// g, rg and k, and their like: a colour in the device space of so many components.
+void Interpreter::SetColor(Ink& ink, int components, const Operands& ops) {
+    double c[4];
+    if (!Numbers(ops, static_cast<size_t>(components), c)) return;
+    ink.space = ColorSpace::Device(components).get();
+    Mix(ink, c);
+}
+
+// sc, scn, SC, SCN: components of the current space; a pattern name is not drawn.
+void Interpreter::SetColorComponents(Ink& ink, const Operands& ops) {
+    if (!ops.empty() && ops.back().IsName()) {
+        stats_.AddUnknown("pattern");
+        ink.paintable = false;
+        return;
+    }
+    double c[ColorSpace::kMaxComponents];
+    if (!ink.space || ink.space->Kind() == ColorSpace::Family::Pattern ||
+        !Numbers(ops, static_cast<size_t>(ink.space->Components()), c)) {
+        return;
+    }
+    Mix(ink, c);
+}
+
+// ---- paths ---------------------------------------------------------------------------
+
+void Interpreter::Paint(bool close, bool fill, gfx::FillRule rule, bool stroke) {
+    if (close) path_.Close();
+    if (fill_ && (fill || stroke) && !open_.empty()) NotePath(stroke);
+    if (fill && gs_.fill.Paints()) canvas_.FillPath(path_, gs_.ctm, rule, gs_.fill.Paint());
+    if (stroke && gs_.stroke.Paints()) canvas_.StrokePath(path_, gs_.ctm, gs_.line, gs_.stroke.Paint());
+    if (pendingClip_) Clip(path_, clipRule_);
+    pendingClip_ = false;
+    path_.Clear();
+    hasCurrent_ = false;
+}
+
+void Interpreter::PathOperator(char op, const Operands& ops) {
+    double v[6];
+    switch (op) {
+        case 'm':
+            if (!Numbers(ops, 2, v)) return;
+            path_.MoveTo(ToFloat(v[0]), ToFloat(v[1]));
+            SetCurrent(v[0], v[1], true);
+            return;
+        case 'l':
+            if (!Numbers(ops, 2, v) || !hasCurrent_) return;
+            path_.LineTo(ToFloat(v[0]), ToFloat(v[1]));
+            SetCurrent(v[0], v[1], false);
+            return;
+        case 'c':
+            if (!Numbers(ops, 6, v) || !hasCurrent_) return;
+            path_.CubicTo(ToFloat(v[0]), ToFloat(v[1]), ToFloat(v[2]), ToFloat(v[3]), ToFloat(v[4]), ToFloat(v[5]));
+            SetCurrent(v[4], v[5], false);
+            return;
+        case 'v':
+            if (!Numbers(ops, 4, v) || !hasCurrent_) return;
+            path_.CubicTo(ToFloat(curX_), ToFloat(curY_), ToFloat(v[0]), ToFloat(v[1]), ToFloat(v[2]), ToFloat(v[3]));
+            SetCurrent(v[2], v[3], false);
+            return;
+        case 'y':
+            if (!Numbers(ops, 4, v) || !hasCurrent_) return;
+            path_.CubicTo(ToFloat(v[0]), ToFloat(v[1]), ToFloat(v[2]), ToFloat(v[3]), ToFloat(v[2]), ToFloat(v[3]));
+            SetCurrent(v[2], v[3], false);
+            return;
+        case 'h':
+            if (!ops.empty() || !hasCurrent_) return;
+            path_.Close();
+            curX_ = startX_;
+            curY_ = startY_;
+            return;
+        case 'r':  // re
+            if (!Numbers(ops, 4, v)) return;
+            path_.AddRect(ToFloat(v[0]), ToFloat(v[1]), ToFloat(v[2]), ToFloat(v[3]));
+            SetCurrent(v[0], v[1], true);
+            return;
+        default: return;
+    }
+}
+
+void Interpreter::SetCurrent(double x, double y, bool start) {
+    curX_ = x;
+    curY_ = y;
+    if (start) {
+        startX_ = x;
+        startY_ = y;
+    }
+    hasCurrent_ = true;
+}
+
+// ---- text ----------------------------------------------------------------------------
+
+bool Interpreter::Upright(const Matrix& m) {
+    if (!(m.a > 0 && m.d < 0 && Finite(m.a) && Finite(m.d) && Finite(m.e) && Finite(m.f))) return false;
+    const double eps = 1e-6 * m.a;
+    return (m.b < 0 ? -m.b : m.b) <= eps && (m.c < 0 ? -m.c : m.c) <= eps && (m.a + m.d < 0 ? -(m.a + m.d) : m.a + m.d) <= eps;
+}
+
+// Whether a glyph drawn with `trm` (glyph space in ems to device) can touch the clip: its em
+// box grown to [-2, 3] em, mapped, grown by 32 px (what RasterizeGlyph keeps of a glyph lies
+// within 1.5 em + 32 px of its origin).
+bool Interpreter::GlyphVisible(const Matrix& trm) const {
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    for (int i = 0; i < 4; i++) {
+        double x = 0, y = 0;
+        trm.Apply(i & 1 ? 3.0 : -2.0, i & 2 ? 3.0 : -2.0, x, y);
+        if (!Finite(x) || !Finite(y)) return false;
+        if (i == 0 || x < x0) x0 = x;
+        if (i == 0 || x > x1) x1 = x;
+        if (i == 0 || y < y0) y0 = y;
+        if (i == 0 || y > y1) y1 = y;
+    }
+    const RectI clip = canvas_.ClipBounds();
+    return x1 + 32 >= clip.x0 && x0 - 32 <= clip.x1 && y1 + 32 >= clip.y0 && y0 - 32 <= clip.y1;
+}
+
+// A string shown in a band. Text whose matrices do not tilt it (tm_.b and the CTM's b are 0)
+// keeps the device y of each corner of its em box, to the bit, as it advances: those rows are
+// noted for the BandIndex being filled (a stroke or a tilt counts as anywhere), and true when
+// GlyphVisible culls every glyph a filled string shows from here, its box wholly above or
+// below the clip. Another band of a tall page then costs the string no glyph matrices.
+__attribute__((noinline)) bool Interpreter::BandText(const Matrix& fontToText, bool fill, bool stroke, bool source) {
+    double y0 = -kInfinity, y1 = kInfinity;
+    bool rows = tm_.b == 0 && gs_.ctm.b == 0;
+    if (rows) {
+        const Matrix trm = fontToText.Multiply(tm_).Multiply(gs_.ctm);
+        for (int i = 0; i < 4 && rows; i++) {
+            double x = 0, y = 0;
+            trm.Apply(i & 1 ? 3.0 : -2.0, i & 2 ? 3.0 : -2.0, x, y);
+            rows = Finite(x) && Finite(y);
+            if (i == 0 || y < y0) y0 = y;
+            if (i == 0 || y > y1) y1 = y;
+        }
+    }
+    if (fill_ && (fill || stroke)) {
+        if (rows && !stroke) {
+            NoteRows(y0, y1);
+        } else {
+            NoteRows(-kInfinity, kInfinity);
+        }
+    }
+    if (!rows || !fill || stroke || !source) return false;
+    const RectI clip = canvas_.ClipBounds();
+    return !(y1 + 32 >= clip.y0 && y0 - 32 <= clip.y1);
+}
+
+// Pays for a glyph shown; false once the page is stopped.
+inline bool Interpreter::CountGlyph() {
+    if (++stats_.glyphs > RenderLimits::kGlyphs) {
+        stats_.AddUnknown("budget");
+        stopped_ = true;
+    } else if (!work_.Poll()) {
+        stopped_ = true;
+    }
+    return !stopped_;
+}
+
+void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText, bool fill, bool stroke) {
+    const Matrix trm = fontToText.Multiply(tm_).Multiply(gs_.ctm);
+    if (!CountGlyph()) return;
+    // A stroke reaches past the em box by its width: the stroker leaves out what is outside.
+    if (!stroke && !GlyphVisible(trm)) {
+        stats_.glyphsCulled++;
+        return;
+    }
+    if (fill && !stroke && Upright(trm) && trm.a <= RenderLimits::kMaxCachedGlyphSize && trm.e > -1e8 &&
+        trm.e < 1e8 && trm.f > -1e8 && trm.f < 1e8) {
+        const text::GlyphKey key = text::GlyphCache::KeyFor(source, glyph, static_cast<float>(trm.a), static_cast<float>(trm.e));
+        const text::GlyphBitmap* bitmap = s_.glyphs.Get(source, key, &work_);
+        if (bitmap && bitmap->width > 0 && bitmap->height > 0) {
+            const int x0 = static_cast<int>(Floor(trm.e)) + bitmap->left;
+            const int y0 = static_cast<int>(LRound(trm.f)) + bitmap->top;
+            canvas_.DrawMask(bitmap->alpha.data(), bitmap->width, {x0, y0, x0 + bitmap->width, y0 + bitmap->height},
+                             gs_.fill.Premultiplied());
+        }
+        return;
+    }
+    stats_.glyphOutlines++;
+    if (!source.GlyphPath(glyph, s_.glyphPath) || s_.glyphPath.Empty()) return;
+    const Matrix toUser = source.UnitsToEm(glyph).Multiply(fontToText).Multiply(tm_);
+    if (fill) canvas_.FillPath(s_.glyphPath, toUser.Multiply(gs_.ctm), gfx::FillRule::NonZero, gs_.fill.Paint());
+    if (stroke) {
+        s_.userPath = s_.glyphPath.Transformed(toUser);
+        canvas_.StrokePath(s_.userPath, gs_.ctm, gs_.line, gs_.stroke.Paint());
+    }
+}
+
+// Moves the text matrix past `glyph`.
+inline void Interpreter::Advance(const PdfFont& font, const PdfGlyph& glyph) {
+    const double along = glyph.width / 1000.0 * gs_.fontSize + gs_.charSpacing + (glyph.wordSpace ? gs_.wordSpacing : 0);
+    tm_ = (font.Vertical() ? Matrix::Translate(0, along) : Matrix::Translate(along * gs_.hscale, 0)).Multiply(tm_);
+}
+
+void Interpreter::ShowText(std::string_view bytes) {
+    const PdfFont* font = gs_.font;
+    if (!font) return;
+    if (!font->Unsupported().empty()) {
+        stats_.AddUnknown(font->Unsupported());
+        return SkipText(*font, bytes);
+    }
+    const text::GlyphSource* source = font->Source();
+    const double size = gs_.fontSize, th = gs_.hscale;
+    const Matrix fontToText{size * th, 0, 0, size, 0, gs_.rise};
+    const int mode = gs_.mode & 3;
+    const bool fill = (mode == 0 || mode == 2) && gs_.fill.Paints();
+    const bool stroke = (mode == 1 || mode == 2) && gs_.stroke.Paints();
+    if (band_ && BandText(fontToText, fill, stroke, source != nullptr)) return SkipText(*font, bytes);
+    if (font->Vertical()) return ShowDownwards(*font, bytes, fontToText, fill, stroke);
+    const bool draws = (fill || stroke) && source;
+    size_t at = 0;
+    PdfGlyph g;
+    while (!stopped_ && font->Next(bytes, at, g)) {
+        if (draws && g.shown) DrawGlyph(*source, g.glyph, fontToText, fill, stroke);
+        const double tx = (g.width / 1000.0 * size + gs_.charSpacing + (g.wordSpace ? gs_.wordSpacing : 0)) * th;
+        tm_ = Matrix::Translate(tx, 0).Multiply(tm_);
+    }
+}
+
+// ShowText's loop for a vertical font.
+__attribute__((noinline)) void Interpreter::ShowDownwards(const PdfFont& font, std::string_view bytes, const Matrix& fontToText,
+                                                          bool fill, bool stroke) {
+    const text::GlyphSource* source = font.Source();
+    size_t at = 0;
+    PdfGlyph g;
+    while (!stopped_ && font.Next(bytes, at, g)) {
+        if ((fill || stroke) && source && g.shown) {
+            const Matrix fromOrigin = Matrix::Translate(-g.originX / 1000.0, -g.originY / 1000.0).Multiply(fontToText);
+            DrawGlyph(*source, g.glyph, fromOrigin, fill, stroke);
+        }
+        Advance(font, g);
+    }
+}
+
+// ShowText's loop for text that is not seen, as BandText found or in a font that is not drawn: each
+// glyph counted and advanced the same, with no glyph matrix.
+__attribute__((noinline)) void Interpreter::SkipText(const PdfFont& font, std::string_view bytes) {
+    size_t at = 0;
+    PdfGlyph g;
+    while (font.Next(bytes, at, g) && CountGlyph()) {
+        stats_.glyphsCulled++;
+        Advance(font, g);
+    }
+}
+
+void Interpreter::MoveLine(double tx, double ty) {
+    tlm_ = Matrix::Translate(tx, ty).Multiply(tlm_);
+    tm_ = tlm_;
+}
+
+void Interpreter::TextOperator(std::string_view op, const Operands& ops, const PdfValue& resources) {
+    double v[6];
+    if (Is(op, "BT")) {
+        tm_ = tlm_ = Matrix();
+    } else if (Is(op, "ET")) {
+        // Text space ends with the text object: a q ... Q group around one leaves the text
+        // matrices as it found them (BandIndex).
+        tm_ = tlm_ = Matrix();
+    } else if (Is(op, "Tc")) {
+        if (Numbers(ops, 1, v)) gs_.charSpacing = v[0];
+    } else if (Is(op, "Tw")) {
+        if (Numbers(ops, 1, v)) gs_.wordSpacing = v[0];
+    } else if (Is(op, "Tz")) {
+        if (Numbers(ops, 1, v)) gs_.hscale = v[0] / 100.0;
+    } else if (Is(op, "TL")) {
+        if (Numbers(ops, 1, v)) gs_.leading = v[0];
+    } else if (Is(op, "Ts")) {
+        if (Numbers(ops, 1, v)) gs_.rise = v[0];
+    } else if (Is(op, "Tr")) {
+        if (Numbers(ops, 1, v) && v[0] >= 0 && v[0] <= 7) gs_.mode = static_cast<int>(v[0]);
+    } else if (Is(op, "Tf")) {
+        if (ops.size() == 2 && ops[0].IsName() && ops[1].IsNumber() && Finite(ops[1].Number())) {
+            gs_.font = FontOf(resources, ops[0].Name());
+            gs_.fontSize = ops[1].Number();
+        }
+    } else if (Is(op, "Td")) {
+        if (Numbers(ops, 2, v)) MoveLine(v[0], v[1]);
+    } else if (Is(op, "TD")) {
+        if (Numbers(ops, 2, v)) {
+            gs_.leading = -v[1];
+            MoveLine(v[0], v[1]);
+        }
+    } else if (Is(op, "Tm")) {
+        if (Numbers(ops, 6, v)) tm_ = tlm_ = Matrix{v[0], v[1], v[2], v[3], v[4], v[5]};
+    } else if (Is(op, "T*")) {
+        if (ops.empty()) MoveLine(0, -gs_.leading);
+    } else if (Is(op, "Tj")) {
+        if (ops.size() == 1 && ops[0].IsString()) ShowText(ops[0].String());
+    } else if (Is(op, "TJ")) {
+        if (ops.size() != 1 || !ops[0].IsArray()) return;
+        for (const PdfValue& item : ops[0].Array()) {
+            if (item.IsString()) {
+                ShowText(item.String());
+            } else if (item.IsNumber() && Finite(item.Number())) {
+                const double tx = -item.Number() / 1000.0 * gs_.fontSize * gs_.hscale;
+                tm_ = Matrix::Translate(tx, 0).Multiply(tm_);
+            }
+        }
+    } else if (Is(op, "'")) {
+        if (ops.size() != 1 || !ops[0].IsString()) return;
+        MoveLine(0, -gs_.leading);
+        ShowText(ops[0].String());
+    } else if (Is(op, "\"")) {
+        if (ops.size() != 3 || !ops[0].IsNumber() || !ops[1].IsNumber() || !ops[2].IsString()) return;
+        if (!Finite(ops[0].Number()) || !Finite(ops[1].Number())) return;
+        gs_.wordSpacing = ops[0].Number();
+        gs_.charSpacing = ops[1].Number();
+        MoveLine(0, -gs_.leading);
+        ShowText(ops[2].String());
+    }
+}
+
+// ---- dispatch ------------------------------------------------------------------------
+
+void Interpreter::Operator(std::string_view op, const Operands& ops, const ContentLexer& lexer, const PdfValue& resources,
+                           int depth) {
+    double v[6];
+    if (op.empty()) return;
+    switch (op[0]) {
+        case 'q':
+            if (Is(op, "q")) return Save();
+            break;
+        case 'Q':
+            if (Is(op, "Q")) return Restore();
+            break;
+        case 'c':
+            if (Is(op, "cm")) {
+                if (Numbers(ops, 6, v)) gs_.ctm = Matrix{v[0], v[1], v[2], v[3], v[4], v[5]}.Multiply(gs_.ctm);
+                return;
+            }
+            if (Is(op, "c")) return PathOperator('c', ops);
+            if (Is(op, "cs")) {
+                if (ops.size() == 1 && ops[0].IsName()) SetColorSpace(gs_.fill, ops[0], resources);
+                return;
+            }
+            break;
+        case 'w':
+            if (Is(op, "w")) {
+                if (Numbers(ops, 1, v)) SetLineWidth(v[0]);
+                return;
+            }
+            break;
+        case 'J':
+            if (Is(op, "J")) {
+                if (Numbers(ops, 1, v)) SetCap(static_cast<int64_t>(v[0]));
+                return;
+            }
+            break;
+        case 'j':
+            if (Is(op, "j")) {
+                if (Numbers(ops, 1, v)) SetJoin(static_cast<int64_t>(v[0]));
+                return;
+            }
+            break;
+        case 'M':
+            if (Is(op, "M")) {
+                if (Numbers(ops, 1, v)) SetMiter(v[0]);
+                return;
+            }
+            if (Is(op, "MP")) return;
+            break;
+        case 'd':
+            if (Is(op, "d")) {
+                if (ops.size() == 2 && ops[0].IsArray() && ops[1].IsNumber()) SetDash(ops[0], ops[1].Number());
+                return;
+            }
+            break;
+        case 'r':
+            if (Is(op, "ri")) return;
+            if (Is(op, "re")) return PathOperator('r', ops);
+            if (Is(op, "rg")) return SetColor(gs_.fill, 3, ops);
+            break;
+        case 'R':
+            if (Is(op, "RG")) return SetColor(gs_.stroke, 3, ops);
+            break;
+        case 'i':
+            if (Is(op, "i")) return;
+            break;
+        case 'g':
+            if (Is(op, "g")) return SetColor(gs_.fill, 1, ops);
+            if (Is(op, "gs")) {
+                if (ops.size() == 1 && ops[0].IsName()) ExtGState(Resource(resources, "ExtGState", ops[0].Name()));
+                return;
+            }
+            break;
+        case 'G':
+            if (Is(op, "G")) return SetColor(gs_.stroke, 1, ops);
+            break;
+        case 'k':
+            if (Is(op, "k")) return SetColor(gs_.fill, 4, ops);
+            break;
+        case 'K':
+            if (Is(op, "K")) return SetColor(gs_.stroke, 4, ops);
+            break;
+        case 'C':
+            if (Is(op, "CS")) {
+                if (ops.size() == 1 && ops[0].IsName()) SetColorSpace(gs_.stroke, ops[0], resources);
+                return;
+            }
+            break;
+        case 's':
+            if (Is(op, "sc") || Is(op, "scn")) return SetColorComponents(gs_.fill, ops);
+            if (Is(op, "s")) return Paint(true, false, gfx::FillRule::NonZero, true);
+            if (Is(op, "sh")) {
+                if (ops.size() == 1 && ops[0].IsName()) Shade(Resource(resources, "Shading", ops[0].Name()), resources);
+                return;
+            }
+            break;
+        case 'S':
+            if (Is(op, "SC") || Is(op, "SCN")) return SetColorComponents(gs_.stroke, ops);
+            if (Is(op, "S")) return Paint(false, false, gfx::FillRule::NonZero, true);
+            break;
+        case 'm':
+        case 'l':
+        case 'v':
+        case 'y':
+        case 'h':
+            if (op.size() == 1) return PathOperator(op[0], ops);
+            break;
+        case 'f':
+            if (Is(op, "f")) return Paint(false, true, gfx::FillRule::NonZero, false);
+            if (Is(op, "f*")) return Paint(false, true, gfx::FillRule::EvenOdd, false);
+            break;
+        case 'F':
+            if (Is(op, "F")) return Paint(false, true, gfx::FillRule::NonZero, false);
+            break;
+        case 'B':
+            if (Is(op, "B")) return Paint(false, true, gfx::FillRule::NonZero, true);
+            if (Is(op, "B*")) return Paint(false, true, gfx::FillRule::EvenOdd, true);
+            if (Is(op, "BT")) return TextOperator(op, ops, resources);
+            if (Is(op, "BDC") || Is(op, "BMC") || Is(op, "BX")) return;
+            if (Is(op, "BI")) {
+                if (ops.size() == 1) DrawImage({&ops[0], &resources, lexer.InlineImageData(), true});
+                return;
+            }
+            break;
+        case 'b':
+            if (Is(op, "b")) return Paint(true, true, gfx::FillRule::NonZero, true);
+            if (Is(op, "b*")) return Paint(true, true, gfx::FillRule::EvenOdd, true);
+            break;
+        case 'n':
+            if (Is(op, "n")) return Paint(false, false, gfx::FillRule::NonZero, false);
+            break;
+        case 'W':
+            if (Is(op, "W") || Is(op, "W*")) {
+                pendingClip_ = true;
+                clipRule_ = Is(op, "W") ? gfx::FillRule::NonZero : gfx::FillRule::EvenOdd;
+                return;
+            }
+            break;
+        case 'E':
+            if (Is(op, "ET")) return TextOperator(op, ops, resources);
+            if (Is(op, "EMC") || Is(op, "EX")) return;
+            break;
+        case 'D':
+            if (Is(op, "Do")) {
+                if (ops.size() == 1 && ops[0].IsName()) Do(ops[0].Name(), resources, depth);
+                return;
+            }
+            if (Is(op, "DP")) return;
+            break;
+        case 'T':
+        case '\'':
+        case '"':
+            if (Is(op, "Tc") || Is(op, "Tw") || Is(op, "Tz") || Is(op, "TL") || Is(op, "Tf") || Is(op, "Tr") || Is(op, "Ts") ||
+                Is(op, "Td") || Is(op, "TD") || Is(op, "Tm") || Is(op, "T*") || Is(op, "Tj") || Is(op, "TJ") || Is(op, "'") ||
+                Is(op, "\"")) {
+                return TextOperator(op, ops, resources);
+            }
+            break;
+        default: break;
+    }
+    stats_.AddUnknown("op:" + std::string(op));
+}
+
+} // namespace rgui::pdf

@@ -26,15 +26,15 @@
 #pragma once
 
 #include "gfx/surface.h"
+#include "pdf/lru.h"
+#include "pdf/pagework.h"
 #include "pdf/reader.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <list>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 
 namespace rgui::pdf {
 
@@ -52,17 +52,27 @@ int ImageLevel(int width, int height, double deviceWidth, double deviceHeight);
 // square's pixels within the image.
 gfx::Image ReduceImage(const gfx::Image& image, int shift);
 
-// What decoding an image costs, in bytes of full-size samples: 4 per pixel, and 1 per pixel of
-// its soft mask. What DecodeImage charges `budget`; 0 when the size cannot be read (decoding then
-// fails before it spends anything).
+// An image where a page names it: an XObject, or an inline image.
+struct ImageSource {
+    const PdfValue* entry = nullptr;      // the XObject's entry in the resources, or the inline dictionary
+    const PdfValue* resources = nullptr;  // what the names of colour spaces are looked up in
+    std::string_view inlineData;          // an inline image's bytes
+    bool isInline = false;                // its keys and names may be abbreviated
+};
+
+// The value of a key that inline images may abbreviate ("Width", "W"), resolved.
+const PdfValue& ImageEntry(const PdfFile& file, const ImageSource& source, std::string_view key, std::string_view brief);
+// An /ImageMask: decoded to black whose alpha is 255 where it paints, for Canvas::DrawStencil.
+bool IsStencil(const PdfFile& file, const ImageSource& source);
+
+// What decoding an image costs in units of PageWork::Decode: 8 a pixel, and 2 a pixel of its soft
+// mask. 0 when the size cannot be read (decoding then fails before it spends anything).
 uint64_t ImageDecodeCost(const PdfFile& file, const PdfValue& stream);
 
-// Decodes the image XObject `stream` (resolved) of `file` at `level`. False, with `reason`, when
-// it cannot. `budget` (nullptr: unlimited) holds the decode cost this may still spend
-// (ImageDecodeCost): when the image costs more, it fails with "budget" and spends nothing, else
-// the cost is taken from it.
-bool DecodeImage(const PdfFile& file, const PdfValue& stream, gfx::Image& out, std::string* reason, int level = 0,
-                 uint64_t* budget = nullptr);
+// Decodes `source` at `level`. False, with `reason`, when it cannot: "budget" when `work`, which pays
+// ImageDecodeCost, has not that much left (the page is then stopped).
+bool DecodeImage(const PdfFile& file, const ImageSource& source, gfx::Image& out, std::string* reason, int level,
+                 PageWork& work);
 
 // Decoded images keyed by PdfFile::ValueHash of the image's entry (its dictionary, data and
 // soft mask, whatever the object numbers) and the level, least recently used evicted beyond a
@@ -73,24 +83,18 @@ class ImageCache {
 public:
     static constexpr size_t kDefaultBudget = 128u << 20;
 
-    explicit ImageCache(size_t budgetBytes = kDefaultBudget) : budget_(budgetBytes) {}
-    ImageCache(const ImageCache&) = delete;
-    ImageCache& operator=(const ImageCache&) = delete;
+    explicit ImageCache(size_t budgetBytes = kDefaultBudget) : cache_(budgetBytes) {}
 
-    // The image of `entry` (an image XObject or a reference to one) at `level`: from the cache,
-    // reduced from a finer level in the cache, or decoded now (DecodeImage with `budget`); kept
-    // when it fits. Nullptr, with `reason`, when it does not decode; failures are not kept.
-    // `kept` (may be nullptr) tells whether the cache holds the image handed out.
-    std::shared_ptr<const gfx::Image> Load(const PdfFile& file, const PdfValue& entry, std::string* reason,
-                                           int level = 0, uint64_t* budget = nullptr, bool* kept = nullptr);
+    // `source` at `level`: from the cache, reduced from a finer level in the cache, or decoded now
+    // (DecodeImage); kept when it fits, but for an inline image, which has no hash of its own.
+    // Nullptr, with `reason`, when it does not decode; failures are not kept. `kept` (may be nullptr)
+    // tells whether the cache holds the image handed out.
+    std::shared_ptr<const gfx::Image> Load(const PdfFile& file, const ImageSource& source, std::string* reason, int level,
+                                           PageWork& work, bool* kept = nullptr);
 
-    std::shared_ptr<const gfx::Image> Find(const PdfHash& key, int level);
-    // False when the image is bigger than the budget (not kept).
-    bool Insert(const PdfHash& key, int level, std::shared_ptr<const gfx::Image> image);
-
-    size_t Bytes() const;
-    size_t Count() const;
-    void Clear();
+    size_t Bytes() const { return cache_.Bytes(); }
+    size_t Count() const { return cache_.Count(); }
+    void Clear() { cache_.Clear(); }
 
 private:
     struct Key {
@@ -103,18 +107,8 @@ private:
             return PdfHashHasher()(k.hash) ^ static_cast<size_t>(static_cast<uint64_t>(k.level) * 0x9E3779B97F4A7C15ull);
         }
     };
-    struct Entry {
-        Key key;
-        std::shared_ptr<const gfx::Image> image;
-        size_t bytes = 0;
-    };
-    using List = std::list<Entry>;
 
-    mutable std::mutex mutex_;
-    size_t budget_;
-    size_t bytes_ = 0;
-    List lru_;  // most recent first
-    std::unordered_map<Key, List::iterator, KeyHasher> map_;
+    LruCache<Key, gfx::Image, KeyHasher> cache_;
 };
 
 // The process's image cache, which preview builds share.

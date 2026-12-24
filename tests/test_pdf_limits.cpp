@@ -10,9 +10,9 @@
 
 #include "app/previewpages.h"
 #include "common/file_io.h"
-#include "core/flate.h"
 #include "pdf/images.h"
 #include "pdf/jpeg.h"
+#include "pdf/lru.h"
 #include "pdf/reader.h"
 #include "pdf/renderer.h"
 #include "text/glyphcache.h"
@@ -36,6 +36,7 @@ using rgui::pdf::RenderLimits;
 using rgui::pdf::RenderPage;
 using rgui::pdf::RenderStats;
 using rgui::pdftest::MakePdf;
+using rgui::pdftest::Compress;
 using rgui::pdftest::PagePdf;
 using rgui::pdftest::Stream;
 using rgui::pdftest::TestEnvironment;
@@ -72,19 +73,12 @@ void Print(const char* what, const RenderStats& stats, double ms) {
     std::string unknown;
     for (const std::string& u : stats.unknown) unknown += " " + u;
     std::printf("%s: %.1f ms, %u ops, %u glyphs (%u culled, %u outlines), geometry %llu, pixels %llu, dashes %llu, "
-                "images %llu bytes, masks %llu bytes, glyph cache %llu bytes%s%s\n",
+                "decoded %llu, masks %llu bytes, glyph cache %llu bytes%s%s\n",
                 what, ms, stats.operators, stats.glyphs, stats.glyphsCulled, stats.glyphOutlines,
                 static_cast<unsigned long long>(stats.geometry), static_cast<unsigned long long>(stats.pixels),
-                static_cast<unsigned long long>(stats.dashes), static_cast<unsigned long long>(stats.imageBytes),
+                static_cast<unsigned long long>(stats.dashes), static_cast<unsigned long long>(stats.decoded),
                 static_cast<unsigned long long>(stats.maskBytes), static_cast<unsigned long long>(stats.glyphCacheBytes),
                 unknown.empty() ? "" : ", unknown:", unknown.c_str());
-}
-
-std::string Compress(const std::string& data) {
-    std::vector<uint8_t> out(RayoMd::Flate::ZlibBound(data.size()));
-    RayoMd::Flate::Scratch scratch;
-    const size_t n = RayoMd::Flate::ZlibCompress(data, out.data(), scratch);
-    return std::string(reinterpret_cast<const char*>(out.data()), n);
 }
 
 const char kHelvetica[] = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
@@ -213,16 +207,21 @@ RGUI_TEST("pdf.page_key_walk_order") {
     CHECK(after->PageKey(0) != alone);
 }
 
-// Cache keys are compared in full: two keys with the same low half are different images.
-RGUI_TEST("pdf.image_cache_full_key") {
-    rgui::pdf::ImageCache cache;
-    auto image = std::make_shared<Image>();
-    image->width = image->height = 1;
-    image->pixels = {0xFF000000u};
-    CHECK(cache.Insert(PdfHash{1, 2}, 0, image));
-    CHECK(cache.Find(PdfHash{1, 2}, 0) == image);
-    CHECK(cache.Find(PdfHash{1, 3}, 0) == nullptr);
-    CHECK(cache.Find(PdfHash{1, 2}, 1) == nullptr);
+// Cache keys are compared in full: two keys with the same low half are different values.
+RGUI_TEST("pdf.cache_full_key") {
+    rgui::pdf::LruCache<PdfHash, std::string, rgui::pdf::PdfHashHasher> cache(300);
+    const auto value = std::make_shared<const std::string>("one");
+    bool kept = false;
+    CHECK(cache.Insert(PdfHash{1, 2}, value, 100, &kept) == value && kept);
+    CHECK(cache.Find(PdfHash{1, 2}) == value);
+    CHECK(cache.Find(PdfHash{1, 3}) == nullptr);
+    // The first kept under a key stays; the least recently used goes when the budget is passed.
+    CHECK(cache.Insert(PdfHash{1, 2}, std::make_shared<const std::string>("two"), 100) == value);
+    cache.Insert(PdfHash{5, 5}, value, 1000, &kept);
+    CHECK(!kept && cache.Find(PdfHash{5, 5}) == nullptr);
+    cache.Insert(PdfHash{1, 3}, value, 100);
+    CHECK_EQ(cache.Count(), size_t(1));
+    CHECK(cache.Find(PdfHash{1, 2}) == nullptr);
     // Keys of real values use both halves.
     const auto file = PdfFile::Parse(PagePdf("0 0 10 10 re f"), nullptr);
     CHECK(file != nullptr);
@@ -298,7 +297,7 @@ RGUI_TEST("pdf.limits_tester_margin") {
         CHECK(stats.geometry < RenderLimits::kGeometry / 4);
         CHECK(stats.dashes < RenderLimits::kDashes / 4);
         CHECK(stats.pixels < (RenderLimits::kPixelsPerPagePixel * pixels + RenderLimits::kPixelsBase) / 4);
-        CHECK(stats.imageBytes < RenderLimits::kImageBytes / 4);
+        CHECK(stats.decoded < RenderLimits::kDecode / 4);
         CHECK(stats.maskBytes < RenderLimits::kMaskPerPagePixel * pixels / 4);
     }
 }
@@ -434,7 +433,7 @@ RGUI_TEST("pdf.limits_images") {
                               1200, stats, ms, environment);
     Print("4096^2 image drawn at 600 px", stats, ms);
     CHECK(stats.unknown.empty());
-    CHECK_EQ(stats.imageBytes, uint64_t(4) * 4096 * 4096);
+    CHECK_EQ(stats.decoded, uint64_t(8) * 4096 * 4096);
     CHECK_EQ(images.Count(), size_t(1));
     CHECK(images.Bytes() <= 1024 * 1024 * 4 + 4096);  // level 2: 1024^2, not 4096^2 x 4 bytes
     CHECK((page.pixels[600 * 1200 + 600] & 0xFF) == 0x80);
@@ -445,12 +444,12 @@ RGUI_TEST("pdf.limits_images") {
     const Image second = Render(PagePdf("q 50 0 0 50 25 25 cm /I Do Q", "<< /XObject << /I 5 0 R >> >>", 100, 100,
                                         {GrayImage(4096, 0x80)}),
                                 1200, again, ms, environment);
-    CHECK_EQ(again.imageBytes, uint64_t(0));
+    CHECK_EQ(again.decoded, uint64_t(0));
     CHECK_EQ(again.imagesReused, uint32_t(1));
     CHECK(second.pixels == page.pixels);
     std::printf("again: %.1f ms\n", ms);
 
-    // Nine distinct images of 64 MiB decode cost: eight fit the page's 512 MiB.
+    // Nine distinct images of 2^27 units each: eight fit the page's 2^30.
     std::string content, resources = "<< /XObject <<";
     std::vector<std::string> objects;
     for (int i = 0; i < 9; i++) {
@@ -463,23 +462,26 @@ RGUI_TEST("pdf.limits_images") {
     Render(PagePdf(content, resources, 100, 100, objects), 1200, many, ms, environment);
     Print("nine 4096^2 images", many, ms);
     CHECK(Has(many, "budget"));
-    CHECK(many.imageBytes <= RenderLimits::kImageBytes);
+    CHECK(many.decoded <= RenderLimits::kDecode);
     CHECK_EQ(many.images, uint32_t(8));
     CHECK(ms < 10000 * kSlow);
 
-    // DecodeImage itself: over its budget it spends nothing.
+    // DecodeImage itself: not begun when the page cannot pay for it.
     const auto file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100, {GrayImage(64, 1)}), nullptr);
     CHECK(file != nullptr);
     if (file) {
+        const rgui::pdf::ImageSource source{&file->Object(5), nullptr, {}, false};
         Image out;
         std::string reason;
-        uint64_t budget = 1000;
-        CHECK(!rgui::pdf::DecodeImage(*file, file->Object(5), out, &reason, 0, &budget));
+        rgui::pdf::PageWork work;
+        work.decode = 1000;
+        CHECK(!rgui::pdf::DecodeImage(*file, source, out, &reason, 0, work));
         CHECK_EQ(reason, std::string("budget"));
-        CHECK_EQ(budget, uint64_t(1000));
-        budget = 4 * 64 * 64;
-        CHECK(rgui::pdf::DecodeImage(*file, file->Object(5), out, &reason, 3, &budget));
-        CHECK_EQ(budget, uint64_t(0));
+        CHECK(work.stop == rgui::pdf::PageWork::Stop::Decode && out.pixels.empty());
+        rgui::pdf::PageWork enough;
+        enough.decode = 8 * 64 * 64;
+        CHECK(rgui::pdf::DecodeImage(*file, source, out, &reason, 3, enough));
+        CHECK_EQ(enough.decode, uint64_t(0));
         CHECK(out.width == 8 && out.height == 8 && (out.pixels[0] & 0xFF) == 1);
     }
 
