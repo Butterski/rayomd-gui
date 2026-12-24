@@ -3,6 +3,8 @@
 // little-endian word, the layout of WL_SHM_FORMAT_ARGB8888/XRGB8888 and of 32-bit DIB sections.
 #pragma once
 
+#include "common/large_room.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -19,12 +21,16 @@ struct Surface {
     uint32_t* Row(int y) const { return pixels + static_cast<std::ptrdiff_t>(y) * stride; }
 };
 
+// Owned pixels, as the engine has them, so its pictures move into an Image without a copy. A new one's are not
+// cleared: whoever resizes it writes them all. Large ones lie on 2 MB pages where Linux gives them.
+using PixelVector = std::vector<uint32_t, RayoMd::Memory::LargeRoomAllocator<uint32_t>>;
+
 // An owned image, rows top to bottom, `width` pixels each (stride == width).
 // `id` names the image for caches and display lists; `version` changes with its pixels.
 struct Image {
     int width = 0;
     int height = 0;
-    std::vector<uint32_t> pixels;
+    PixelVector pixels;
     bool opaque = true;
     uint64_t id = 0;
     uint32_t version = 0;

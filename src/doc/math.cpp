@@ -2,6 +2,7 @@
 #include "doc/math.h"
 
 #include "common/text_utils.h"
+#include "core/cff.h"
 #include "core/math_layout.h"
 #include "gfx/path.h"
 #include "gfx/stroke.h"
@@ -40,6 +41,22 @@ gfx::Path Inked(const gfx::Path& path, bool filled, float stroke, bool round) {
     return out;
 }
 
+// The engine's outlines into a Path.
+class PathSink final : public Cff::OutlineSink {
+public:
+    explicit PathSink(gfx::Path& path) : path_(path) {}
+    void Move(double x, double y) override { path_.MoveTo(static_cast<float>(x), static_cast<float>(y)); }
+    void Line(double x, double y) override { path_.LineTo(static_cast<float>(x), static_cast<float>(y)); }
+    void Curve(double x1, double y1, double x2, double y2, double x3, double y3) override {
+        path_.CubicTo(static_cast<float>(x1), static_cast<float>(y1), static_cast<float>(x2), static_cast<float>(y2),
+                      static_cast<float>(x3), static_cast<float>(y3));
+    }
+    void Close() override { path_.Close(); }
+
+private:
+    gfx::Path& path_;
+};
+
 // A formula font's glyphs in one look, by their codes.
 class MathFace final : public text::GlyphSource {
 public:
@@ -47,9 +64,9 @@ public:
     uint32_t SourceId() const override { return id_; }
     bool GlyphPath(uint16_t glyph, gfx::Path& out) const override {
         out.Clear();
-        std::string d;
         gfx::Path path;
-        if (glyph > 255 || !MathGlyphSvgPath(face_, glyph, d) || !gfx::ParseSvgPath(d, path)) return false;
+        PathSink sink(path);
+        if (glyph > 255 || !MathGlyphOutline(face_, glyph, sink)) return false;
         out = Inked(path, look_.filled, static_cast<float>(look_.stroke), false);
         return true;
     }

@@ -195,6 +195,7 @@ TinyPdf::PdfOptions ExportSettings::ToPdfOptions(const std::string& sourcePath, 
     options.pdfua = pdfua;
     options.highlightCode = highlightCode;
     options.diagrams = diagrams;
+    options.emoji = TinyPdf::EmojiStyle::Text;
     options.toc = toc;
     options.tocDepth = tocDepth;
     options.numberHeadings = numberHeadings ? numberDepth : 0;

@@ -1387,7 +1387,7 @@ constexpr size_t kRecycledBufferBytes = 32u << 20;
 
 struct PixelPool {
     std::mutex mutex;
-    std::vector<std::vector<uint32_t>> buffers;
+    std::vector<gfx::PixelVector> buffers;
 };
 
 // Never destroyed: images may be dropped during the process's exit.
@@ -1398,7 +1398,7 @@ PixelPool& Pixels() {
 
 // Storage for `n` pixels: the kept buffer that fits best (at least n, at most a quarter more: a
 // strip's for an A4 page at the same width), else none.
-std::vector<uint32_t> TakePixels(size_t n) {
+gfx::PixelVector TakePixels(size_t n) {
     PixelPool& pool = Pixels();
     std::lock_guard<std::mutex> lock(pool.mutex);
     size_t best = pool.buffers.size();
@@ -1410,14 +1410,14 @@ std::vector<uint32_t> TakePixels(size_t n) {
         }
     }
     if (best == pool.buffers.size()) return {};
-    std::vector<uint32_t> out = std::move(pool.buffers[best]);
+    gfx::PixelVector out = std::move(pool.buffers[best]);
     pool.buffers.erase(pool.buffers.begin() + static_cast<std::ptrdiff_t>(best));
     return out;
 }
 
-void RecyclePixels(std::vector<uint32_t>&& pixels) {
+void RecyclePixels(gfx::PixelVector&& pixels) {
     if (pixels.capacity() == 0 || pixels.capacity() > kRecycledBufferBytes / sizeof(uint32_t)) return;
-    std::vector<uint32_t> dropped;
+    gfx::PixelVector dropped;
     PixelPool& pool = Pixels();
     std::lock_guard<std::mutex> lock(pool.mutex);
     if (pool.buffers.size() >= kRecycledBuffers) {
@@ -1452,7 +1452,7 @@ bool RenderRows(const PdfFile& file, int page, const PdfRect& box, int widthPx, 
         if (fill) band.fill = &filled;
     }
     const uint64_t pixelBudget = budget.pixels;
-    std::vector<uint32_t> pixels = TakePixels(static_cast<size_t>(bandPixels));
+    gfx::PixelVector pixels = TakePixels(static_cast<size_t>(bandPixels));
     pixels.assign(static_cast<size_t>(bandPixels), 0xFFFFFFFFu);
     Scratch& scratch = ThreadScratch();
     scratch.glyphs.BeginFrame();

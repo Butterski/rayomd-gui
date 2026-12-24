@@ -809,7 +809,7 @@ bool Decoder::ToImage(gfx::Image& out) {
     const int outWidth = (width_ + (1 << shift_) - 1) >> shift_;
     const int outHeight = (height_ + (1 << shift_) - 1) >> shift_;
     const size_t width = static_cast<size_t>(outWidth);
-    std::vector<uint32_t> pixels(width * static_cast<size_t>(outHeight));
+    gfx::PixelVector pixels(width * static_cast<size_t>(outHeight));
     // Rows of the components at full width: the plane row itself, or a replicated copy.
     std::vector<uint8_t> expanded[4];
     for (int i = 0; i < componentCount_; i++) {

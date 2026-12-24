@@ -7,7 +7,10 @@
 #include "core/math_parser.h"
 #include "core/omml.h"
 #include "doc/formula.h"
+#include "doc/math.h"
+#include "gfx/path.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -658,6 +661,41 @@ RGUI_TEST("doc.formula.hostile") {
     CHECK_EQ(OmmlToTex(Math("<m:r><m:t>a\xFF" "b&#x1;</m:t></m:r>")).compare(0, 5, "a\xEF\xBF\xBD" "b"), 0);
     CHECK_EQ(MathmlToTex("<math><mo></mo><mi></mi><msup/><mfrac/><mover/><mtable/><mmultiscripts/></math>"),
      std::string("\\frac{}{}\\begin{matrix}\\end{matrix}"));
+}
+
+// What the engine paints of a formula, each glyph and shape of it, is an outline for the views.
+RGUI_TEST("doc.formula.outlines") {
+    using namespace TinyPdf::Internal;
+    struct Counter final : MathPainter {
+        size_t glyphs = 0, rules = 0;
+        void Glyph(int, unsigned, const MathGlyphLook&, double, double, double) override { glyphs++; }
+        void Rule(double, double, double, double) override { rules++; }
+        void Shape(std::string_view, double, double, double, bool) override { glyphs++; }
+        void Text(std::string_view, double, double, double) override { glyphs = 1 << 20; }
+    };
+    rgui::text::FontIndex index;
+    rgui::doc::FontLibrary fonts(index);
+    rgui::doc::FormulaCache cache(fonts);
+    std::vector<std::string> formulas(std::begin(kFormulas), std::end(kFormulas));
+    formulas.push_back("\\left(\\left[\\left\\{\\left|\\frac{\\frac ab}{\\frac cd}\\right|\\right\\}\\right]\\right)\\sqrt[3]{\\frac ab}");
+    formulas.push_back("\\overbrace{abc}\\underbrace{abc}\\widehat{abc}\\overrightarrow{abc}\\boxed{x}\\cancel{y}\\mathbf{x}\\mathbb{R}\\mathcal{A}");
+    for (const std::string& tex : formulas) {
+        // Letters the formula fonts lack come from a font of the system.
+        if (std::any_of(tex.begin(), tex.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; })) continue;
+        const auto formula = cache.Get(tex, 12, true, false);
+        const MathFormula laid = MathFormula::Layout(tex, 12, true, nullptr, 0.0, false, 0.0);
+        Counter counter;
+        if (laid.Empty() || laid.SourceFallback() || !laid.Paint(counter)) continue;
+        CHECK(formula != nullptr);
+        if (!formula) continue;
+        CHECK_EQ(tex + std::to_string(formula->glyphs.size()), tex + std::to_string(counter.glyphs));
+        CHECK_EQ(formula->rules.size(), counter.rules);
+        for (const rgui::doc::FormulaGlyph& glyph : formula->glyphs) {
+            rgui::gfx::Path path;
+            if (glyph.glyph == ' ') continue;
+            if (!glyph.source->GlyphPath(glyph.glyph, path) || path.Verbs().size() < 3) rgui::test::Fail(__FILE__, __LINE__, "no outline in " + tex);
+        }
+    }
 }
 
 // Formulas of a document come one after another, so one takes microseconds.

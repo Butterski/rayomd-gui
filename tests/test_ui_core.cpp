@@ -269,7 +269,7 @@ RGUI_TEST("ui.compositor_incremental") {
     CHECK(damage.empty());
 
     // One label changes: only the tiles its old and new glyphs touch.
-    const std::vector<uint32_t> before = fb.image.pixels;
+    const gfx::PixelVector before = fb.image.pixels;
     const FrameOutput& changed = h.Frame([&] { BuildPanel(h.ctx, "Contents", 20); });
     gfx::RectI labelBounds;
     for (const Command& c : changed.displayList->Commands()) {

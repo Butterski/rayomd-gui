@@ -64,6 +64,8 @@ if(RGUI_FUZZ)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
+# The formats the app shows and exports; the engine's others (PPTX, ODT, HTML, PNG) would only make it larger.
+set(RAYOMD_FORMATS "pdf;epub;docx" CACHE STRING "Output formats of the engine")
 add_subdirectory(external/rayomd EXCLUDE_FROM_ALL)   # RAYOMD_USE_CURL stays OFF: libc only on Linux
 add_subdirectory(src)
 if(RGUI_FUZZ)
