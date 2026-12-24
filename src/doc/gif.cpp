@@ -197,7 +197,7 @@ bool DecodeGif(std::string_view bytes, gfx::Image& image) {
     size_t rows = 0;
     DecodeRows(CodeReader(in), minimumBits, across, down, [&](size_t index, const uint8_t* row) {
         // Made with the first row: a header alone costs nothing.
-        if (rows++ == 0) out.pixels.assign(width * height, 0);
+        if (rows++ == 0) gfx::Fill(out.pixels, width * height, 0);
         const size_t y = top + (interlaced ? InterlacedRow(index, down) : index);
         if (y >= height) return;
         uint32_t* const pixels = out.pixels.data() + y * width + (shown != 0 ? left : 0);

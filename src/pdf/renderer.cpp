@@ -1453,7 +1453,7 @@ bool RenderRows(const PdfFile& file, int page, const PdfRect& box, int widthPx, 
     }
     const uint64_t pixelBudget = budget.pixels;
     gfx::PixelVector pixels = TakePixels(static_cast<size_t>(bandPixels));
-    pixels.assign(static_cast<size_t>(bandPixels), 0xFFFFFFFFu);
+    gfx::Fill(pixels, static_cast<size_t>(bandPixels), 0xFFFFFFFFu);
     Scratch& scratch = ThreadScratch();
     scratch.glyphs.BeginFrame();
     scratch.canvas.SetTarget(gfx::Surface{pixels.data(), widthPx, rows, widthPx}, top);

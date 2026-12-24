@@ -176,12 +176,15 @@ made it, and what you type while a build runs goes into the next one.
   Pages that did not change keep their images, and a page with a large picture draws again in about
   2 ms. A page far taller than it is wide (a custom 210 × 5080 mm page, 14,400 points, the engine's
   tallest) is drawn in strips of 2,048 rows, only the ones in view and next to them: its top shows as
-  fast as an A4 page does.
+  fast as an A4 page does. A document with `marp: true` in its front matter is a slide deck, a page a slide.
 - **EPUB:** the chapters as an e-reader flows them, as wide as the pane allows up to a comfortable
   line; `Ctrl+wheel` changes the text's size. Links open with a click.
 - **DOCX:** Word's pages, with its headers, footers, notes, lists, tables and formulas, laid out by
   Word's rules. In a comparison with LibreOffice, 15 test documents of up to 53 pages came out with the same
   number of pages and nearly all the same line breaks, most lines within half a point.
+
+Persian, Arabic and Hebrew run from the right in all three, their letters joined; an EPUB written in them has its
+lists, quotes and tables from there too. (The Markdown editor itself shows them letter by letter from the left.)
 
 The two panes stay together. A click in the editor shows its line in the preview, marked for a
 moment by a bar beside it, and a double click on a PDF or EPUB page puts the caret on the Markdown line

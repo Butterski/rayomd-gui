@@ -40,8 +40,9 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   fonts, images and the JPEG decoder.
 - `src/doc/` — EPUB and DOCX: the document model (`flow.h`: chunks of paragraphs, runs, boxes, tables,
   objects, shared and read-only), the XML reader, packages (the engine's parts, or a file's ZIP), the
-  readers (`epub_reader.h` with its CSS subset, `docx_reader.h` with Word's styles), fonts by family
-  name, formulas (the engine's typesetting; Office Math and MathML as TeX, `tex_writer.h`), pictures
+  readers (`epub_reader.h` with its CSS subset, which has to know what the engine's own style sheet says;
+  `docx_reader.h` with Word's styles), fonts by family name, `direction.h` (text from the right: the engine's
+  bidirectional algorithm, joined letters as Unicode's presentation forms), formulas (the engine's typesetting; Office Math and MathML as TeX, `tex_writer.h`), pictures
   (PNG, JPEG, GIF, SVG), the composer (lines, tables) and the layouter (pages, sheets, notes,
   headers), `pagemap.h` (places on the pages, in reading order and in the Markdown) and
   `markdown.h` (styled text as inline Markdown, a whole document as Markdown).
@@ -184,6 +185,12 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   after and before, `before` goes at a page's top but the first, extra line spacing lies below the text and
   is not needed at a page's bottom, a row that splits repeats its cells' padding (`tests/test_doc_layout.cpp`;
   found by comparing pages with LibreOffice's). `bench.flow_latency` measures the previews.
+- What the engine writes and the views read change together: after moving the submodule, run
+  `doc.*`, `app.pageedit.*`, `app.docx.*` and look at pages of all three previews; a glyph or a picture that
+  is dropped fails no reader. A formula is an inline `<svg class="mi">` in an EPUB, set here from the TeX in its
+  `aria-label`; a display formula in a sentence is a paragraph of its own in a DOCX, which `docx_reader.cpp`
+  joins to the sentence again: its edits need the whole one. A line with text from the right (`Line::mixed`) has its spans in
+  the order they are seen in; go through its text by `Walk`, `XOf`, `PositionAt` and `Stretches` only.
 - Editing on the page (`PageEditor`): the page's caret and selection are source offsets through the
   `PageMap`; nothing but `TextEditor` holds text. Each edit is checked before it is made: what the
   engine's own inline parser shows of the changed paragraph (`doc::InlineText`) must be what the page is

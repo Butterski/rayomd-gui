@@ -406,3 +406,24 @@ RGUI_TEST("doc.css.formulas") {
     CHECK(Styled(many + "}")("a").variables->size() <= 16);
     CHECK(!Styled("a{color:red}")("a").variables);
 }
+
+RGUI_TEST("doc.css.direction") {
+    const Styled styled("ul{margin-inline-start:3pt} .p{padding-left:1pt;padding-inline-start:5pt} .q{padding-inline-start:5pt;padding-left:1pt}"
+                        ".b{border:0 solid red;border-inline-start-width:2pt} .r{direction:rtl} .e{text-align:end} .l{text-align:left}");
+    // Browsers' indent of a list is where its lines start.
+    CHECK_NEAR(styled("ul").padding.left, 30, 1e-6);
+    CHECK_NEAR(styled("ul.r").padding.right, 30, 1e-6);
+    CHECK_NEAR(styled("ul.r").padding.left, 0, 1e-6);
+    CHECK_NEAR(styled("ul.r").margin.right, 3, 1e-6);
+    CHECK_NEAR(styled("i.r i.p").padding.right, 5, 1e-6);
+    CHECK_NEAR(styled("i.r i.p").padding.left, 1, 1e-6);
+    // Of one place said twice the later counts.
+    CHECK_NEAR(styled("i.p").padding.left, 5, 1e-6);
+    CHECK_NEAR(styled("i.q").padding.left, 1, 1e-6);
+    CHECK_NEAR(styled("i.r i.b").borders.right.width, 2, 1e-6);
+    CHECK_NEAR(styled("i.r i.b").borders.left.width, 0, 1e-6);
+    CHECK(styled("p").align == Align::Left && styled("p.r").align == Align::Right && styled("p.r p").align == Align::Right);
+    CHECK(styled("p.e").align == Align::Right && styled("p.r p.e").align == Align::Left);
+    CHECK(styled("p.r p.l").align == Align::Left && styled("p.r p.l p").align == Align::Left);
+    CHECK(styled("p", {}, "direction:rtl").fromRight && styled("p.r p", "direction:ltr").align == Align::Left);
+}

@@ -5,6 +5,7 @@
 
 #include "common/large_room.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -24,6 +25,12 @@ struct Surface {
 // Owned pixels, as the engine has them, so its pictures move into an Image without a copy. A new one's are not
 // cleared: whoever resizes it writes them all. Large ones lie on 2 MB pages where Linux gives them.
 using PixelVector = std::vector<uint32_t, RayoMd::Memory::LargeRoomAllocator<uint32_t>>;
+
+// `count` pixels of one value. Not by assign, which makes new ones one by one through the allocator.
+inline void Fill(PixelVector& pixels, size_t count, uint32_t value) {
+    pixels.resize(count);
+    std::fill(pixels.begin(), pixels.end(), value);
+}
 
 // An owned image, rows top to bottom, `width` pixels each (stride == width).
 // `id` names the image for caches and display lists; `version` changes with its pixels.

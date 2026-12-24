@@ -903,25 +903,32 @@ std::string_view TextOf(const ChunkLayout& part, const Span& span) {
 
 namespace {
 
-// Walks the characters of a text span: `each` gets a character's start, length and advance, and says
-// whether to go on.
-template <class Each>
-void Walk(const Layout& layout, const ChunkLayout& part, const Span& span, Each&& each) {
-    const std::string_view text = part.chunk->text;
-    const Typeface& face = layout.FaceOf(span);
-    for (uint32_t i = span.begin; i < span.end;) {
-        uint32_t cp = static_cast<unsigned char>(text[i]);
-        size_t length = 1;
-        if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, i, cp, length)) cp = 0xFFFD;
-        const float advance = face.Find(cp).advance * span.size + (cp == ' ' ? span.space : 0);
-        if (!each(i, static_cast<uint32_t>(length), advance)) return;
-        i += static_cast<uint32_t>(length);
-    }
+// Where the text position `at` in or at the end of a span is.
+float XIn(const Layout& layout, const ChunkLayout& part, const Span& span, uint32_t at) {
+    if (at >= span.end) return span.fromRight ? span.x : span.x + span.width;
+    float x = span.fromRight ? span.x + span.width : span.x;
+    if (span.object != kNone || part.chunk->text[span.begin] == '\t') return x;
+    Walk(part, span, layout.FaceOf(span), [&](uint32_t begin, uint32_t length, uint32_t, float advance) {
+        if (begin + length > at) return false;
+        x += span.fromRight ? -advance : advance;
+        return true;
+    });
+    return x;
 }
 
 } // namespace
 
 float XOf(const Layout& layout, const ChunkLayout& part, const Line& line, uint32_t at) {
+    if (line.mixed) {
+        // In the span that has it, else behind the one that ends last before it.
+        const Span* before = nullptr;
+        for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
+            const Span& span = part.spans[i];
+            if (at >= span.begin && at < span.end) return XIn(layout, part, span, at);
+            if (span.end <= at && (!before || span.end > before->end)) before = &span;
+        }
+        return before ? XIn(layout, part, *before, at) : line.x;
+    }
     float x = line.spanBegin < line.spanEnd ? part.spans[line.spanBegin].x : line.x;
     for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
         const Span& span = part.spans[i];
@@ -930,16 +937,26 @@ float XOf(const Layout& layout, const ChunkLayout& part, const Line& line, uint3
             x = span.x + span.width;
             continue;
         }
-        x = span.x;
-        if (span.object != kNone || part.chunk->text[span.begin] == '\t') return x;
-        Walk(layout, part, span, [&](uint32_t begin, uint32_t length, float advance) {
-            if (begin + length > at) return false;
-            x += advance;
-            return true;
-        });
-        return x;
+        return XIn(layout, part, span, at);
     }
     return x;
+}
+
+void Stretches(const Layout& layout, const ChunkLayout& part, const Line& line, uint32_t begin, uint32_t end,
+               std::vector<std::pair<float, float>>& stretches) {
+    stretches.clear();
+    if (!line.mixed) {
+        stretches.emplace_back(XOf(layout, part, line, begin), XOf(layout, part, line, end));
+        return;
+    }
+    for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
+        const Span& span = part.spans[i];
+        const uint32_t from = std::max(begin, span.begin), to = std::min(end, span.end);
+        if (from >= to) continue;
+        const float a = XIn(layout, part, span, from), b = XIn(layout, part, span, to);
+        if (!stretches.empty() && std::min(a, b) - stretches.back().second < 0.01f) stretches.back().second = std::max(a, b);
+        else stretches.emplace_back(std::min(a, b), std::max(a, b));
+    }
 }
 
 uint32_t PositionAt(const Layout& layout, const ChunkLayout& part, const Line& line, float x) {
@@ -947,14 +964,16 @@ uint32_t PositionAt(const Layout& layout, const ChunkLayout& part, const Line& l
     uint32_t at = part.spans[line.spanBegin].begin;
     for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
         const Span& span = part.spans[i];
-        if (x < span.x) return at;
-        at = span.end;
+        if (x < span.x) return line.mixed && i == line.spanBegin && span.fromRight ? span.end : at;
+        at = span.fromRight ? span.begin : span.end;
         if (x >= span.x + span.width) continue;
         if (span.object != kNone || part.chunk->text[span.begin] == '\t') return x < span.x + span.width / 2 ? span.begin : span.end;
+        // From the right the same, seen in a mirror.
+        const float to = span.fromRight ? 2 * span.x + span.width - x : x;
         float pen = span.x;
         uint32_t found = span.end;
-        Walk(layout, part, span, [&](uint32_t begin, uint32_t length, float advance) {
-            if (x < pen + advance / 2) {
+        Walk(part, span, layout.FaceOf(span), [&](uint32_t begin, uint32_t length, uint32_t, float advance) {
+            if (to < pen + advance / 2) {
                 found = begin;
                 return false;
             }

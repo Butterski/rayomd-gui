@@ -3,6 +3,7 @@
 // else, so that its results are kept from build to build (layout.h). Private to the doc module.
 #pragma once
 
+#include "doc/direction.h"
 #include "doc/fonts.h"
 #include "doc/layout.h"
 #include "doc/math.h"
@@ -86,6 +87,7 @@ private:
         Segment::Kind kind = Segment::Kind::Text;
         float ascent = 0;
         float descent = 0;
+        uint8_t level = 0;              // odd: from the right
     };
     // Sets the blocks of a cell, or of a page in one, under each other.
     friend class Stacker;
@@ -101,6 +103,8 @@ private:
     void MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32_t end);
     void MeasureObject(uint32_t run, const ComposeStyles::Font& font, float width);
     float Advance(const ComposeStyles::Font& font, std::string_view text) const;
+    float AdvanceAt(const ComposeStyles::Font& font, uint32_t at, size_t& length) const;
+    void Order(float start, bool last);
     void EndLine(const Paragraph& paragraph, const ParagraphStyle& style, float left, float right, float start, bool last, float& y);
 
     const ComposeStyles& styles_;
@@ -113,6 +117,12 @@ private:
     std::vector<Segment> segments_;
     std::vector<Piece> pieces_;
     uint32_t lineStart_ = 0;            // where the line being filled starts in the text
+    // Of the paragraph, where something in it runs from the right.
+    bool mixed_ = false;
+    Direction direction_;
+    std::vector<uint8_t> levels_;
+    std::vector<uint32_t> order_;
+    std::vector<Piece> ordered_;
 };
 
 // The space between blocks set under each other in one column, and the boxes around them: the larger of

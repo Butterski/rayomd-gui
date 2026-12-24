@@ -236,7 +236,7 @@ bool DecodePngHere(std::string_view bytes, const PngHeader& header, gfx::Image& 
     if (!reader.Start(Bytes(chunks.data), chunks.data.size(), total, rowBytes(width) + 1)) return false;
     image.width = static_cast<int>(width);
     image.height = static_cast<int>(height);
-    image.pixels.assign(width * height, 0);
+    gfx::Fill(image.pixels, width * height, 0);
     const size_t bpp = std::max<size_t>(1, header.Bits() / 8);
     std::vector<uint8_t> row(rowBytes(width)), up(rowBytes(width));
     for (size_t p = 0; p < passCount; p++) {

@@ -151,3 +151,69 @@ RGUI_TEST("doc.layout.epub_lines") {
     const auto table = SheetsOf(row + "\n|-|-|-|-|-|-|\n" + row + "\n");
     for (const doc::Span& span : table->parts[0]->spans) CHECK(span.x + span.width <= 480.1f);
 }
+
+RGUI_TEST("doc.layout.from_right") {
+    if (doc::FontLibrary(Index()).Get("Arial", false, false).Find('a').id == 0) return;   // no fonts here
+    // A Persian document: "salam 12 abc (la)" and a list, a quote and a table.
+    const std::string persian = "\xD8\xB3\xD9\x84\xD8\xA7\xD9\x85 12 abc (\xD9\x84\xD8\xA7)";
+    const auto layout = SheetsOf("---\nlang: fa\n---\n" + persian + "\n\n- " + persian + "\n\n> " + persian + "\n\n| " + persian + " | b |\n|---|---|\n| c | d |\n\nabc \xD7\x90\xD7\x91\xD7\x92 def\n");
+    const doc::ChunkLayout& part = *layout->parts[0];
+    const doc::Line& line = part.lines[0];
+    CHECK(line.mixed);
+    // From the left: "(la)" in one stretch, then the words in the other order; a number and a Latin word from the left.
+    std::string seen;
+    float x = part.spans[line.spanBegin].x;
+    for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
+        const doc::Span& span = part.spans[i];
+        CHECK_NEAR(span.x, x, 1e-2);
+        x += span.width;
+        seen += span.fromRight ? "<" : ">";
+        seen += part.chunk->text.substr(span.begin, span.end - span.begin);
+    }
+    CHECK_NEAR(x, 480, 1e-2);   // at the right edge
+    CHECK_EQ(seen, "< (\xD9\x84\xD8\xA7)>abc< >12<\xD8\xB3\xD9\x84\xD8\xA7\xD9\x85 ");
+    // Letters join: "sin" begins, "lam" and "alef" are one, "mim" is alone; a bracket turns.
+    std::string shown;
+    for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
+        const doc::Span& span = part.spans[i];
+        if (!span.fromRight) continue;
+        doc::Walk(part, span, layout->FaceOf(span), [&](uint32_t, uint32_t, uint32_t cp, float) {
+            char number[12];
+            std::snprintf(number, sizeof number, "%X ", static_cast<unsigned>(cp));
+            shown += number;
+            return true;
+        });
+    }
+    CHECK_EQ(shown, "20 29 FEFB 200B 28 20 FEB3 FEFC 200B FEE1 20 ");
+    // Places in the text and on the line, there and back; where two stretches meet, one place has two.
+    size_t back = 0;
+    for (const doc::Line& each : part.lines) {
+        for (uint32_t at = each.begin; at < each.end; at++) {
+            if ((part.chunk->text[at] & 0xC0) == 0x80) continue;
+            const float place = doc::XOf(*layout, part, each, at);
+            CHECK(place >= each.x - 0.1f && place <= each.x + each.width + 0.1f);
+            const uint32_t found = doc::PositionAt(*layout, part, each, place);
+            CHECK(std::abs(doc::XOf(*layout, part, each, found) - place) < 14);
+            back += found == at;
+        }
+    }
+    CHECK(back > 60);
+    // All of a line selected is one stretch, a part of it across a turn two.
+    std::vector<std::pair<float, float>> stretches;
+    doc::Stretches(*layout, part, line, line.begin, line.end, stretches);
+    CHECK_EQ(stretches.size(), 1u);
+    doc::Stretches(*layout, part, line, line.begin + 9, line.begin + 13, stretches);   // "12 a"
+    CHECK_EQ(stretches.size(), 2u);
+    // The item's text ends an indent before the right edge, the quote's bar is there, the first column too.
+    const doc::Styles& styles = *layout->flow->styles;
+    CHECK_NEAR(styles.paragraphs[part.chunk->paragraphs[1].style].right, 30, 1e-3);
+    CHECK_NEAR(part.lines[1].x + part.lines[1].width, 450, 1e-2);
+    CHECK_EQ(part.chunk->boxes.size(), 1u);
+    CHECK(part.chunk->boxes[0].borders.right.width > 0 && part.chunk->boxes[0].borders.left.width == 0);
+    CHECK(part.chunk->tables[0].fromRight);
+    CHECK(part.lines[3].x > part.lines[4].x);
+    // A paragraph from the left in it, with a word that is not.
+    const doc::Line& english = part.lines.back();
+    CHECK_NEAR(part.spans[english.spanBegin].x, 0, 1e-3);
+    CHECK_EQ(english.spanEnd - english.spanBegin, 3u);
+}

@@ -216,6 +216,9 @@ bool ParseColor(std::string_view word, Color& color) {
 enum Property : uint8_t {
     kFamily, kSize, kWeight, kSlant, kColor, kAlign, kLineHeight, kIndent, kWhiteSpace, kListStyle, kDecoration, kDisplay,
     kBackground, kVerticalAlign, kWidth, kHeight, kMaxWidth, kMinWidth, kRatio, kGap, kWrap, kBreakBefore, kBreakAfter, kCollapse,
+    kDirection,
+    // Where a line starts and ends: its left or right by the direction.
+    kMarginStart, kMarginEnd, kPaddingStart, kPaddingEnd, kBorderWidthStart, kBorderWidthEnd,
     kMargin, kPadding = kMargin + 4, kBorderWidth = kPadding + 4, kBorderStyle = kBorderWidth + 4,
     kBorderColor = kBorderStyle + 4, kProperties = kBorderColor + 4, kVariable = kProperties,
 };
@@ -288,10 +291,12 @@ constexpr Word kListStyles[] = {
     {"upper-latin", U(ListStyle::UpperAlpha)}, {"lower-roman", U(ListStyle::LowerRoman)},
     {"upper-roman", U(ListStyle::UpperRoman)}, {"decimal-leading-zero", U(ListStyle::Decimal)},
 };
+constexpr uint8_t kStart = 0x10, kEnd = 0x20;
 constexpr Word kAligns[] = {
-    {"left", U(Align::Left)}, {"start", U(Align::Left)}, {"center", U(Align::Center)}, {"right", U(Align::Right)},
-    {"end", U(Align::Right)}, {"justify", U(Align::Justify)},
+    {"left", U(Align::Left)}, {"start", kStart}, {"center", U(Align::Center)}, {"right", U(Align::Right)},
+    {"end", kEnd}, {"justify", U(Align::Justify)},
 };
+constexpr Word kDirections[] = {{"ltr", 0}, {"rtl", 1}};
 constexpr Word kWraps[] = {{"normal", 0}, {"break-word", 0}, {"anywhere", 1}};
 constexpr Word kWeights[] = {{"normal", 0}, {"bold", 1}, {"bolder", 1}, {"lighter", 0}};
 constexpr Word kSlants[] = {{"normal", 0}, {"italic", 1}, {"oblique", 1}};
@@ -525,7 +530,7 @@ bool ParseColorValue(std::string_view word, Value& value) {
 // One value of a property that takes a single word.
 bool ParseWord(Property property, std::string_view word, Value& value) {
     const bool length = property == kSize || property == kLineHeight || property == kIndent || property == kWidth || property == kHeight ||
-                        property == kMaxWidth || property == kMinWidth || property == kGap || (property >= kMargin && property < kBorderStyle);
+                        property == kMaxWidth || property == kMinWidth || property == kGap || (property >= kMarginStart && property < kBorderStyle);
     if (length && IsFormula(word)) {
         value.kind = Value::Kind::Formula;
         value.text = word;
@@ -544,6 +549,7 @@ bool ParseWord(Property property, std::string_view word, Value& value) {
     case kBreakBefore:
     case kBreakAfter: return FindKeyword(kBreaks, word, value);
     case kWrap: return FindKeyword(kWraps, word, value);
+    case kDirection: return FindKeyword(kDirections, word, value);
     case kCollapse:
         value = Keyword(Is(word, "collapse"));
         return value.keyword != 0 || Is(word, "separate");
@@ -559,7 +565,7 @@ bool ParseWord(Property property, std::string_view word, Value& value) {
     }
     if (property >= kBorderColor) return ParseColorValue(word, value);
     if (property >= kBorderStyle) return FindKeyword(kBorderStyles, word, value);
-    if (property >= kBorderWidth) {
+    if (property >= kBorderWidth || property == kBorderWidthStart || property == kBorderWidthEnd) {
         if (FindKeyword(kBorderWidths, word, value)) {
             value.kind = Value::Kind::Length;
             value.length = {static_cast<float>(value.keyword) * 0.25f, Length::Unit::Points};
@@ -577,7 +583,7 @@ bool ParseWord(Property property, std::string_view word, Value& value) {
         return true;
     }
     if (!ParseLength(word, value.length) || value.length.unit == Length::Unit::None) return false;
-    const bool margin = property >= kMargin && property < kPadding;
+    const bool margin = (property >= kMargin && property < kPadding) || property == kMarginStart || property == kMarginEnd;
     if (value.length.unit == Length::Unit::Auto) return margin || property == kWidth || property == kHeight || property == kMinWidth;
     return margin || property == kIndent || value.length.value >= 0;
 }
@@ -602,6 +608,8 @@ constexpr PropertyName kNames[] = {
     {"border-bottom-width", Property(kBorderWidth + 2), kLonghand},
     {"border-collapse", kCollapse, kLonghand},
     {"border-color", kBorderColor, kFourSides},
+    {"border-inline-end-width", kBorderWidthEnd, kLonghand},
+    {"border-inline-start-width", kBorderWidthStart, kLonghand},
     {"border-left", Property(kBorderWidth + 3), kOneBorder},
     {"border-left-color", Property(kBorderColor + 3), kLonghand},
     {"border-left-style", Property(kBorderStyle + 3), kLonghand},
@@ -620,6 +628,7 @@ constexpr PropertyName kNames[] = {
     {"break-before", kBreakBefore, kLonghand},
     {"color", kColor, kLonghand},
     {"column-gap", kGap, kLonghand},
+    {"direction", kDirection, kLonghand},
     {"display", kDisplay, kLonghand},
     {"font", kFamily, kFont},
     {"font-family", kFamily, kFamilies},
@@ -633,6 +642,8 @@ constexpr PropertyName kNames[] = {
     {"list-style-type", kListStyle, kLonghand},
     {"margin", kMargin, kFourSides},
     {"margin-bottom", Property(kMargin + 2), kLonghand},
+    {"margin-inline-end", kMarginEnd, kLonghand},
+    {"margin-inline-start", kMarginStart, kLonghand},
     {"margin-left", Property(kMargin + 3), kLonghand},
     {"margin-right", Property(kMargin + 1), kLonghand},
     {"margin-top", kMargin, kLonghand},
@@ -641,6 +652,8 @@ constexpr PropertyName kNames[] = {
     {"overflow-wrap", kWrap, kLonghand},
     {"padding", kPadding, kFourSides},
     {"padding-bottom", Property(kPadding + 2), kLonghand},
+    {"padding-inline-end", kPaddingEnd, kLonghand},
+    {"padding-inline-start", kPaddingStart, kLonghand},
     {"padding-left", Property(kPadding + 3), kLonghand},
     {"padding-right", Property(kPadding + 1), kLonghand},
     {"padding-top", kPadding, kLonghand},
@@ -657,7 +670,7 @@ constexpr PropertyName kNames[] = {
 };
 
 const PropertyName* FindProperty(std::string_view name) {
-    char lower[24];
+    char lower[26];
     if (name.empty() || name.size() > sizeof lower) return nullptr;
     for (size_t i = 0; i < name.size(); i++) lower[i] = Lower(name[i]);
     const std::string_view wanted(lower, name.size());
@@ -918,8 +931,8 @@ constexpr char kBrowserSheet[] =
     "h1{font-size:2em;margin:.67em 0}h2{font-size:1.5em;margin:.83em 0}h3{font-size:1.17em;margin:1em 0}"
     "h4{margin:1.33em 0}h5{font-size:.83em;margin:1.67em 0}h6{font-size:.67em;margin:2.33em 0}"
     "h1,h2,h3,h4,h5,h6,b,strong,th{font-weight:bold}"
-    "p,ul,ol,menu,dir,dl,pre{margin:1em 0}blockquote,figure{margin:1em 30pt}dd{margin-left:30pt}"
-    "ul,ol,menu,dir{padding-left:30pt}"
+    "p,ul,ol,menu,dir,dl,pre{margin:1em 0}blockquote,figure{margin:1em 30pt}dd{margin-inline-start:30pt}"
+    "ul,ol,menu,dir{padding-inline-start:30pt}"
     "ul ul,ul ol,ol ul,ol ol{margin-top:0;margin-bottom:0}"
     "ol{list-style-type:decimal}ul,menu,dir{list-style-type:disc}"
     "ul ul,ol ul{list-style-type:circle}ul ul ul,ul ol ul,ol ul ul,ol ol ul{list-style-type:square}"
@@ -1549,6 +1562,8 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     style.italic = parent.italic;
     style.color = parent.color;
     style.align = parent.align;
+    style.logical = parent.logical;
+    style.fromRight = parent.fromRight;
     style.lineHeight = parent.lineHeight;
     style.indent = parent.indent;
     style.whiteSpace = parent.whiteSpace;
@@ -1632,7 +1647,17 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     take(kColor, &CssStyle::color, [&](const Value& v) {
         if (v.kind == Kind::Color) style.color = v.color;   // "currentcolor" is the parent's
     });
-    take(kAlign, &CssStyle::align, [&](const Value& v) { style.align = static_cast<Align>(v.keyword); });
+    take(kDirection, &CssStyle::fromRight, [&](const Value& v) { style.fromRight = v.keyword != 0; });
+    if (const Declaration* align = winners.of[kAlign].declaration) {
+        const Value& v = align->value;
+        if (v.kind == Kind::Initial) {
+            style.logical = 1;
+        } else if (v.kind == Kind::Keyword) {
+            style.logical = v.keyword == kStart ? 1 : v.keyword == kEnd ? 2 : 0;
+            if (style.logical == 0) style.align = static_cast<Align>(v.keyword);
+        }
+    }
+    if (style.logical != 0) style.align = (style.logical == 2) != style.fromRight ? Align::Right : Align::Left;
     take(kLineHeight, &CssStyle::lineHeight, [&](const Value& v) {
         if (v.length.unit == Unit::None) style.lineHeight = Clamped(v.length.value, 0, 100);
         else if (style.size > 0) style.lineHeight = Clamped(points(v.length, style.size) / style.size, 0, 100);
@@ -1690,9 +1715,18 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     constexpr float Sides::*kSides[4] = {&Sides::top, &Sides::right, &Sides::bottom, &Sides::left};
     constexpr Edge Borders::*kEdges[4] = {&Borders::top, &Borders::right, &Borders::bottom, &Borders::left};
     for (size_t side = 0; side < 4; side++) {
-        const auto sideOf = [&](Property first, const Sides& inherited, bool parentAuto, Sides& sides, bool* automatic) {
+        // Where it is the line's start or end, what was said of that counts if it was said later or with more weight.
+        const auto winner = [&](Property first, Property start) -> const Winner& {
+            const Winner& plain = winners.of[Side(first, side)];
+            if (side != 1 && side != 3) return plain;
+            const Winner& other = winners.of[start + ((side == 3) == style.fromRight ? 1 : 0)];
+            // Of one rule's the one that stands later.
+            const bool later = other.priority != plain.priority ? other.priority > plain.priority : other.declaration > plain.declaration;
+            return other.declaration && later ? other : plain;
+        };
+        const auto sideOf = [&](Property first, Property start, const Sides& inherited, bool parentAuto, Sides& sides, bool* automatic) {
             Value room;
-            const Value* const value = given(Side(first, side), winners.of[Side(first, side)], room);
+            const Value* const value = given(Side(first, side), winner(first, start), room);
             if (!value) return;
             const Value& v = *value;
             if (v.kind == Kind::Inherit) {
@@ -1704,8 +1738,8 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
             }
         };
         bool* const automatic = side == 1 ? &style.autoRight : side == 3 ? &style.autoLeft : nullptr;
-        sideOf(kMargin, parent.margin, side == 1 ? parent.autoRight : parent.autoLeft, style.margin, automatic);
-        sideOf(kPadding, parent.padding, false, style.padding, nullptr);
+        sideOf(kMargin, kMarginStart, parent.margin, side == 1 ? parent.autoRight : parent.autoLeft, style.margin, automatic);
+        sideOf(kPadding, kPaddingStart, parent.padding, false, style.padding, nullptr);
 
         const Declaration* line = winners.of[Side(kBorderStyle, side)].declaration;
         const Edge& above = parent.borders.*kEdges[side];
@@ -1714,7 +1748,7 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
         if (!drawn) continue;
         Edge& edge = style.borders.*kEdges[side];
         Value room;
-        const Value* const thick = given(Side(kBorderWidth, side), winners.of[Side(kBorderWidth, side)], room);
+        const Value* const thick = given(Side(kBorderWidth, side), winner(kBorderWidth, kBorderWidthStart), room);
         edge.width = thick && thick->kind == Kind::Length    ? points(thick->length, 0)
                      : thick && thick->kind == Kind::Inherit ? above.width
                                                              : 2.25f;

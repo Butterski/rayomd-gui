@@ -105,7 +105,7 @@ void FlowPainter::Marker(const doc::ChunkLayout& part, uint32_t partIndex, const
     const doc::Chunk& chunk = *part.chunk;
     const doc::Paragraph& paragraph = chunk.paragraphs[line.paragraph];
     const uint32_t label = layout_.partLabels[partIndex] + static_cast<uint32_t>(ordinal - part.listItems.begin());
-    const std::string text = doc::MarkerText(layout_, chunk, paragraph, label);
+    std::string text = doc::MarkerText(layout_, chunk, paragraph, label);
     if (text.empty()) return;
     const doc::Styles& styles = *layout_.flow->styles;
     const doc::ParagraphStyle& style = styles.paragraphs[paragraph.style];
@@ -125,9 +125,38 @@ void FlowPainter::Marker(const doc::ChunkLayout& part, uint32_t partIndex, const
             width += face.Find(cp).advance;
             i += length;
         }
-        at -= (width + 0.5f) * size;
+        if (style.fromRight) {
+            // At the right of it, a number's full stop at its left.
+            at = line.x + line.width + 0.5f * size;
+            if (text.back() == '.') text = "." + text.substr(0, text.size() - 1);
+        } else {
+            at -= (width + 0.5f) * size;
+        }
     }
     Text(face, text, size, 0, x + at * scale_, baseline, Premultiplied(look.color));
+}
+
+// A span of text from the right, its left edge at `x`: each character left of the one before it, marks on their letter.
+void FlowPainter::FromRight(const doc::ChunkLayout& part, const doc::Span& span, float x, float baseline, uint32_t color) {
+    const float pixels = span.size * scale_;
+    if (pixels != size_ || color != color_) {
+        Flush();
+        size_ = pixels;
+        color_ = color;
+    }
+    const doc::Typeface& face = layout_.FaceOf(span);
+    float pen = x + span.width * scale_, behind = pen;
+    doc::Walk(part, span, face, [&](uint32_t, uint32_t, uint32_t cp, float advance) {
+        const doc::Glyph& glyph = face.Find(cp);
+        if (advance > 0) {
+            behind = pen;
+            pen -= advance * scale_;
+        }
+        if (cp != ' ' && (glyph.advance > 0 || glyph.id != face.Latin()[' '].id)) {
+            glyphs_.push_back({&face.FaceAt(glyph.face), glyph.id, advance > 0 ? pen : behind, baseline});
+        }
+        return true;
+    });
 }
 
 void FlowPainter::Text(const doc::Typeface& face, std::string_view text, float size, float space, float x, float baseline, uint32_t color) {
@@ -195,7 +224,19 @@ void FlowPainter::DrawObject(const doc::ChunkLayout& part, const doc::Span& span
         Flush();
         return;
     }
-    const float left = object.kind == doc::ObjectKind::Label ? object.left : 0;
+    float left = object.kind == doc::ObjectKind::Label ? object.left : 0;
+    if (object.kind == doc::ObjectKind::Label && object.right < 0) {
+        // Its box hangs at the right: the text ends where that does.
+        left = object.width;
+        const std::string_view text = part.TextOf(span.object);
+        for (size_t i = 0; i < text.size();) {
+            uint32_t cp = static_cast<unsigned char>(text[i]);
+            size_t length = 1;
+            if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, i, cp, length)) cp = 0xFFFD;
+            left -= layout_.FaceOf(span).Find(cp).advance * span.size;
+            i += length;
+        }
+    }
     Text(layout_.FaceOf(span), part.TextOf(span.object), span.size, 0, x + (span.x + left) * scale_, baseline - span.rise * scale_, Premultiplied(style.color));
 }
 
@@ -213,11 +254,13 @@ void FlowPainter::DrawLine(const doc::ChunkLayout& part, uint32_t partIndex, con
     const doc::Paragraph& paragraph = part.chunk->paragraphs[line.paragraph];
     const doc::TextPosition first{partIndex, line.paragraph, line.begin}, last{partIndex, line.paragraph, line.end};
     if (selection_ != 0 && first < selectionEnd_ && (selectionBegin_ < last || (line.begin == line.end && selectionBegin_ < selectionEnd_ && !(last < selectionBegin_)))) {
-        const float from = selectionBegin_ < first ? doc::XOf(layout_, part, line, line.begin) : doc::XOf(layout_, part, line, selectionBegin_.at);
         const bool beyond = last < selectionEnd_;
-        float to = doc::XOf(layout_, part, line, beyond ? line.end : selectionEnd_.at);
-        if (beyond && line.end == paragraph.textEnd) to += line.height * 0.25f;   // the paragraph's end is selected too
-        if (to > from) list_.FillRect(Snap(x + from * scale_, y + line.y * scale_, (to - from) * scale_, line.height * scale_), selection_);
+        doc::Stretches(layout_, part, line, selectionBegin_ < first ? line.begin : selectionBegin_.at, beyond ? line.end : selectionEnd_.at, stretches_);
+        if (beyond && line.end == paragraph.textEnd && !stretches_.empty()) stretches_.back().second += line.height * 0.25f;   // the paragraph's end is selected too
+        for (const std::pair<float, float>& stretch : stretches_) {
+            if (stretch.second <= stretch.first) continue;
+            list_.FillRect(Snap(x + stretch.first * scale_, y + line.y * scale_, (stretch.second - stretch.first) * scale_, line.height * scale_), selection_);
+        }
     }
     for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
         const doc::Span& span = part.spans[i];
@@ -225,6 +268,7 @@ void FlowPainter::DrawLine(const doc::ChunkLayout& part, uint32_t partIndex, con
         const uint32_t color = Premultiplied(style.color);
         const float base = baseline - span.rise * scale_;
         if (span.object != doc::kNone) DrawObject(part, span, x, baseline);
+        else if (span.fromRight) FromRight(part, span, x + span.x * scale_, base, color);
         else if (part.chunk->text[span.begin] != '\t') {
             Text(layout_.FaceOf(span), part.chunk->Text(span.begin, span.end), span.size, span.space, x + span.x * scale_, base, color);
         }

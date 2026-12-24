@@ -84,7 +84,7 @@ struct Attributes {
 };
 struct Element : Attributes {
     // Presentational attributes, which the style depends on: the first `hintCount`.
-    enum class Hint : char { Align = 1, Valign, Bgcolor, Border, Cellpadding, Color, Face, Size, Type, Width, Height, Text };
+    enum class Hint : char { Align = 1, Valign, Bgcolor, Border, Cellpadding, Color, Dir, Face, Size, Type, Width, Height, Text };
     struct Given {
         Hint hint;
         std::string_view value;
@@ -131,7 +131,9 @@ struct StyleNode {
     uint64_t following = 0;      // CssElement::after of the element after it
     Color fill = 0;              // behind its text: an inline background's
     uint16_t chars = 0;
-    float listPadding = 0;       // a list's or an item's left padding, an indent instead of a box's padding
+    // A list's or an item's padding where its lines start, an indent instead of a box's padding.
+    float listLeft = 0;
+    float listRight = 0;
     std::string cellHints;       // what a table's attributes say of its cells
 
     // The paragraph style last made for it: most of an element's paragraphs have the same.

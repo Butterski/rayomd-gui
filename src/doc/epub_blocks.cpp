@@ -221,7 +221,7 @@ uint16_t StyleTable::Char(const CharStyle& s) {
 uint16_t StyleTable::Paragraph(const ParagraphStyle& s) {
     uint64_t hash = Mix(static_cast<uint64_t>(s.role) | s.level << 8 | static_cast<uint64_t>(s.align) << 16 |
                             static_cast<uint64_t>(s.rule) << 20 | s.keepNext << 24 | s.keepLines << 25 |
-                            s.widowControl << 26 | s.breakBefore << 27 | s.preserve << 28,
+                            s.widowControl << 26 | s.breakBefore << 27 | s.preserve << 28 | static_cast<uint64_t>(s.fromRight) << 29,
                         static_cast<uint64_t>(s.tabs) << 16 | s.mark);
     hash = Mix(hash, Bits(s.line) << 32 | Bits(s.left));
     hash = Mix(hash, Bits(s.right) << 32 | Bits(s.first));
@@ -316,6 +316,7 @@ void Element::Read(const XmlReader& reader) {
         case 3:
             if (n == "src") src = v;
             else if (n == "alt") alt = v;
+            else if (n == "dir") hint(Hint::Dir, v);
             break;
         case 4:
             if (n == "href") href = v;
@@ -397,6 +398,7 @@ void AddHint(const std::string& name, Element::Hint hint, std::string_view writt
         if (name == "table") cells += pixels("padding:");
         break;
     case Hint::Color: hints += "color:" + value + ";"; break;
+    case Hint::Dir: hints += "direction:" + value + ";"; break;
     case Hint::Text:
         if (name == "body") hints += "color:" + value + ";";
         break;
@@ -615,8 +617,9 @@ void ChapterStyles::Make(StyleNode& node, const StyleNode* parent, const Element
 
     if (node.block) {
         if (node.kind == Kind::List || node.kind == Kind::Item) {
-            node.listPadding = style.padding.left;
-            style.padding.left = 0;
+            float& start = style.fromRight ? style.padding.right : style.padding.left;
+            (style.fromRight ? node.listRight : node.listLeft) = start;
+            start = 0;
         }
         node.align = style.align;
         const bool automatic = style.autoLeft || style.autoRight;
@@ -1141,12 +1144,12 @@ void BlockBuilder::StartBlock(const StyleNode* node, Kind kind) {
     frame.right = right;
     frame.hard = node->hard;
     frame.soft = node->soft && !node->hard;
-    frame.inLeft = left + node->listPadding;
-    frame.inRight = right;
+    frame.inLeft = left + node->listLeft;
+    frame.inRight = right + node->listRight;
     if (frame.hard) {
         frame.box = AddBox(node, frame);
-        frame.inLeft = node->listPadding;
-        frame.inRight = 0;
+        frame.inLeft = node->listLeft;
+        frame.inRight = node->listRight;
     }
     if (kind == Kind::Block && !frame.hard && !frame.soft) {
         frame.transparent = true;
@@ -1214,11 +1217,11 @@ void BlockBuilder::WrapInBox(Frame& frame) {
     const uint32_t paragraph = frame.paragraph == kNone ? kNone : out_.nodes.back().index;
     if (paragraph != kNone) out_.nodes.pop_back();
     frame.box = AddBox(frame.node, frame);
-    frame.inLeft = frame.node->listPadding;
-    frame.inRight = 0;
+    frame.inLeft = frame.node->listLeft;
+    frame.inRight = frame.node->listRight;
     if (paragraph == kNone) return;
     AddNode(Node::Kind::Paragraph, paragraph);
-    out_.paragraphs[paragraph].style = ParagraphStyleOf(frame.node, frame.inLeft, 0, false);
+    out_.paragraphs[paragraph].style = ParagraphStyleOf(frame.node, frame.inLeft, frame.inRight, false);
 }
 
 uint32_t BlockBuilder::AddNode(Node::Kind kind, size_t index) {
@@ -1279,6 +1282,7 @@ uint16_t BlockBuilder::ParagraphStyleOf(const StyleNode* node, float left, float
     style.keepNext = css.keepNext;
     style.breakBefore = css.breakBefore;
     style.preserve = node->preserve;
+    style.fromRight = css.fromRight;
     style.line = css.lineHeight;
     style.left = left;
     style.right = right;
@@ -1557,7 +1561,7 @@ void BlockBuilder::StartItem(const StyleNode* node) {
             definition.levels.pop_back();
         }
         if (numbered) own.start = ToInt(given, own.start);
-        own.indent = node->listPadding + (frame.hard ? 0 : frame.left + node->style.margin.left);
+        own.indent = node->style.fromRight ? 0 : node->listLeft + (frame.hard ? 0 : frame.left + node->style.margin.left);
         own.style = node->chars;
         definition.levels.push_back(std::move(own));
         list.definition = static_cast<uint32_t>(out_.lists.size());
@@ -1603,10 +1607,11 @@ void BlockBuilder::ShowTable(OpenTable& open) {
     Table table;
     table.automatic = true;
     table.align = style.autoLeft && style.autoRight ? Align::Center : style.autoLeft ? Align::Right : Align::Left;
+    table.fromRight = style.fromRight;
     if (!style.collapse && (Any(style.borders) || Any(style.padding))) {
         open.boxNode = AddBox(open.node, frame);
     } else {
-        table.indent = frame.left + style.margin.left;
+        table.indent = style.fromRight ? frame.right + style.margin.right : frame.left + style.margin.left;
         table.before = style.margin.top;
         table.after = style.margin.bottom;
     }

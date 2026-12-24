@@ -2,6 +2,7 @@
 list(APPEND RGUI_CORE_SOURCES
     doc/compose.cpp
     doc/css.cpp
+    doc/direction.cpp
     doc/docx_reader.cpp
     doc/docx_styles.cpp
     doc/epub_blocks.cpp
@@ -23,6 +24,7 @@ list(APPEND RGUI_CORE_SOURCES
 # Run once a build or for an opened file; the others read a character at a time on every keystroke.
 list(APPEND RGUI_SMALL_SOURCES
     doc/css.cpp
+    doc/direction.cpp
     doc/docx_styles.cpp
     doc/epub_reader.cpp
     doc/fonts.cpp

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace rgui::app {
@@ -49,6 +50,7 @@ private:
     void DrawLine(const doc::ChunkLayout& part, uint32_t partIndex, const doc::Line& line, float x, float y);
     void Marker(const doc::ChunkLayout& part, uint32_t partIndex, const doc::Line& line, float x, float baseline);
     void DrawObject(const doc::ChunkLayout& part, const doc::Span& span, float x, float baseline);
+    void FromRight(const doc::ChunkLayout& part, const doc::Span& span, float x, float baseline, uint32_t color);
     void Text(const doc::Typeface& face, std::string_view text, float size, float space, float x, float baseline, uint32_t color);
     void Flush();
     gfx::RectI Snap(float x, float y, float w, float h) const;
@@ -62,6 +64,7 @@ private:
     uint32_t color_ = 0;
     doc::TextPosition selectionBegin_, selectionEnd_;
     uint32_t selection_ = 0;                  // 0: nothing is selected
+    std::vector<std::pair<float, float>> stretches_;
 };
 
 } // namespace rgui::app

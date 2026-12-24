@@ -79,6 +79,7 @@ struct ParagraphStyle {
     bool widowControl = true;
     bool breakBefore = false;  // starts a page
     bool contextual = false;   // no `before` and `after` against a neighbour of the same `name`
+    bool fromRight = false;    // runs from the right: its first line's indent, marker and lines start there
     bool preserve = false;     // white space as written, no wrapping at the end of a line's spaces (<pre>)
     float line = 1;
     float left = 0;            // indents within the container
@@ -93,7 +94,7 @@ struct ParagraphStyle {
     bool operator==(const ParagraphStyle& o) const {
         return role == o.role && level == o.level && align == o.align && rule == o.rule && keepNext == o.keepNext &&
                keepLines == o.keepLines && widowControl == o.widowControl && breakBefore == o.breakBefore &&
-               contextual == o.contextual && name == o.name && preserve == o.preserve && line == o.line && left == o.left && right == o.right && first == o.first &&
+               contextual == o.contextual && name == o.name && fromRight == o.fromRight && preserve == o.preserve && line == o.line && left == o.left && right == o.right && first == o.first &&
                before == o.before && after == o.after && tabs == o.tabs && mark == o.mark;
     }
 };
@@ -227,9 +228,10 @@ struct Row {
 };
 struct Table {
     std::vector<float> columns;   // their widths; for `automatic`, only their number counts
-    float indent = 0;
+    float indent = 0;          // from the left, or where it runs from the right from there
     float before = 0;
     float after = 0;
+    bool fromRight = false;    // its first column is at the right
     bool automatic = false;    // widths from the content (CSS), at most the container's
     Align align = Align::Left;
 };

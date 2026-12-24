@@ -41,7 +41,9 @@ struct CssStyle {
     bool bold = false;
     bool italic = false;
     Color color = kBlack;
-    Align align = Align::Left;
+    Align align = Align::Left;       // `start` and `end` by the direction
+    int8_t logical = 1;              // whether it was one of those: 1 start, 2 end
+    bool fromRight = false;          // direction: rtl
     float lineHeight = 1.2f;         // times the font size
     float indent = 0;                // points
     WhiteSpace whiteSpace = WhiteSpace::Normal;

@@ -5,6 +5,7 @@
 // draws or measures inside one walks its characters through its typeface's advances.
 #pragma once
 
+#include "common/text_utils.h"
 #include "doc/flow.h"
 #include "doc/fonts.h"
 #include "doc/math.h"
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rgui::doc {
@@ -30,6 +32,10 @@ struct Span {
     uint16_t face = 0;         // Layout::faces
     uint32_t object = kNone;   // Chunk::objects
     uint32_t link = kNone;     // Chunk::links
+    // Text that runs from the right: its first character is the rightmost. What it shows, a character for each of its
+    // own in their order (joined letters, turned brackets), ChunkLayout::shown from here on.
+    bool fromRight = false;
+    uint32_t shown = 0;
 };
 
 struct Line {
@@ -44,6 +50,7 @@ struct Line {
     float height = 0;
     float baseline = 0;        // from its top
     float spare = 0;           // of its height, below its text: need not fit on the page
+    bool mixed = false;        // its spans are in the order they are seen in, not in that of the text
 };
 
 struct Rect {
@@ -123,6 +130,7 @@ struct ChunkLayout {
     std::vector<NoteMark> marks;           // by line
     std::vector<PlacedFormula> formulas;   // by object
     std::vector<ObjectText> texts;         // by object
+    std::string shown;                     // of spans from the right
     std::vector<uint32_t> listItems;       // the paragraphs with Paragraph::item: the n-th's label is the part's n-th
 
     const Formula* FormulaOf(uint32_t object) const;
@@ -210,6 +218,13 @@ private:
 
 // The text a span shows.
 std::string_view TextOf(const ChunkLayout& part, const Span& span);
+// Calls each(at, length, cp, advance) for the characters of a text span in the text's order, `cp` what is shown for
+// the one at `at`; until it returns false.
+template <class Each>
+void Walk(const ChunkLayout& part, const Span& span, const Typeface& face, Each&& each);
+// Where [begin, end) of the text is on `line`, stretches from left to right: calls each(from, to).
+void Stretches(const Layout& layout, const ChunkLayout& part, const Line& line, uint32_t begin, uint32_t end,
+               std::vector<std::pair<float, float>>& stretches);
 // The x of the text position `at` (a character's start, or the line's end) in `line`.
 float XOf(const Layout& layout, const ChunkLayout& part, const Line& line, uint32_t at);
 // The text position nearest to `x` in `line`, at a character's start or end; the position after an object or
@@ -217,5 +232,30 @@ float XOf(const Layout& layout, const ChunkLayout& part, const Line& line, uint3
 uint32_t PositionAt(const Layout& layout, const ChunkLayout& part, const Line& line, float x);
 // "12.", "iv)", "•": the marker of the list item `paragraph` of `chunk` with label `label`.
 std::string MarkerText(const Layout& layout, const Chunk& chunk, const Paragraph& paragraph, uint32_t label);
+
+template <class Each>
+void Walk(const ChunkLayout& part, const Span& span, const Typeface& face, Each&& each) {
+    const std::string_view text = part.chunk->text, shown = part.shown;
+    const auto decode = [](std::string_view from, size_t at, size_t& length) {
+        uint32_t cp = static_cast<unsigned char>(from[at]);
+        length = 1;
+        if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(from, at, cp, length)) cp = 0xFFFD;
+        return cp;
+    };
+    size_t other = span.shown;
+    for (uint32_t i = span.begin; i < span.end;) {
+        size_t length = 1;
+        uint32_t cp = decode(text, i, length);
+        const bool space = cp == ' ';
+        if (span.fromRight) {
+            size_t taken = 1;
+            cp = decode(shown, other, taken);
+            other += taken;
+        }
+        const float advance = face.Find(cp).advance * span.size + (space ? span.space : 0);
+        if (!each(i, static_cast<uint32_t>(length), cp, advance)) return;
+        i += static_cast<uint32_t>(length);
+    }
+}
 
 } // namespace rgui::doc
