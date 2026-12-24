@@ -258,6 +258,9 @@ RGUI_TEST("app.pageedit.enter") {
 RGUI_TEST("app.pageedit.erasing") {
     CHECK_EQ(Rig("abc\x01").Press(Key::Backspace).Page(), "ab|");
     CHECK_EQ(Rig("a\\*\x01" "b").Press(Key::Backspace).Markdown(), "ab");
+    // Inline code: the space at both its ends is not of it; a <code> element's text is read as Markdown.
+    CHECK_EQ(Rig("`` a \x01``").Type("b").Page(), "ab|");
+    CHECK_EQ(Rig("<code>a\x01</code> *b*").Type("*").Page(), "a*| b");
     // A sentence with a display formula in it stays one.
     CHECK_EQ(Rig("a $$x$$ b\x01 c").Type("d").Markdown(), "a $$x$$ bd c");
     CHECK_EQ(Rig("\x01" "a $$x$$ b").Type("!").Markdown(), "!a $$x$$ b");

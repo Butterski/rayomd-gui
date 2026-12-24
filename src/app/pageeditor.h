@@ -128,6 +128,7 @@ private:
 
     void TypeNow(std::string_view text);
     bool TypeStyled(std::string_view text);
+    bool GoesOn(size_t lineStart) const;
     bool AutoBlock(size_t at);
     // The Markdown that shows `text` at `at`; `back`: how many bytes before `at` it replaces, `behind`: how many
     // after it the caret is behind. Empty when the paragraph was written anew; false when the page has to be

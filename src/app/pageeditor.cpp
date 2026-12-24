@@ -878,6 +878,17 @@ bool Certain(std::string_view text, std::string_view before, std::string_view af
            !Blank(before.back()) && std::any_of(before.begin(), before.end(), [](char c) { return !Blank(c) && !Punctuation(c) && !Digit(c); });
 }
 
+// The same in inline code: nothing in it is syntax but its own marks, the space beside them, of which one at both
+// ends is none of the code's, and a cell's bar behind a backslash. In a <code> element all is syntax.
+bool CertainCode(std::string_view text, std::string_view before, std::string_view after) {
+    const size_t mark = before.rfind('`'), element = before.rfind("<code");
+    if (element != std::string_view::npos && (mark == std::string_view::npos || mark < element)) return std::none_of(text.begin(), text.end(), Punctuation);
+    if (text.find('`') != std::string_view::npos || before.empty() || after.empty()) return false;
+    const bool first = before.back() == '`', last = after[0] == '`';
+    if (((first || last) && AllBlank(text)) || (first && after[0] == ' ') || (last && before.back() == ' ')) return false;
+    return text[0] != '|' || before.back() != '\\';
+}
+
 // The Markdown that shows `text` at `at`, in place of the `back` bytes before it. False when the page has to
 // show the text as it is now first.
 bool PageEditor::Written(size_t at, std::string_view text, std::string& written, size_t& back, size_t& behind) {
@@ -892,11 +903,11 @@ bool PageEditor::Written(size_t at, std::string_view text, std::string& written,
         }
     }
     const std::string typed = written;
-    if (inCode_ && text.find('`') == std::string_view::npos) return true;
     size_t lineBegin = 0, lineEnd = 0;
     Around(at, lineBegin, lineEnd);
     if (lineBegin > at || lineEnd - lineBegin > kMaxChecked) return true;
     const std::string lineBefore = Copy(lineBegin, at), lineAfter = Copy(at, lineEnd);
+    if (inCode_ && CertainCode(text, lineBefore, lineAfter)) return true;
     if (obsidian_ && text.size() == 1 && !lineBefore.empty() && lineBefore.back() == text[0] && (text[0] == '=' || text[0] == '%' || text[0] == '[')) {
         written = Escaped(text[0]);
         return true;
@@ -912,7 +923,8 @@ bool PageEditor::Written(size_t at, std::string_view text, std::string& written,
                                            : Shown(before, inCell_) + std::string(text) + Shown(after, inCell_));
     const bool atx = known && p.style->role == doc::Role::Heading && p.prefix.find('#') != std::string::npos;
     const bool content = inCell_ || atx;   // no blocks in it
-    const bool below = known && lineBegin > p.begin, block = content || StartsBlock(lineBefore + lineAfter, below);
+    // An empty paragraph's line may lie right under another's.
+    const bool below = known && (!p.empty || p.item) ? lineBegin > p.begin : GoesOn(LineStart(at)), block = content || StartsBlock(lineBefore + lineAfter, below);
     const size_t line = before.size() - std::min(before.size(), lineBefore.size());   // where the line starts in it
     // A '-' alone is text, but below an item another one.
     const bool item = !block && (!known || BelowItem(p));
@@ -989,6 +1001,15 @@ bool PageEditor::Written(size_t at, std::string_view text, std::string& written,
     return true;
 }
 
+// Whether text on the line that starts at `lineStart` goes on from the one above.
+bool PageEditor::GoesOn(size_t lineStart) const {
+    if (lineStart == 0) return false;
+    const std::string above = Copy(LineStart(lineStart - 1), lineStart - 1);
+    const ui::markdown::LinePrefix item = ui::markdown::ParseLinePrefix(above);
+    const std::string_view text = std::string_view(above).substr(item.list ? item.markerEnd : item.quoteEnd);   // an item's text goes on too
+    return !AllBlank(text) && !StartsBlock(text);
+}
+
 // "# ", "- ", "1. ", "> " and "[ ] " typed at a paragraph's start make the block they mean.
 bool PageEditor::AutoBlock(size_t at) {
     if (inCode_ || inCell_) return false;
@@ -1006,13 +1027,7 @@ bool PageEditor::AutoBlock(size_t at) {
     while (lead < marker.size() && Blank(marker[lead])) lead++;
     marker.erase(0, lead);
     if (marker.empty() || marker.size() > 10) return false;
-    // Not on a line that goes on from the one above.
-    if (!prefix.list && lineStart > 0) {
-        const std::string above = Copy(LineStart(lineStart - 1), lineStart - 1);
-        const ui::markdown::LinePrefix item = ui::markdown::ParseLinePrefix(above);
-        const size_t text = item.list ? item.markerEnd : item.quoteEnd;   // an item's text goes on too
-        if (!AllBlank(std::string_view(above).substr(text)) && !StartsBlock(std::string_view(above).substr(text))) return false;
-    }
+    if (!prefix.list && GoesOn(lineStart)) return false;
     std::string block;
     const bool hashes = marker.size() <= 6 && marker.find_first_not_of('#') == std::string::npos;
     size_t digits = 0;
