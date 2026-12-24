@@ -287,7 +287,7 @@ INTERFACE(rgui_zwp_text_input_v3_interface, "zwp_text_input_v3", 1, text_input_r
 const rgui_wl_global_spec rgui_wl_global_specs[RGUI_WL_GLOBAL_COUNT] = {
     [RGUI_WL_GLOBAL_COMPOSITOR] = {&rgui_wl_compositor_interface, 4, 6, 1},
     [RGUI_WL_GLOBAL_SHM] = {&rgui_wl_shm_interface, 1, 1, 1},
-    [RGUI_WL_GLOBAL_SEAT] = {&rgui_wl_seat_interface, 5, 9, 1},
+    [RGUI_WL_GLOBAL_SEAT] = {&rgui_wl_seat_interface, 5, 9, 0},
     [RGUI_WL_GLOBAL_OUTPUT] = {&rgui_wl_output_interface, 2, 4, 0}, /* scale and done came in 2 */
     [RGUI_WL_GLOBAL_DATA_DEVICE_MANAGER] = {&rgui_wl_data_device_manager_interface, 1, 3, 0},
     [RGUI_WL_GLOBAL_XDG_WM_BASE] = {&rgui_xdg_wm_base_interface, 1, 6, 1},

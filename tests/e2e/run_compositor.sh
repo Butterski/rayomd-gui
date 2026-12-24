@@ -55,7 +55,10 @@ echo test > "$XDG_STATE_HOME/omarchy/current/theme.name"
 case $compositor in
 weston)
     socket=rgui-test
-    weston --backend=headless --socket=$socket --width=1600 --height=1000 --idle-time=0 --fake-seat \
+    # Weston 14 and newer make a seat on request; older ones refuse the option, and the app needs none.
+    seat=
+    if weston --help | grep -q -e --fake-seat; then seat=--fake-seat; fi
+    weston --backend=headless --socket=$socket --width=1600 --height=1000 --idle-time=0 $seat \
         >"$out/compositor.log" 2>&1 &
     compositor_pid=$!
     ;;
