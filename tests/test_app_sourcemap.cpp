@@ -103,6 +103,44 @@ RGUI_TEST("app.sourcemap") {
     }
 }
 
+// A deck ("marp: true"): its slides are pages of their size, each line on its slide, also as it is typed.
+RGUI_TEST("app.sourcemap_slides") {
+    std::string text = "---\nmarp: true\n---\n\n# One\n\ntext\n\n---\n\n## Two\n\n- a\n- b\n\n---\n\n## Three\n\n![bg left:40%](none.png)\n\nlast\n";
+    std::vector<TinyPdf::SourceBlock> laidOut;
+    TinyPdf::PdfOptions options;
+    options.sourceMap = &laidOut;
+    TinyPdf::BuildSession session;
+    std::string bytes, plain;
+    for (int typed = 0; typed < 3; typed++) {
+        CHECK(session.Build(text, options, bytes).Ok());
+        CHECK(TinyPdf::BuildPdf(text, options, plain).Ok());
+        CHECK(bytes == plain);
+        const auto pdf = rgui::pdf::PdfFile::Parse(bytes, nullptr);
+        CHECK(pdf != nullptr);
+        if (!pdf) return;
+        CHECK_EQ(pdf->PageCount(), 3);
+        std::vector<double> heights;
+        for (int i = 0; i < pdf->PageCount(); i++) {
+            const rgui::pdf::PdfRect box = pdf->PageMediaBox(i);
+            CHECK_NEAR(box.Width(), 960, 1e-6);
+            CHECK_NEAR(box.Height(), 540, 1e-6);
+            heights.push_back(box.Height());
+        }
+        const SourceMap map = SourceMap::FromEngine(laidOut, text, heights);
+        rgui::ui::TextBuffer buffer;
+        buffer.SetText(text);
+        const std::pair<const char*, int> places[] = {{"# One", 0}, {"text", 0}, {"## Two", 1}, {"- b", 1}, {"## Three", 2}, {"last", 2}};
+        for (const auto& place : places) {
+            const double line = static_cast<double>(buffer.LineOf(text.find(place.first))) + 0.5;
+            const double page = map.PageOfLine(buffer, line);
+            CHECK(page >= place.second && page < place.second + 1);
+            CHECK_NEAR(map.LineOfPage(buffer, page), line, 1e-6);
+        }
+        text.insert(text.find("last"), "x");
+        text.insert(text.find("text"), "\n");
+    }
+}
+
 // The byte offsets of the spans' lines over a long text: lines of 0 to 150 bytes (several in one
 // 64-byte block, one across many), blocks of one line and of many, a last one past the text's end.
 RGUI_TEST("app.sourcemap_offsets") {
