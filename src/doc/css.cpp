@@ -1557,7 +1557,7 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     style.variables = parent.variables;
     if (!winners.variables.empty()) {
         auto variables = std::make_shared<CssVariables>();
-        for (const Winner& own : winners.variables) variables->emplace_back(own.declaration->name, own.declaration->value.text);
+        for (const Winner& one : winners.variables) variables->emplace_back(one.declaration->name, one.declaration->value.text);
         if (parent.variables) {
             const size_t declared = variables->size();
             for (const auto& variable : *parent.variables) {

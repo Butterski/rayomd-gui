@@ -286,8 +286,9 @@ void Composer::MeasureObject(uint32_t run, const ComposeStyles::Font& font, floa
     case ObjectKind::Picture: {
         float w = object.width, h = object.height;
         if (object.percent > 0 && width < kUnbounded) {
-            h = w > 0 ? h * width * object.percent / w : 0;
-            w = width * object.percent;
+            const float share = width * object.percent / 100;
+            h = w > 0 ? h * share / w : 0;
+            w = share;
         }
         if (w <= 0 || h <= 0) {
             float ownWidth = 0, ownHeight = 0;

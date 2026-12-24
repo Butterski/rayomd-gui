@@ -797,7 +797,8 @@ RGUI_TEST("app.open_async") {
     w.Open(b.u8string());
     CHECK(h.WaitLoaded());
     CHECK_EQ(w.Doc().filePath, b.u8string());
-    CHECK_EQ(w.ShownStatus(), std::string());
+    // Nothing of the missing one; the preview may be there already.
+    CHECK(w.ShownStatus().empty() || w.ShownStatus().compare(0, 9, "Preview: ") == 0);
     CHECK(h.Settle());
 
     // A file that cannot be opened: the document stays, the status says why.

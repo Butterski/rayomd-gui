@@ -22,7 +22,9 @@ const text::FontIndex& Index() {
 // `markdown` as the EPUB view lays it out, in a sheet `width` wide.
 std::shared_ptr<const doc::Layout> SheetsOf(const std::string& markdown, float width = 552) {
     std::vector<TinyPdf::Internal::PackageEntry> entries;
-    CHECK(TinyPdf::Internal::BuildEpubEntries(markdown, {}, entries).Ok());
+    TinyPdf::PdfOptions options;
+    options.sourcePath = std::string(rgui::test::SourceDir()) + "/test.md";
+    CHECK(TinyPdf::Internal::BuildEpubEntries(markdown, options, entries).Ok());
     doc::Package package;
     for (auto& entry : entries) package.Add(entry.name, std::make_shared<const std::string>(entry.Bytes()));
     doc::EpubReader reader;
@@ -110,6 +112,17 @@ RGUI_TEST("doc.layout.items_by_line") {
         }
         CHECK_EQ(line, part->lines.size());
     }
+}
+
+RGUI_TEST("doc.layout.picture_sizes") {
+    const auto layout = SheetsOf("<img src=\"assets/rayomd.png\" width=\"30%\">\n\n<img src=\"assets/rayomd.png\" width=\"40\" height=\"80\">\n");
+    const std::vector<doc::Span>& spans = layout->parts[0]->spans;
+    CHECK_EQ(spans.size(), 2u);
+    if (spans.size() != 2) return;
+    CHECK_NEAR(spans[0].width, 480 * 0.3, 1e-2);
+    CHECK_NEAR(spans[0].x, 480 * 0.35, 1e-2);
+    CHECK_NEAR(spans[1].width, 30, 1e-2);
+    CHECK_NEAR(spans[1].size, 60, 1e-2);
 }
 
 RGUI_TEST("doc.layout.epub_lines") {
