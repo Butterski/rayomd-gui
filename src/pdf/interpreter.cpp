@@ -668,8 +668,9 @@ void Interpreter::TextOperator(std::string_view op, const Operands& ops, const P
             if (item.IsString()) {
                 ShowText(item.String());
             } else if (item.IsNumber() && Finite(item.Number())) {
-                const double tx = -item.Number() / 1000.0 * gs_.fontSize * gs_.hscale;
-                tm_ = Matrix::Translate(tx, 0).Multiply(tm_);
+                const double back = -item.Number() / 1000.0 * gs_.fontSize;
+                const bool down = gs_.font && gs_.font->Vertical();
+                tm_ = (down ? Matrix::Translate(0, back) : Matrix::Translate(back * gs_.hscale, 0)).Multiply(tm_);
             }
         }
     } else if (Is(op, "'")) {

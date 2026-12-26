@@ -3,6 +3,7 @@
 #pragma once
 
 #include "gfx/path.h"
+#include "pdf/code_table.h"
 #include "pdf/encodings.h"
 #include "text/fontindex.h"
 #include "text/glyphsource.h"
@@ -48,6 +49,35 @@ private:
     Letter letters_[257];  // by glyph number; none has number 0
     double slant_ = 0;
     uint32_t id_ = 0;
+};
+
+// The characters of a CIDSystemInfo /Ordering are Chinese, Japanese or Korean.
+bool IsCjk(std::string_view ordering);
+// The best of the system's faces for a style, for a font with the characters of `ordering` one that has
+// them where there is any. Nullptr when the system has none at all.
+const text::FontFace* FindFace(const FontStyle& style, std::string_view name, std::string_view ordering,
+                               const text::FontIndex& index);
+
+// A system face whose glyphs, under its own numbers, can be slanted and each be as wide as a PDF says.
+class ShapedFace final : public text::GlyphSource {
+public:
+    ShapedFace(const text::FontFace& face, bool slanted);
+
+    // Makes `glyph` as wide as `width`, in thousandths of an em, within bounds.
+    void Fit(uint16_t glyph, double width);
+    // Whether any glyph has another shape than the face's.
+    bool Shaped() const { return slant_ != 0 || !stretches_.Empty(); }
+    size_t Bytes() const { return sizeof(*this) + stretches_.Bytes(); }
+
+    uint32_t SourceId() const override { return id_; }
+    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override { return face_.GlyphPath(glyph, out); }
+    gfx::Matrix UnitsToEm(uint16_t glyph) const override;
+
+private:
+    const text::FontFace& face_;
+    double slant_ = 0;
+    CodeTable<float> stretches_{1};  // by glyph
+    uint32_t id_;
 };
 
 // How the codes of a font not embedded are drawn.

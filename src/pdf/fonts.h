@@ -7,9 +7,11 @@
 // - Those not embedded, the standard 14 fonts among them, are drawn with the system's faces
 //   (font_substitute.h), as wide as /Widths says, else as Adobe's metrics. An embedded program without
 //   /Widths has its own advances.
-// - Type0 fonts (font_cid.cpp) take two-byte codes (/Identity-H, /Identity-V), which are CIDs: glyph
-//   numbers, through /CIDToGIDMap where there is one, or what the charset of a CID-keyed CFF has;
-//   widths /W, /DW.
+// - Type0 fonts (font_cid.cpp) map codes to CIDs by /Identity-H, /Identity-V or a CMap in the file (cmap.h),
+//   on Identity at most. CIDs are glyph numbers, through /CIDToGIDMap where there is one, or what the
+//   charset of a CID-keyed CFF has; widths /W, /DW, downwards /W2, /DW2. Those not embedded show a system
+//   face by the code points of /ToUnicode, of the CMaps in Unicode (Uni*-UCS2-*, Uni*-UTF16-*) and
+//   90ms-RKSJ, of Adobe-Japan1, or of the glyph numbers that TrueType fonts have in common.
 // - Type 3 fonts (font_type3.cpp) name the streams of their glyphs.
 // Tables made as the font is read hold the glyph and the advance of every code; nothing is searched a letter.
 // Anything else is unsupported: its text is not drawn and the renderer reports font:<what>.

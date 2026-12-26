@@ -24,6 +24,8 @@ This product includes third-party material:
   xkbcommon-keysyms.h, under the MIT/X11 notice reproduced at the top of that file.
 - The Unicode tables in src/text/unicode_tables.inc, generated from the Unicode Character
   Database 16.0.0, under the Unicode License v3 reproduced at the top of that file.
+- The Shift-JIS table in src/pdf/cp932.inc, generated from CP932.TXT 2.01 of the Unicode Consortium's
+  mapping files, under the Unicode License v3 reproduced at the top of that file.
 - The glyph names, encodings and font metrics in src/pdf/glyph_names.inc, generated from
   - the Adobe Glyph List, the Adobe Glyph List for New Fonts and the ITC Zapf Dingbats Glyph List
     (https://github.com/adobe-type-tools/agl-aglfn, commit 4036a9c), Copyright 2002-2019 Adobe,

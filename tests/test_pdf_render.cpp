@@ -2,6 +2,7 @@
 // The preview renderer on hand-written content streams and on the engine's PDFs.
 #include "runner.h"
 
+#include "font_testing.h"
 #include "pdf_testing.h"
 
 #include "common/file_io.h"
@@ -375,15 +376,28 @@ RGUI_TEST("pdf.render_font_widths") {
     const std::string others = PagePdf("", "<< >>", 100, 100,
                                        {"<< /Type /Font /Subtype /Type3 >>",
                                         "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>",
-                                        "<< /Type /Font /Subtype /Type0 /Encoding /UniJIS-UCS2-H /DescendantFonts [] >>",
+                                        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [] >>",
                                         "<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>"});
     const auto other = PdfFile::Parse(others, nullptr);
     CHECK(other != nullptr);
     if (!other) return;
     CHECK(rgui::pdf::LoadFont(*other, other->Object(5), nullptr, work)->Unsupported() == "font:Type3");
     CHECK(rgui::pdf::LoadFont(*other, other->Object(6), nullptr, work)->Unsupported() == "font:no-substitute:Symbol");
-    CHECK(rgui::pdf::LoadFont(*other, other->Object(7), nullptr, work)->Unsupported() == "font:Type0-encoding");
+    CHECK(rgui::pdf::LoadFont(*other, other->Object(7), nullptr, work)->Unsupported() == "font:Type0");
     CHECK(rgui::pdf::LoadFont(*other, other->Object(8), nullptr, work)->Unsupported() == "font:no-substitute:Arial");
+}
+
+RGUI_TEST("pdf.render_text_downwards") {
+    // Glyph 5 is a box 500 wide and 700 high, its origin 500 left of the pen and 880 below it; each glyph
+    // goes an em down, and a number of TJ another half of one.
+    const std::string fonts = "<< /Font << /F1 5 0 R >> >>";
+    const std::vector<std::string> objects = {
+        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-V /DescendantFonts [6 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor << /FontFile2 7 0 R >> >>", Stream(rgui::fonttest::TrueType(8, {}))};
+    const Image image = Render(PagePdf("BT /F1 20 Tf 50 90 Td [<0005> 500 <0005>] TJ ET", fonts, 100, 100, objects), 100);
+    for (const int y : {15, 26, 45, 56}) CHECK(Near(At(image, 41, y), {0, 0, 0}) && Near(At(image, 48, y), {0, 0, 0}));
+    for (const int y : {12, 29, 35, 42, 59}) CHECK(Near(At(image, 45, y), {255, 255, 255}));
+    CHECK(Near(At(image, 38, 20), {255, 255, 255}) && Near(At(image, 52, 20), {255, 255, 255}));
 }
 
 RGUI_TEST("pdf.render_forms") {

@@ -23,7 +23,8 @@ std::shared_ptr<const PdfFont> UnsupportedFont(std::string what);
 // dictionary, `entry` what led to it.
 std::shared_ptr<const PdfFont> LoadSimpleFont(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index,
                                               PageWork& work);
-std::shared_ptr<const PdfFont> LoadCompositeFont(const PdfFile& file, const PdfValue& dict, PageWork& work);
+std::shared_ptr<const PdfFont> LoadCompositeFont(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index,
+                                                 PageWork& work);
 std::shared_ptr<const PdfFont> LoadType3Font(const PdfFile& file, const PdfValue& dict, const PdfValue& entry,
                                              PageWork& work);
 

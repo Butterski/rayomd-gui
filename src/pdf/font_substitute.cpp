@@ -67,6 +67,22 @@ constexpr const char* kSymbol[] = {"Standard Symbols PS", "Liberation Serif", "T
                                    "Segoe UI Symbol"};
 constexpr const char* kDingbats[] = {"D050000L", "DejaVu Sans", "Noto Sans Symbols2", "Noto Sans Symbols", "Segoe UI Symbol"};
 
+// Those for the characters of an ordering, with serifs and without.
+constexpr struct {
+    std::string_view ordering;
+    const char* serif[4];
+    const char* sans[5];
+} kCjk[] = {
+    {"Japan1", {"Noto Serif CJK JP", "IPAexMincho", "Yu Mincho", "MS Mincho"},
+     {"Noto Sans CJK JP", "IPAexGothic", "Yu Gothic", "MS Gothic", "Droid Sans Fallback"}},
+    {"GB1", {"Noto Serif CJK SC", "SimSun", "AR PL UMing CN", "STSong"},
+     {"Noto Sans CJK SC", "Microsoft YaHei", "WenQuanYi Zen Hei", "WenQuanYi Micro Hei", "Droid Sans Fallback"}},
+    {"CNS1", {"Noto Serif CJK TC", "PMingLiU", "MingLiU", "AR PL UMing TW"},
+     {"Noto Sans CJK TC", "Microsoft JhengHei", "WenQuanYi Zen Hei", "WenQuanYi Micro Hei", "Droid Sans Fallback"}},
+    {"Korea1", {"Noto Serif CJK KR", "Batang", "NanumMyeongjo", "UnBatang"},
+     {"Noto Sans CJK KR", "Malgun Gothic", "NanumGothic", "UnDotum", "Droid Sans Fallback"}},
+};
+
 struct FamilyList {
     const char* const* begin;
     size_t size;
@@ -135,6 +151,16 @@ const text::FontFace* OwnFace(std::string_view name, const FontStyle& style, con
     return nullptr;
 }
 
+// Hands the faces of `families` in a style to `use` until it returns true; whether it did.
+template <class Use>
+bool ForEachOf(const FamilyList& families, const FontStyle& style, const text::FontIndex& index, const Use& use) {
+    for (size_t i = 0; i < families.size; i++) {
+        const text::FontEntry* const entry = index.Find(families.begin[i], style.bold ? 700 : 400, style.italic);
+        if (const text::FontFace* face = entry ? OpenSystemFace(*entry) : nullptr; face && use(*face)) return true;
+    }
+    return false;
+}
+
 // Hands the system's faces for a style to `use`, the best first, until it returns true.
 template <class Use>
 void ForEachFace(const FontStyle& style, std::string_view name, const text::FontIndex& index, const Use& use) {
@@ -147,14 +173,60 @@ void ForEachFace(const FontStyle& style, std::string_view name, const text::Font
         if (const text::FontFace* face = OpenWindowsStandardFace(style); face && use(*face)) return;
     }
 #endif
-    const FamilyList families = FamiliesFor(style.family);
-    for (size_t i = 0; i < families.size; i++) {
-        const text::FontEntry* const entry = index.Find(families.begin[i], style.bold ? 700 : 400, style.italic);
-        if (const text::FontFace* face = entry ? OpenSystemFace(*entry) : nullptr; face && use(*face)) return;
-    }
+    ForEachOf(FamiliesFor(style.family), style, index, use);
+}
+
+// The slant of Helvetica Oblique, 12 degrees.
+constexpr double kSlant = 0.2126;
+
+// How much wider than in `face` a glyph is to be, for `width` thousandths of an em, within bounds. 1 for
+// what is close, or is of no width.
+float StretchFor(double natural, double width) {
+    constexpr double kClose = 0.02, kNarrowest = 0.5, kWidest = 1.5;
+    const double stretch = natural > 0 && width > 0 ? width / natural : 1;
+    return stretch > 1 - kClose && stretch < 1 + kClose ? 1.0f : static_cast<float>(std::clamp(stretch, kNarrowest, kWidest));
+}
+
+// The advance of a glyph in thousandths of an em.
+double NaturalWidth(const text::FontFace& face, uint16_t glyph) {
+    return 1000.0 * face.AdvanceWidth(glyph) / face.UnitsPerEm();
 }
 
 } // namespace
+
+bool IsCjk(std::string_view ordering) {
+    return std::any_of(std::begin(kCjk), std::end(kCjk), [&](const auto& of) { return of.ordering == ordering; });
+}
+
+const text::FontFace* FindFace(const FontStyle& style, std::string_view name, std::string_view ordering,
+                               const text::FontIndex& index) {
+    const text::FontFace* found = nullptr;
+    const auto use = [&](const text::FontFace& face) {
+        found = &face;
+        return true;
+    };
+    for (const auto& of : kCjk) {
+        if (of.ordering != ordering) continue;
+        if (const text::FontFace* own = OwnFace(name, style, index)) return own;
+        const bool serif = style.family == Family::Serif ||
+                           HasAny(Folded(name), {"ming", "song", "mincho", "myeongjo", "batang", "ryumin", "kozmin"});
+        if (serif && ForEachOf({of.serif, std::size(of.serif)}, style, index, use)) return found;
+        if (ForEachOf({of.sans, std::size(of.sans)}, style, index, use)) return found;
+    }
+    ForEachFace(style, name, index, use);
+    return found;
+}
+
+ShapedFace::ShapedFace(const text::FontFace& face, bool slanted)
+    : face_(face), slant_(slanted ? kSlant : 0), id_(text::NewGlyphSourceId()) {}
+
+void ShapedFace::Fit(uint16_t glyph, double width) {
+    if (const float stretch = StretchFor(NaturalWidth(face_, glyph), width); stretch != 1) stretches_.At(glyph) = stretch;
+}
+
+gfx::Matrix ShapedFace::UnitsToEm(uint16_t glyph) const {
+    return face_.UnitsToEm(glyph).Multiply({static_cast<double>(stretches_.Of(glyph)), 0, slant_, 1, 0, 0});
+}
 
 FontStyle StyleOf(std::string_view name, int64_t flags) {
     constexpr int64_t kFixedPitch = 1, kSerifs = 2, kItalic = 64, kForceBold = 1 << 18;
@@ -211,10 +283,6 @@ gfx::Matrix SubstituteOutlines::UnitsToEm(uint16_t glyph) const {
 
 bool Substitution::Find(const FontStyle& style, std::string_view name, const text::FontIndex* index, const CodeNames& names,
                         double (&widths)[256]) {
-    // Letters this much off the width asked for are left as they are, others stretched within bounds.
-    constexpr double kClose = 0.02, kNarrowest = 0.5, kWidest = 1.5;
-    // The slant of Helvetica Oblique, 12 degrees.
-    constexpr double kSlant = 0.2126;
     if (!index) return false;
     uint32_t codePoints[256];
     size_t missing = 0;
@@ -236,12 +304,10 @@ bool Substitution::Find(const FontStyle& style, std::string_view name, const tex
             letter.face = &face;
             missing--;
             shape = shape || &face != first;
-            const double natural = 1000.0 * face.AdvanceWidth(letter.glyph) / face.UnitsPerEm();
+            const double natural = NaturalWidth(face, letter.glyph);
             if (widths[code] < 0) widths[code] = natural;
-            const double stretch = natural > 0 && widths[code] > 0 ? widths[code] / natural : 1;
-            if (stretch > 1 - kClose && stretch < 1 + kClose) continue;
-            letter.stretch = static_cast<float>(std::clamp(stretch, kNarrowest, kWidest));
-            shape = true;
+            letter.stretch = StretchFor(natural, widths[code]);
+            shape = shape || letter.stretch != 1;
         }
         return oneFace || missing == 0;
     });

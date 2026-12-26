@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 list(APPEND RGUI_CORE_SOURCES
     pdf/approx.cpp
+    pdf/cmap.cpp
     pdf/colorspace.cpp
     pdf/content.cpp
     pdf/encodings.cpp
@@ -22,6 +23,7 @@ list(APPEND RGUI_CORE_SOURCES
 
 # Read once a page or a font; their loops are the kernels'.
 list(APPEND RGUI_SMALL_SOURCES
+    pdf/cmap.cpp
     pdf/encodings.cpp
     pdf/filters.cpp
     pdf/font_substitute.cpp

@@ -175,6 +175,18 @@ void PdfFonts() {
     Write("pdf_font", "type1", embedded("/Subtype /Type1 " + differences, "FontFile", Type1()));
     Write("pdf_font", "type1-hex", embedded("/Subtype /Type1", "FontFile", Type1(Type1Form::Hex)));
     Write("pdf_font", "type1-pfb", embedded("/Subtype /MMType1", "FontFile", Type1(Type1Form::Pfb)));
+    const auto composite = [&stream](const std::string& entries, const std::string& cidFont, const std::string& bytes) {
+        return "<< /Type /Font /Subtype /Type0 /DescendantFonts [3 0 R] " + entries + " >>\nendobj" + stream("", bytes) +
+               "\nendobj<< /Type /Font /BaseFont /Arial " + cidFont + " >>";
+    };
+    const std::string cmap = "/WMode 1 def /Identity-V usecmap 2 begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange "
+                             "1 begincidchar <41> 7 endcidchar 1 begincidrange <8140> <8142> 100 endcidrange "
+                             "1 beginbfrange <20> <21> [<0041> <D83DDE00>] endbfrange";
+    Write("pdf_font", "cmap", composite("/Encoding 2 0 R", "/Subtype /CIDFontType2 /DW2 [800 -900] /W2 [2 [-500 1 2] 3 9 -7 8 9]", cmap));
+    Write("pdf_font", "tounicode", composite("/Encoding /Identity-H /ToUnicode 2 0 R", "/Subtype /CIDFontType2 /W [32 [200]]", cmap));
+    Write("pdf_font", "utf16", composite("/Encoding /UniJIS-UTF16-V", "/Subtype /CIDFontType0 /W [1 95 500]", ""));
+    Write("pdf_font", "shift-jis", composite("/Encoding /90ms-RKSJ-H", "/Subtype /CIDFontType0 /W [231 389 500]", ""));
+    Write("pdf_font", "japan1", composite("/Encoding /Identity-H", "/Subtype /CIDFontType0 /CIDSystemInfo << /Ordering (Japan1) >>", ""));
     Write("pdf_font", "type3", "<< /Type /Font /Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 65 /Widths [50 60] /Encoding "
           "<< /Differences [65 /a /b] >> /CharProcs << /b 2 0 R /a 2 0 R >> >>\nendobj" + stream("", "0 0 9 9 re f"));
     Write("pdf_font", "helvetica", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>");

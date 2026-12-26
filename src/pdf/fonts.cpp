@@ -97,7 +97,7 @@ std::shared_ptr<const PdfFont> LoadFont(const PdfFile& file, const PdfValue& fon
     const PdfValue& dict = file.Resolve(font);
     if (!dict.IsDict()) return UnsupportedFont("font:missing");
     const std::string_view subtype = file.Get(dict, "Subtype").Name();
-    if (subtype == "Type0") return LoadCompositeFont(file, dict, work);
+    if (subtype == "Type0") return LoadCompositeFont(file, dict, index, work);
     if (subtype == "Type1" || subtype == "MMType1" || subtype == "TrueType") return LoadSimpleFont(file, dict, index, work);
     if (subtype == "Type3") return LoadType3Font(file, dict, font, work);
     return UnsupportedFont("font:" + std::string(subtype.empty() ? std::string_view("?") : subtype));
