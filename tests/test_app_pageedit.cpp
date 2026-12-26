@@ -368,4 +368,8 @@ RGUI_TEST("app.pageedit.keeps") {
     Rig fast("\x01" + figure);
     fast.page.Key(Key::Enter, 0, nullptr, 600);
     CHECK_EQ(fast.TypeFast("ab").Markdown(), "\n\nab\n\n" + figure);
+    // Enter in an empty last line leaves the code, and the keys behind it are for the paragraph below.
+    Rig code("```\nab\n\x01\n```");
+    code.page.Key(Key::Enter, 0, nullptr, 600);
+    CHECK_EQ(code.TypeFast("[x").Markdown(), "```\nab\n```\n\n[x");
 }

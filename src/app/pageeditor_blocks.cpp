@@ -273,6 +273,7 @@ void PageEditor::SetNow(Block block) {
     // A '-' alone would be the next item.
     if (!final.item && inside.size() > container.size()) KeepDash(LineEnd(to), false, edits);
     Apply(std::move(edits), from + std::min(caret, text.size()));
+    inCode_ = inCodeBlock_ = block == Block::Code;   // for the keys that wait
 }
 
 // Moves the list items of the selection, with what is in them, one level in or out.

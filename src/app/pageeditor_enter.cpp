@@ -241,6 +241,7 @@ void PageEditor::EnterNow(bool soft) {
             const std::string opened = "\n" + TrimmedEnd(container) + "\n" + container;
             if (fenced) Apply({{above.end, gone, ""}, {after, 0, opened}}, after - gone + opened.size());
             else Apply({{above.end, line - above.end, opened}}, above.end + opened.size());
+            inCode_ = inCodeBlock_ = false;   // keys that wait are for the empty paragraph (GhostOf)
             return;
         }
         if (OpenCode()) return;
