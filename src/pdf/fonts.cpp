@@ -27,11 +27,11 @@ std::shared_ptr<const PdfFont> UnsupportedFont(std::string what) {
     return std::make_shared<Undrawn>(std::move(what));
 }
 
-std::shared_ptr<const std::string> ReadFontStream(const PdfFile& file, const PdfValue& stream, PageWork& work,
-                                                  std::string& what) {
+std::shared_ptr<const std::string> ReadFontStream(const PdfFile& file, const PdfValue& stream, size_t limit,
+                                                  PageWork& work, std::string& what) {
     DecodedStream decoded;
-    std::string reason;
-    if (!DecodeStream(file, stream, kMaxFontBytes, work, decoded, &reason)) {
+    std::string reason = "budget";
+    if (!PayLookups(file.Resolve(stream), work) || !DecodeStream(file, stream, limit, work, decoded, &reason)) {
         what = "font:" + reason;
         return nullptr;
     }
@@ -45,11 +45,17 @@ std::shared_ptr<const std::string> ReadFontStream(const PdfFile& file, const Pdf
     return std::make_shared<const std::string>(decoded.data.bytes);
 }
 
-double FontProgram::Advance(uint16_t glyph) const {
+double FontProgram::Advance(uint16_t glyph, PageWork& work) const {
     double units = 0;
     if (kind == Kind::TrueType) units = face.AdvanceWidth(glyph);
-    else if (kind == Kind::Cff ? !cff.Advance(glyph, units) : !type1.Advance(glyph, units)) return 0;
+    else if (kind == Kind::Cff ? !cff.Advance(glyph, units, &work) : !type1.Advance(glyph, units, &work)) return 0;
     return 1000 * units * Outlines().UnitsToEm(glyph).a;
+}
+
+bool PayLookups(const PdfValue& dict, PageWork& work) {
+    // A dozen keys.
+    constexpr uint64_t kEntryUnits = 64;
+    return work.Decode(dict.Entries().size() * kEntryUnits);
 }
 
 std::string_view NameOf(const PdfFile& file, const PdfValue& font) {
@@ -59,11 +65,12 @@ std::string_view NameOf(const PdfFile& file, const PdfValue& font) {
 }
 
 const PdfValue& ProgramStream(const PdfFile& file, const PdfValue& descriptor) {
-    for (const std::string_view key : {"FontFile2", "FontFile3"}) {
-        const PdfValue& stream = file.Get(descriptor, key);
-        if (!stream.IsNull()) return stream;
+    static const PdfValue kNone{};
+    for (const std::string_view key : {"FontFile2", "FontFile3", "FontFile"}) {
+        const PdfValue* const entry = file.Resolve(descriptor).Find(key);
+        if (entry && !file.Resolve(*entry).IsNull()) return *entry;
     }
-    return file.Get(descriptor, "FontFile");
+    return kNone;
 }
 
 std::shared_ptr<const FontProgram> ReadFontProgram(const PdfFile& file, const PdfValue& stream, PageWork& work,
@@ -73,7 +80,7 @@ std::shared_ptr<const FontProgram> ReadFontProgram(const PdfFile& file, const Pd
         if (auto found = cache->FindProgram(key)) return found;
     }
     auto program = std::make_shared<FontProgram>();
-    program->bytes = ReadFontStream(file, stream, work, what);
+    program->bytes = ReadFontStream(file, stream, kMaxFontBytes, work, what);
     if (!program->bytes) return nullptr;
     const std::string_view bytes = *program->bytes;
     const uint8_t* const data = reinterpret_cast<const uint8_t*>(bytes.data());
@@ -106,7 +113,8 @@ std::shared_ptr<const PdfFont> LoadFont(const PdfFile& file, const PdfValue& fon
     if (!work.Decode(kFontUnits)) return UnsupportedFont("font:budget");
     const PdfValue& dict = file.Resolve(font);
     if (!dict.IsDict()) return UnsupportedFont("font:missing");
-    const std::string_view subtype = file.Get(dict, "Subtype").Name();
+    if (!PayLookups(dict, work)) return UnsupportedFont("font:budget");
+    const std::string_view subtype = file.Get(dict, "Subtype").Name().substr(0, kMaxName);
     if (subtype == "Type0") return LoadCompositeFont(file, dict, index, work, cache);
     if (subtype == "Type1" || subtype == "MMType1" || subtype == "TrueType") {
         return LoadSimpleFont(file, dict, index, work, cache);

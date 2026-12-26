@@ -28,6 +28,10 @@ std::shared_ptr<const PdfFont> LoadCompositeFont(const PdfFile& file, const PdfV
 std::shared_ptr<const PdfFont> LoadType3Font(const PdfFile& file, const PdfValue& dict, const PdfValue& entry,
                                              PageWork& work);
 
+// Pays for looking keys up in `dict`, which goes through its entries for each: fonts share dictionaries, and a
+// file may make one as long as it likes. False when `work` ran out.
+bool PayLookups(const PdfValue& dict, PageWork& work);
+
 // The name in a font's /BaseFont, without a subset's tag, no longer than a
 // PostScript name may be; empty for none.
 std::string_view NameOf(const PdfFile& file, const PdfValue& font);
@@ -47,11 +51,11 @@ void ReadEncoding(const PdfFile& file, const PdfValue& dict, const BaseEncoding*
 // The advances from /Widths; false without it. Codes it leaves out have `missing`.
 bool ReadWidths(const PdfFile& file, const PdfValue& dict, double missing, double (&widths)[256]);
 
-// The decoded bytes of a font program or a map, held apart from the file; copying them is paid to
-// `work` too, so it bounds what a page's fonts hold together. nullptr, with `what` set, when the
-// stream is missing or cannot be decoded.
-std::shared_ptr<const std::string> ReadFontStream(const PdfFile& file, const PdfValue& stream, PageWork& work,
-                                                  std::string& what);
+// The decoded bytes of a font program or a map, at most `limit` (filters.h) of them, held apart from the
+// file; copying them is paid to `work` too, so it bounds what a page's fonts hold together. nullptr, with
+// `what` set, when the stream is missing or cannot be decoded.
+std::shared_ptr<const std::string> ReadFontStream(const PdfFile& file, const PdfValue& stream, size_t limit,
+                                                  PageWork& work, std::string& what);
 
 // An embedded font program and the bytes it reads.
 struct FontProgram {
@@ -67,12 +71,14 @@ struct FontProgram {
         if (kind == Kind::TrueType) return face;
         return kind == Kind::Cff ? static_cast<const text::GlyphSource&>(cff) : type1;
     }
-    // The program's own advance of `glyph`, in thousandths of an em; 0 for a glyph it does not have.
-    double Advance(uint16_t glyph) const;
+    // The program's own advance of `glyph`, in thousandths of an em; 0 for a glyph it does not have. A
+    // charstring may be long before it tells, so reading it is paid to `work`.
+    double Advance(uint16_t glyph, PageWork& work) const;
     size_t Bytes() const { return sizeof(*this) + bytes->capacity() + cff.TableBytes() + type1.TableBytes(); }
 };
 
-// The stream of a font descriptor's FontFile, FontFile2 or FontFile3; null for a font not embedded.
+// The entry FontFile, FontFile2 or FontFile3 of a font descriptor, unresolved, as the file knows the hash of
+// an object and not of its value; null for a font not embedded.
 const PdfValue& ProgramStream(const PdfFile& file, const PdfValue& descriptor);
 
 // The program in `stream`. Its first bytes say what it is, not its keys: files mix those up. nullptr,

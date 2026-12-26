@@ -4,6 +4,7 @@ list(APPEND RGUI_CORE_SOURCES
     pdf/cmap.cpp
     pdf/colorspace.cpp
     pdf/content.cpp
+    pdf/eexec.cpp
     pdf/encodings.cpp
     pdf/filters.cpp
     pdf/font_cid.cpp

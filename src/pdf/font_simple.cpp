@@ -31,7 +31,7 @@ void ReadEncoding(const PdfFile& file, const PdfValue& dict, const BaseEncoding*
     if (!out.own) {
         for (size_t code = 0; code < 256; code++) out.names[code] = NameIn(base, static_cast<uint8_t>(code));
     }
-    if (!encoding.IsDict()) return;
+    if (!encoding.IsDict() || !PayLookups(encoding, work)) return;
     // [code /name /name ... code /name ...]
     const auto differences = file.Get(encoding, "Differences").Array();
     if (!work.Decode(differences.size() * kNameUnits)) return;
@@ -41,7 +41,8 @@ void ReadEncoding(const PdfFile& file, const PdfValue& dict, const BaseEncoding*
         if (value.IsNumber()) {
             code = std::clamp<int64_t>(value.Int(256), 0, 256);
         } else if (value.IsName() && code < 256) {
-            out.names[code++] = FindName(value.Name());
+            // One too long is a name that nothing has.
+            out.names[code++] = FindName(value.Name().size() <= kMaxName ? value.Name() : ".notdef");
             out.declared = true;
         }
     }
@@ -101,8 +102,11 @@ void OfferPostNames(const text::FontFace& face, PageWork& work, NameMatcher& wan
     }
     if (u16(0) != 2 || post.size() < 34) return;
     // The number of the name of each glyph, then the names past the Macintosh ones, each after its length.
-    constexpr size_t kIndexes = 34, kMacNames = 258;
+    constexpr size_t kIndexes = 34;
+    // What finding one of these names takes.
+    constexpr uint64_t kIndexUnits = 8;
     const size_t count = std::min<size_t>(u16(32), (post.size() - kIndexes) / 2);
+    if (!work.Decode(count * kIndexUnits)) return;
     std::vector<std::string_view> names;
     names.reserve(count);
     for (size_t at = kIndexes + 2 * count; at < post.size() && names.size() < count; at += 1u + u8(at)) {
@@ -110,8 +114,9 @@ void OfferPostNames(const text::FontFace& face, PageWork& work, NameMatcher& wan
     }
     for (size_t glyph = 1; glyph < std::min<size_t>(count, face.GlyphCount()) && wanted.Wanting(); glyph++) {
         const uint16_t name = u16(kIndexes + 2 * glyph);
-        if (name < kMacNames) wanted.Offer(MacGlyphName(name).text, static_cast<uint16_t>(glyph));
-        else if (name - kMacNames < names.size()) wanted.Offer(names[name - kMacNames], static_cast<uint16_t>(glyph));
+        const size_t own = size_t(name) - kMacGlyphNames;
+        if (name < kMacGlyphNames) wanted.Offer(MacGlyphName(name).text, static_cast<uint16_t>(glyph));
+        else if (own < names.size()) wanted.Offer(names[own], static_cast<uint16_t>(glyph));
     }
 }
 
@@ -192,7 +197,7 @@ private:
                     PageWork& work);
 
     uint16_t glyphs_[256] = {};
-    double widths_[256];
+    double widths_[256] = {};
     const text::GlyphSource* outlines_ = nullptr;           // of one of the next two, or a system face
     std::shared_ptr<const FontProgram> program_;
     std::shared_ptr<const SubstituteOutlines> substitute_;
@@ -226,6 +231,10 @@ void SimpleFont::Substitute(const PdfFile& file, const PdfValue& dict, int64_t f
 void SimpleFont::Read(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index, PageWork& work,
                       FontCache* cache) {
     const PdfValue& descriptor = file.Get(dict, "FontDescriptor");
+    if (!PayLookups(descriptor, work)) {
+        what_ = "font:budget";
+        return;
+    }
     const int64_t flags = file.Get(descriptor, "Flags").Int(0);
     double missing = 0;
     file.Number(file.Get(descriptor, "MissingWidth"), missing);
@@ -247,7 +256,7 @@ void SimpleFont::Read(const PdfFile& file, const PdfValue& dict, const text::Fon
             else MapType1(program_->type1, encoding, work, glyphs_);
         }
         if (!widths) {
-            for (size_t code = 0; code < 256; code++) widths_[code] = program_->Advance(glyphs_[code]);
+            for (size_t code = 0; code < 256 && work.Poll(); code++) widths_[code] = program_->Advance(glyphs_[code], work);
         }
     }
     for (double& width : widths_) width = std::max(width, 0.0);

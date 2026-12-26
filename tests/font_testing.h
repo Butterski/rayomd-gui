@@ -146,9 +146,9 @@ inline std::string Type1C() {
 }
 
 // `text` in the cipher of Type 1 fonts, after `skip` bytes that say nothing.
-inline std::string Encrypted(std::string_view text, uint16_t key, int skip = 4) {
+inline std::string Encrypted(std::string_view text, uint16_t key, int skip = 4, char random = 'x') {
     std::string out;
-    for (const char c : std::string(static_cast<size_t>(skip), 'x') + std::string(text)) {
+    for (const char c : std::string(static_cast<size_t>(skip), random) + std::string(text)) {
         const uint8_t cipher = static_cast<uint8_t>(static_cast<uint8_t>(c) ^ key >> 8);
         key = static_cast<uint16_t>((cipher + key) * 52845u + 22719u);
         out += static_cast<char>(cipher);

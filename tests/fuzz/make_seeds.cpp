@@ -175,6 +175,9 @@ void PdfFonts() {
     Write("pdf_font", "type0", "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [3 0 R] >>\nendobj<< /Length " +
           std::to_string(trueType.size()) + " >>\nstream\n" + trueType + "\nendstream\nendobj<< /Type /Font /Subtype /CIDFontType2 " +
           "/FontDescriptor << /FontFile2 2 0 R >> /W [1 [500 600] 200 300 7] /DW 250 >>");
+    Write("pdf_font", "gid-map", "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [3 0 R] >>\nendobj" +
+          stream("", trueType) + "\nendobj<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor << /FontFile2 2 0 R >> " +
+          "/CIDToGIDMap 4 0 R /W [1 2] >>\nendobj" + stream("", std::string("\0\1\0", 3)));
     Write("pdf_font", "type1", embedded("/Subtype /Type1 " + differences, "FontFile", Type1()));
     Write("pdf_font", "type1-hex", embedded("/Subtype /Type1", "FontFile", Type1(Type1Form::Hex)));
     Write("pdf_font", "type1-pfb", embedded("/Subtype /MMType1", "FontFile", Type1(Type1Form::Pfb)));

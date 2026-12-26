@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "pdf/font_type1.h"
 
+#include "pdf/eexec.h"
 #include "pdf/numeric.h"
 #include "pdf/syntax.h"
 
@@ -13,27 +14,6 @@ namespace {
 constexpr int kMaxStack = 48;
 constexpr int kMaxSubrDepth = 10;
 constexpr size_t kMaxGlyphs = 65535;
-
-// The cipher of eexec and of charstrings (section 7.1), a byte at a time.
-class Cipher {
-public:
-    static constexpr uint16_t kEexec = 55665, kCharstring = 4330;
-
-    explicit Cipher(uint16_t key) : key_(key) {}
-    uint8_t Decrypt(uint8_t c) {
-        const uint8_t plain = static_cast<uint8_t>(c ^ key_ >> 8);
-        key_ = static_cast<uint16_t>((c + key_) * 52845u + 22719u);
-        return plain;
-    }
-
-private:
-    uint16_t key_;
-};
-
-int HexDigit(char c) {
-    const int letter = (c | 0x20) - 'a';
-    return c >= '0' && c <= '9' ? c - '0' : letter >= 0 && letter < 6 ? letter + 10 : -1;
-}
 
 // Hands the parts of a PFB file, up to its end mark, or the whole of another one to `use`.
 template <class Use>
@@ -51,6 +31,15 @@ void ForEachSegment(std::string_view data, const Use& use) {
 
 bool IsSpace(char c) {
     return syntax::IsWhite(static_cast<unsigned char>(c));
+}
+
+// What may stand between "eexec" and the encrypted bytes, the first of which is none of these (section 7.2).
+bool IsBlank(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+int HexDigit(char c) {
+    return syntax::HexDigit(static_cast<unsigned char>(c));
 }
 
 // Reads what precedes a charstring, "index length RD " or "length RD ": `count` numbers from `at`, a word
@@ -176,7 +165,7 @@ bool Type1Interpreter::Execute(std::string_view code, int depth) {
     if (depth > kMaxSubrDepth || code.size() > left_ || !text::PayGlyphBytes(budget_, code.size())) return false;
     left_ -= code.size();
     size_t at = 0;
-    Cipher cipher(Cipher::kCharstring);
+    Type1Cipher cipher(Type1Cipher::kCharstring);
     const auto next = [&] {
         const uint8_t c = static_cast<uint8_t>(code[at++]);
         return font_.skip_ < 0 ? c : cipher.Decrypt(c);
@@ -311,7 +300,7 @@ bool Type1Interpreter::Escape(uint8_t op) {
 
 // arg1 ... argn n number callothersubr. 0 to 2 are flex, a curve drawn as two; 3, new hints, gives the
 // subroutine back that sets them; those of multiple master fonts (14 to 18) blend, and the
-// first of their arguments are the font's own shape.
+// first of their arguments are the first master's.
 bool Type1Interpreter::CallOther() {
     if (count_ < 2) return false;
     const double number = stack_[count_ - 1], n = stack_[count_ - 2];
@@ -366,7 +355,6 @@ bool Type1Outlines::Open(std::string_view data, PageWork& work) {
     if (!work.Decode(data.size() * kByteUnits)) return false;
     // The clear text ends with "eexec"; the encrypted bytes follow, in hexadecimal or as they are.
     std::string_view clear;
-    Cipher cipher(Cipher::kEexec);
     bool encrypted = false, begun = false, hex = false;
     int high = -1;
     private_.reserve(data.size());
@@ -379,22 +367,27 @@ bool Type1Outlines::Open(std::string_view data, PageWork& work) {
             part.remove_prefix(end + 5);
         }
         if (!begun) {
-            while (!part.empty() && IsSpace(part[0])) part.remove_prefix(1);
+            while (!part.empty() && IsBlank(part[0])) part.remove_prefix(1);
             if (part.empty()) return;
             begun = true;
             hex = part.size() >= 4 && std::all_of(part.begin(), part.begin() + 4, [](char c) { return HexDigit(c) >= 0; });
         }
         if (!hex) {
-            for (const char c : part) private_.push_back(static_cast<char>(cipher.Decrypt(static_cast<uint8_t>(c))));
+            private_.append(part);
             return;
         }
+        size_t at = private_.size();
+        private_.resize(at + part.size() / 2 + 1);
         for (const char c : part) {
             const int digit = HexDigit(c);
             if (digit < 0) continue;
-            if (high >= 0) private_.push_back(static_cast<char>(cipher.Decrypt(static_cast<uint8_t>(high << 4 | digit))));
+            if (high >= 0) private_[at++] = static_cast<char>(high << 4 | digit);
             high = high < 0 ? digit : -1;
         }
+        private_.resize(at);
     });
+    private_.shrink_to_fit();
+    UndoCipher(reinterpret_cast<uint8_t*>(private_.data()), private_.size(), Type1Cipher::kEexec);
     ReadClearText(clear);
     ReadPrivate();
     if (glyphs_.size() < 2) return false;
@@ -406,26 +399,38 @@ bool Type1Outlines::Open(std::string_view data, PageWork& work) {
     return !work.Stopped();
 }
 
-// /FontMatrix [a b c d e f], and /Encoding: StandardEncoding or "dup code /name put" for each code.
+// /FontMatrix [a b c d e f], and /Encoding: StandardEncoding
+// or "dup code /name put" for each code.
 void Type1Outlines::ReadClearText(std::string_view text) {
     PdfArena arena;
     syntax::Builder builder(arena);
     syntax::Cursor cursor;
-    cursor.data = text;
     PdfValue value;
-    constexpr std::string_view kMatrix = "/FontMatrix", kEncoding = "/Encoding";
-    if (const size_t at = text.find(kMatrix); at != std::string_view::npos) {
-        cursor.pos = at + kMatrix.size();
-        syntax::SkipSpace(cursor);
-        if (syntax::ParseValue(cursor, syntax::Mode::Content, 0, builder, value) && value.Array().size() == 6) {
-            const auto v = [&](size_t i) { return Within(value.Array()[i].Number(), -1e6, 1e6); };
-            const gfx::Matrix m{v(0), v(1), v(2), v(3), v(4), v(5)};
-            gfx::Matrix inverse;
-            if (m.Invert(inverse)) matrix_ = m;
+    // The array after a key, of which there are few numbers: a list of millions is not read.
+    const auto readArray = [&](std::string_view key) {
+        constexpr size_t kArrayBytes = 512;
+        // Procedures before it may name the key as well.
+        constexpr int kMentions = 8;
+        size_t at = text.find(key);
+        for (int i = 0; i < kMentions && at != std::string_view::npos; i++, at = text.find(key, at + 1)) {
+            cursor.pos = at + key.size();
+            cursor.data = text.substr(0, cursor.pos + kArrayBytes);
+            syntax::SkipSpace(cursor);
+            if (syntax::ParseValue(cursor, syntax::Mode::Content, 0, builder, value) &&
+                value.IsArray()) return value.Array();
         }
+        return PdfSpan<PdfValue>();
+    };
+    if (const auto numbers = readArray("/FontMatrix"); numbers.size() == 6) {
+        const auto v = [&](size_t i) { return Within(numbers[i].Number(), -1e6, 1e6); };
+        const gfx::Matrix m{v(0), v(1), v(2), v(3), v(4), v(5)};
+        gfx::Matrix inverse;
+        if (m.Invert(inverse)) matrix_ = m;
     }
+    constexpr std::string_view kEncoding = "/Encoding";
     const size_t at = text.find(kEncoding);
     if (at == std::string_view::npos) return;
+    cursor.data = text;
     cursor.pos = at + kEncoding.size();
     syntax::SkipSpace(cursor);
     if (syntax::ReadToken(cursor) == "StandardEncoding") {
@@ -503,8 +508,8 @@ bool Type1Outlines::GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* b
     return false;
 }
 
-bool Type1Outlines::Advance(uint16_t glyph, double& width) const {
-    Type1Interpreter interpreter(*this, nullptr, nullptr);
+bool Type1Outlines::Advance(uint16_t glyph, double& width, gfx::WorkBudget* budget) const {
+    Type1Interpreter interpreter(*this, nullptr, budget);
     if (!interpreter.Run(glyph)) return false;
     width = interpreter.Width();
     return true;

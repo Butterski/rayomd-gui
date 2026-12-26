@@ -29,7 +29,8 @@ enum class BaseEncoding : uint8_t { Standard, MacRoman, WinAnsi, MacExpert, Symb
 GlyphName NameIn(BaseEncoding encoding, uint8_t code);
 // `text`, numbered when the tables have it (a binary search).
 GlyphName FindName(std::string_view text);
-// Name `index` of the 258 that a TrueType 'post' table does not spell out; empty from there on.
+// Name `index` of those that a TrueType 'post' table does not spell out; empty from kMacGlyphNames on.
+constexpr uint16_t kMacGlyphNames = 258;
 GlyphName MacGlyphName(uint16_t index);
 // The standard string `sid` of CFF fonts; empty from text::kCffStandardStringCount on.
 GlyphName CffStandardString(uint16_t sid);

@@ -28,8 +28,8 @@ public:
     // that stands for several code points maps to none. `base` is the CMap that usecmap names, a view of
     // `data`; empty for none.
     bool Read(std::string_view data, PageWork& work, std::string_view& base);
-    // Maps every code of two bytes that has no mapping to itself.
-    void AddIdentity();
+    // Maps every code of two bytes that has no mapping to itself; false when `work` ran out.
+    bool AddIdentity(PageWork& work);
 
     // The code at `at`, which moves past it, as long as its first byte says: false at the end, a partial
     // code included.

@@ -3,6 +3,7 @@
 // program, or codes to code points and those to a face of the system.
 #include "pdf/cmap.h"
 #include "pdf/code_table.h"
+#include "pdf/filters.h"
 #include "pdf/font_parts.h"
 #include "pdf/font_substitute.h"
 
@@ -165,9 +166,10 @@ public:
 
 private:
     void ReadWidths(const PdfFile& file, const PdfValue& cidFont, PageWork& work);
-    // Both return what the renderer is to report, empty for nothing.
+    // These return what the renderer is to report, empty for nothing.
     std::string ReadGlyphs(const PdfFile& file, const PdfValue& dict, const PdfValue& cidFont, const text::FontIndex* index,
                            PageWork& work, FontCache* cache);
+    std::string ReadCMap(const PdfFile& file, const PdfValue& stream, PageWork& work);
     std::string ReadProgram(const PdfFile& file, const PdfValue& cidFont, const PdfValue& stream, PageWork& work,
                             FontCache* cache);
     std::string Substitute(const PdfFile& file, const PdfValue& dict, const PdfValue& cidFont,
@@ -222,7 +224,7 @@ std::string CidFont::ReadProgram(const PdfFile& file, const PdfValue& cidFont, c
     if (!file.Get(cidFont, "Subtype").IsName("CIDFontType2")) {
         charset_ = program_->kind == FontProgram::Kind::Cff && program_->cff.IsCidKeyed();
     } else if (const PdfValue& map = file.Get(cidFont, "CIDToGIDMap"); map.IsStream()) {
-        cidToGid_ = ReadFontStream(file, map, work, what);
+        cidToGid_ = ReadFontStream(file, map, kMaxTableBytes, work, what);
     }
     return what;
 }
@@ -234,14 +236,15 @@ std::string CidFont::Substitute(const PdfFile& file, const PdfValue& dict, const
     // Finding a face and looking up some ten thousand characters in its cmap.
     constexpr uint64_t kLetterUnits = 40;
     const std::string_view name = NameOf(file, cidFont);
-    const std::string_view ordering = predefined ? predefined->ordering
-                                                 : file.Get(file.Get(cidFont, "CIDSystemInfo"), "Ordering").String();
+    const PdfValue& info = file.Get(cidFont, "CIDSystemInfo");
+    if (!PayLookups(info, work)) return "font:budget";
+    const std::string_view ordering = predefined ? predefined->ordering : file.Get(info, "Ordering").String();
     CMap unicode;
     const PdfValue& map = file.Get(dict, "ToUnicode");
     const bool mapped = !predefined && map.IsStream();
     if (mapped) {
         std::string what;
-        const auto bytes = ReadFontStream(file, map, work, what);
+        const auto bytes = ReadFontStream(file, map, kMaxTableBytes, work, what);
         std::string_view base;
         if (!bytes || !unicode.Read(*bytes, work, base)) return what.empty() ? "font:budget" : what;
     } else if (cids_ || (!predefined && ordering != "Japan1" &&
@@ -260,35 +263,43 @@ std::string CidFont::Substitute(const PdfFile& file, const PdfValue& dict, const
         return glyph;
     };
     if (predefined) {
-        // Their widths are by CIDs, of which only those of Latin letters matter: others are an em wide.
+        // Their metrics are by CIDs, of which only those of Latin letters matter: others are an em wide.
         CodeTable<double> widths(widths_.Of(static_cast<uint32_t>(kCids)));
+        CodeTable<Downwards> downwards;
+        const auto take = [&](uint32_t code, uint32_t cid) {
+            widths.At(code) = widths_.Of(cid);
+            if (const Downwards& own = downwards_.Of(cid); own.given) downwards.At(code) = own;
+        };
         if (predefined->codes == PredefinedCMap::Codes::ShiftJis) {
             constexpr uint32_t kKatakanaCid = 327;
-            for (uint32_t code = 0xA1; code <= 0xDF; code++) widths.At(code) = widths_.Of(kKatakanaCid + code - 0xA1);
+            for (uint32_t code = 0xA1; code <= 0xDF; code++) take(code, kKatakanaCid + code - 0xA1);
             for (uint32_t code = 0x20; code < kCids; code++) {
                 show(code, ShiftJisCodePoint(code));
                 if (code == 0xFF) code = 0x80FF;
             }
         } else {
+            const bool pairs = predefined->codes == PredefinedCMap::Codes::Utf16;
+            const uint32_t end = pairs ? CodeTable<uint16_t>::kCodes : static_cast<uint32_t>(kCids);
             uint64_t pages[text::FontFace::kCodePageWords] = {};
             face->CodePages(pages);
-            for (uint32_t code = 0; code < CodeTable<uint16_t>::kCodes; code++) {
+            for (uint32_t code = 0; code < end; code++) {
                 if ((code & 255) == 0 && (pages[code >> 14] >> (code >> 8 & 63) & 1) == 0) code += 255;
                 else show(code, code);
             }
         }
         for (uint32_t code = 0x20; code <= 0x7E; code++) {
-            widths.At(code) = widths_.Of(predefined->firstCid + code - 0x20);
+            take(code, predefined->firstCid + code - 0x20);
             shaped->Fit(letters_.Of(code), widths.Of(code));
         }
         widths_ = std::move(widths);
+        downwards_ = std::move(downwards);
     } else if (!mapped && ordering == "Japan1") {
         ForEachJapanCid([&](uint32_t cid, uint32_t codePoint) {
             const uint16_t glyph = show(cid, codePoint);
             if (glyph != 0 && codePoint < 0x7F) shaped->Fit(glyph, widths_.Of(cid));
         });
     } else {
-        for (uint32_t code = 0; code < kCids; code++) {
+        for (uint32_t code = 0; code < (mapped ? static_cast<uint32_t>(kCids) : kMacGlyphNames); code++) {
             const uint32_t codePoint = mapped ? unicode.Of(code) : CodePointOf(MacGlyphName(static_cast<uint16_t>(code)));
             if (const uint16_t glyph = show(code, codePoint)) shaped->Fit(glyph, widths_.Of(cids_ ? cmap_->Of(code) : code));
         }
@@ -308,38 +319,48 @@ void CidFont::Read(const PdfFile& file, const PdfValue& dict, const PdfValue& ci
     if (!what_.empty()) source_ = nullptr;
 }
 
+// The CMap in the file that parts the codes and gives their CIDs.
+std::string CidFont::ReadCMap(const PdfFile& file, const PdfValue& stream, PageWork& work) {
+    std::string what;
+    const auto bytes = ReadFontStream(file, stream, kMaxTableBytes, work, what);
+    if (!bytes) return what;
+    auto cmap = std::make_shared<CMap>();
+    std::string_view base;
+    if (!cmap->Read(*bytes, work, base)) return "font:budget";
+    const bool identity = base == "Identity-H" || base == "Identity-V";
+    if (identity && !cmap->AddIdentity(work)) return "font:budget";
+    cids_ = true;
+    vertical_ = cmap->vertical || base == "Identity-V";
+    cmap_ = std::move(cmap);
+    // Another CMap than Identity beneath it would need that one's tables.
+    return base.empty() || identity ? "" : "font:cmap";
+}
+
 std::string CidFont::ReadGlyphs(const PdfFile& file, const PdfValue& dict, const PdfValue& cidFont,
                                 const text::FontIndex* index, PageWork& work, FontCache* cache) {
-    const PdfValue& program = ProgramStream(file, file.Get(cidFont, "FontDescriptor"));
+    const PdfValue& descriptor = file.Get(cidFont, "FontDescriptor");
+    if (!PayLookups(cidFont, work) || !PayLookups(descriptor, work)) return "font:budget";
+    const PdfValue& program = ProgramStream(file, descriptor);
     const PdfValue& encoding = file.Get(dict, "Encoding");
     PredefinedCMap predefined;
     bool isPredefined = false;
+    std::string what;
     if (encoding.IsStream()) {
-        std::string what;
-        const auto bytes = ReadFontStream(file, encoding, work, what);
-        if (!bytes) return what;
-        auto cmap = std::make_shared<CMap>();
-        std::string_view base;
-        if (!cmap->Read(*bytes, work, base)) return "font:budget";
-        // Another CMap than Identity beneath it would need that one's tables.
-        if (!base.empty() && base != "Identity-H" && base != "Identity-V") return "font:cmap";
-        if (!base.empty()) cmap->AddIdentity();
-        cids_ = true;
-        vertical_ = cmap->vertical || base == "Identity-V";
-        cmap_ = std::move(cmap);
+        what = ReadCMap(file, encoding, work);
     } else if (encoding.IsName("Identity-H") || encoding.IsName("Identity-V")) {
         vertical_ = encoding.IsName("Identity-V");
     } else {
         isPredefined = ReadPredefined(encoding.Name(), predefined);
         vertical_ = predefined.vertical;
-        if (!isPredefined || !program.IsNull()) {
-            ReadWidths(file, cidFont, work);
-            return "font:cmap";
+        if (isPredefined && program.IsNull()) {
+            using Codes = PredefinedCMap::Codes;
+            cmap_ = predefined.codes == Codes::ShiftJis ? CMap::ShiftJis() : CMap::Unicode(predefined.codes == Codes::Utf16);
+        } else {
+            what = "font:cmap";
         }
-        using Codes = PredefinedCMap::Codes;
-        cmap_ = predefined.codes == Codes::ShiftJis ? CMap::ShiftJis() : CMap::Unicode(predefined.codes == Codes::Utf16);
     }
     ReadWidths(file, cidFont, work);
+    if (!what.empty()) return what;
     return program.IsNull() ? Substitute(file, dict, cidFont, isPredefined ? &predefined : nullptr, index, work)
                             : ReadProgram(file, cidFont, program, work, cache);
 }

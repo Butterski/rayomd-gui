@@ -399,7 +399,9 @@ CharMap ReadCharMap(const uint8_t* data, uint32_t at, uint32_t end) {
 CharMap FontFace::FindCharMap(uint16_t platform, int encoding) const {
     if (cmap_.length < 4) return {};
     const uint8_t* const cmap = data_ + cmap_.offset;
-    const size_t records = std::min<size_t>(U16(cmap + 2), (cmap_.length - 4) / 8);
+    // Fonts have a handful; each font over a program goes through them again.
+    constexpr size_t kMaxRecords = 256;
+    const size_t records = std::min({size_t(U16(cmap + 2)), size_t(cmap_.length - 4) / 8, kMaxRecords});
     for (size_t i = 0; i < records; i++) {
         const uint8_t* const record = cmap + 4 + i * 8;
         if (U16(record) != platform || (encoding >= 0 && U16(record + 2) != encoding)) continue;

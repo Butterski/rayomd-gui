@@ -17,6 +17,7 @@ int FuzzPdfFont(const uint8_t* data, size_t size) {
     if (!file) return 0;
     pdf::PageWork work;
     work.decode = uint64_t(1) << 26;
+    work.geometry = uint64_t(1) << 20;
     const auto font = pdf::LoadFont(*file, file->Object(1), &index, work);
     if (!font) Fail("no font at all");
     if (font->Source() && !font->Unsupported().empty()) Fail("an unsupported font with outlines");
@@ -29,7 +30,7 @@ int FuzzPdfFont(const uint8_t* data, size_t size) {
     for (size_t before = at; font->Next(text, at, glyph); before = at) {
         if (at <= before || at > text.size()) Fail("a code that takes no bytes");
         if (!font->Source() || !glyph.shown || drawn++ > 48) continue;
-        font->Source()->GlyphPath(glyph.glyph, path);
+        font->Source()->GlyphPath(glyph.glyph, path, &work);
         const gfx::Matrix m = font->Source()->UnitsToEm(glyph.glyph);
         if (m.a - m.a != 0 || m.b - m.b != 0 || m.c - m.c != 0 || m.d - m.d != 0) Fail("a glyph's matrix");
     }

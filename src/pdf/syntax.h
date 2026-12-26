@@ -32,6 +32,11 @@ inline constexpr ByteClasses kByteClasses;
 inline bool IsWhite(unsigned char c) { return (kByteClasses.of[c] & ByteClasses::kWhite) != 0; }
 inline bool IsDelimiter(unsigned char c) { return (kByteClasses.of[c] & ByteClasses::kDelimiter) != 0; }
 inline bool IsRegular(unsigned char c) { return kByteClasses.of[c] == 0; }
+// The value of a hexadecimal digit; -1 for another byte.
+inline int HexDigit(unsigned char c) {
+    const int letter = (c | 0x20) - 'a';
+    return c >= '0' && c <= '9' ? c - '0' : letter >= 0 && letter < 6 ? letter + 10 : -1;
+}
 // The first byte of a number: a digit, a sign or a decimal point.
 inline bool StartsNumber(unsigned char c) { return (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'; }
 

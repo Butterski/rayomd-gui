@@ -586,8 +586,8 @@ bool CffOutlines::Outline(uint16_t glyph, gfx::Path& out, const gfx::Matrix& m, 
     return Draw(glyph, &out, m, advance, false, budget);
 }
 
-bool CffOutlines::Advance(uint16_t glyph, double& width) const {
-    return Draw(glyph, nullptr, gfx::Matrix(), &width, false, nullptr);
+bool CffOutlines::Advance(uint16_t glyph, double& width, gfx::WorkBudget* budget) const {
+    return Draw(glyph, nullptr, gfx::Matrix(), &width, false, budget);
 }
 
 bool CffOutlines::GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget) const {

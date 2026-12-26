@@ -82,10 +82,13 @@ std::shared_ptr<const CMap> CMap::ShiftJis() {
     return map;
 }
 
-void CMap::AddIdentity() {
-    for (uint32_t code = 0; code < 0x10000; code++) {
+bool CMap::AddIdentity(PageWork& work) {
+    constexpr uint32_t kTwoByteCodes = 0x10000;
+    if (!work.Decode(kTwoByteCodes * kCodeUnits)) return false;
+    for (uint32_t code = 0; code < kTwoByteCodes; code++) {
         if (uint32_t& to = map_.At(code); to == 0) to = code;
     }
+    return true;
 }
 
 bool CMap::Read(std::string_view data, PageWork& work, std::string_view& base) {
@@ -101,13 +104,13 @@ bool CMap::Read(std::string_view data, PageWork& work, std::string_view& base) {
     PdfValue values[3];
     size_t count = 0;
     while (syntax::SkipSpace(cursor), !cursor.AtEnd()) {
+        if (!work.Poll()) return false;
         const size_t start = cursor.pos;
         PdfValue value;
         if (!syntax::ParseValue(cursor, syntax::Mode::Content, 0, builder, value)) {
-            // A keyword, or what is no value at all.
-            cursor.pos = start;
-            const std::string_view keyword = syntax::ReadToken(cursor);
-            if (keyword.empty()) cursor.pos = start + 1;
+            // A keyword, or what is no value: passed over as far as it was read, so that no byte is read twice.
+            cursor.pos = std::max(cursor.pos, start + 1);
+            const std::string_view keyword = data.substr(start, cursor.pos - start);
             if (keyword == "usecmap" && count > 0 && values[count - 1].IsName()) {
                 // The name is read again: the arena's copy does not last.
                 const size_t slash = data.rfind('/', start);

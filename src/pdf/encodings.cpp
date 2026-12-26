@@ -81,7 +81,8 @@ GlyphName FindName(std::string_view text) {
 }
 
 GlyphName MacGlyphName(uint16_t index) {
-    return index < std::size(kMacGlyphOrder) ? NameAt(kMacGlyphOrder[index]) : GlyphName();
+    static_assert(std::size(kMacGlyphOrder) == kMacGlyphNames);
+    return index < kMacGlyphNames ? NameAt(kMacGlyphOrder[index]) : GlyphName();
 }
 
 GlyphName CffStandardString(uint16_t sid) {

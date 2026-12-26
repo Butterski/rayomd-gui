@@ -74,7 +74,7 @@ public:
         gfx::WorkBudget* budget = nullptr) const;
     // The advance width in charstring units: nominalWidthX plus the charstring's width operand,
     // or defaultWidthX without one. The charstring is read up to it; false when it is malformed there.
-    bool Advance(uint16_t glyph, double& width) const;
+    bool Advance(uint16_t glyph, double& width, gfx::WorkBudget* budget = nullptr) const;
 
     // What it holds beside the font's bytes, itself not counted.
     size_t TableBytes() const { return charset_.Bytes() + fds_.size() * sizeof(FdInfo); }

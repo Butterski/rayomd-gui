@@ -35,10 +35,10 @@ public:
     // The name that the program's own encoding gives `code`; empty for none.
     std::string_view Encoding(uint8_t code) const { return encoding_[code]; }
     // The advance in the font's units; false for a malformed glyph.
-    bool Advance(uint16_t glyph, double& width) const;
+    bool Advance(uint16_t glyph, double& width, gfx::WorkBudget* budget = nullptr) const;
     // What it holds beside `data`, itself not counted.
     size_t TableBytes() const {
-        return private_.size() + glyphs_.size() * sizeof(Glyph) + subrs_.size() * sizeof(std::string_view);
+        return private_.capacity() + glyphs_.capacity() * sizeof(Glyph) + subrs_.capacity() * sizeof(std::string_view);
     }
 
     uint32_t SourceId() const override { return id_; }
