@@ -299,8 +299,9 @@ bool Type1Interpreter::Escape(uint8_t op) {
 }
 
 // arg1 ... argn n number callothersubr. 0 to 2 are flex, a curve drawn as two; 3, new hints, gives the
-// subroutine back that sets them; those of multiple master fonts (14 to 18) blend, and the
-// first of their arguments are the first master's.
+// subroutine back that sets them; those of multiple master fonts (14 to 18) blend k values: the
+// first master's, then for each what every other master adds to it, which counts as much as /WeightVector says.
+// Without weights the first master is shown.
 bool Type1Interpreter::CallOther() {
     if (count_ < 2) return false;
     const double number = stack_[count_ - 1], n = stack_[count_ - 2];
@@ -308,7 +309,7 @@ bool Type1Interpreter::CallOther() {
     if (!(n >= 0 && n <= count_)) return false;
     int results = static_cast<int>(n);
     count_ -= results;
-    const double* const arguments = stack_ + count_;
+    double* const arguments = stack_ + count_;
     if (number == 1) {
         Begin();
         flex_ = true;
@@ -325,10 +326,17 @@ bool Type1Interpreter::CallOther() {
         }
     } else if (number >= 14 && number <= 18) {
         constexpr int kBlended[] = {1, 2, 3, 4, 6};
-        results = std::min(results, kBlended[static_cast<int>(number) - 14]);
+        const int blended = kBlended[static_cast<int>(number) - 14], others = font_.otherMasters_;
+        if (others > 0 && results != blended * (others + 1)) return false;
+        results = std::min(results, blended);
+        for (int i = 0; i < results; i++) {
+            const double* const deltas = arguments + blended + i * others;
+            for (int m = 0; m < others; m++) arguments[i] += font_.weights_[m] * deltas[m];
+        }
     }
     resultCount_ = results;
-    std::copy(arguments, arguments + results, results_);
+    // Both ways between the stacks turn the order round, so pop gives the first result first.
+    std::reverse_copy(arguments, arguments + results, results_);
     return true;
 }
 
@@ -399,7 +407,7 @@ bool Type1Outlines::Open(std::string_view data, PageWork& work) {
     return !work.Stopped();
 }
 
-// /FontMatrix [a b c d e f], and /Encoding: StandardEncoding
+// /FontMatrix [a b c d e f], /WeightVector [w1 w2 ...] of a multiple master font, and /Encoding: StandardEncoding
 // or "dup code /name put" for each code.
 void Type1Outlines::ReadClearText(std::string_view text) {
     PdfArena arena;
@@ -426,6 +434,10 @@ void Type1Outlines::ReadClearText(std::string_view text) {
         const gfx::Matrix m{v(0), v(1), v(2), v(3), v(4), v(5)};
         gfx::Matrix inverse;
         if (m.Invert(inverse)) matrix_ = m;
+    }
+    if (const auto numbers = readArray("/WeightVector"); numbers.size() > 1 && numbers.size() <= std::size(weights_) + 1) {
+        otherMasters_ = static_cast<int>(numbers.size()) - 1;
+        for (size_t i = 1; i < numbers.size(); i++) weights_[i - 1] = Within(numbers[i].Number(), -10, 10);
     }
     constexpr std::string_view kEncoding = "/Encoding";
     const size_t at = text.find(kEncoding);

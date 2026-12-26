@@ -61,6 +61,8 @@ private:
     std::string_view encoding_[256];
     uint16_t standard_[256] = {};          // the glyphs by the codes of the Standard encoding, for accented letters
     int skip_ = 4;                         // the random bytes before each charstring; -1: they are not encrypted
+    int otherMasters_ = 0;                 // of a multiple master font, whose own shape is a blend of them all
+    double weights_[15] = {};              // how much each but the first counts
     gfx::Matrix matrix_{0.001, 0, 0, 0.001, 0, 0};
     uint32_t id_ = 0;
 };

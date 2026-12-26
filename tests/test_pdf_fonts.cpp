@@ -749,6 +749,17 @@ RGUI_TEST("pdf.font_type1_operators") {
         const rgui::gfx::RectF b = f.Box(1);
         return std::vector<double>{b.x, b.y, b.Right(), b.Bottom(), f.Of(1).width};
     };
+    // The same of a multiple master font whose clear text has `head`.
+    const auto blended = [&](const std::string& head, const std::vector<int>& items,
+                             std::vector<int> whole = {10, 700, 1013}) {
+        whole.insert(whole.end(), items.begin(), items.end());
+        whole.insert(whole.end(), {kClose, kEnd});
+        std::string program = rgui::fonttest::Type1Of(whole, {}, 4);
+        program.insert(3, head);
+        const Loaded f = Load("/Subtype /MMType1", "/FontFile 7 0 R", program);
+        const rgui::gfx::RectF b = f.Box(1);
+        return std::vector<double>{b.x, b.y, b.Right(), b.Bottom(), f.Of(1).width};
+    };
     const auto is = [](const std::vector<double>& got, std::initializer_list<double> wanted) {
         size_t i = 0;
         for (const double v : wanted) CHECK_NEAR(got[i++], v, 0.01);
@@ -768,7 +779,17 @@ RGUI_TEST("pdf.font_type1_operators") {
     is(box({0, 9, 1001, 0, 9, 1003, 1, 2, 3, 4, 5, 6, 1201, 0, 0, kMove, 1, 1, 3, kOther, kPop, kCall, 30, kH, 40, kV},
            {{99, kH, kReturn}, {0, 9, 1001, kReturn}}), {10, 0, 40, 40});
     // Multiple masters: of what they blend the first is the font's own shape.
-    is(box({0, 0, kMove, 30, 40, 7, 7, 4, 15, kOther, kPop, kPop, 1005, 5, kH}), {10, 0, 55, 30});
+    is(box({0, 0, kMove, 30, 40, 7, 7, 4, 15, kOther, kPop, kPop, 1005, 5, kH}), {10, 0, 45, 40});
+    // With weights every master counts: 30 + 0.5 x 8 - 0.25 x 4 to the right, 40 + 0.5 x 20 + 0.25 x 40 up.
+    const std::vector<int> blend = {0, 0, kMove, 30, 40, 8, -4, 20, 40, 6, 15, kOther, kPop, kPop, 1005, 5, kH};
+    is(blended("/WeightVector {pop} def /WeightVector [0.25 0.5 0.25] def\n", blend), {10, 0, 48, 60});
+    // One value, the advance among them, of two masters.
+    is(blended("/WeightVector [0.5 0.5] def\n", {30, 20, 2, 14, kOther, kPop, kH, 7, kV},
+               {10, 700, 100, 2, 14, kOther, kPop, kHsbw}),
+       {10, 0, 50, 7, 750});
+    // Not as many values as the masters have, or more masters than fonts have.
+    is(blended("/WeightVector [0.5 0.5] def\n", blend), {0, 0, 0, 0});
+    is(blended("/WeightVector [1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1] def\n", blend), {10, 0, 45, 40});
     // sbw: a bearing in both directions.
     is(box({3, 4, 600, 0, kSbw}), {3, 4, 33, 44, 600});
     // The random bytes before charstrings: another number of them, and none that are not enciphered.
