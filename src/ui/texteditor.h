@@ -14,6 +14,7 @@
 #include "ui/textwrap.h"
 #include "ui/ui.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -71,6 +72,9 @@ public:
     // On by default. Off, the highlighter holds nothing and rows draw as they did without it.
     void SetSyntaxColors(bool on);
     bool SyntaxColors() const { return syntaxColors_; }
+    // Emoji as pictures (Context::SetEmoji draws them): each takes the cells of its first character, and the caret, the
+    // pointer and deleting go over all of its characters at once. Off by default.
+    void SetEmoji(bool on);
     // Wiki links and embeds coloured (Obsidian's dialect).
     void SetWikiLinks(bool on) { highlight_.SetWikiLinks(on); }
     const MarkdownHighlighter& Highlighter() const { return highlight_; }
@@ -231,6 +235,19 @@ private:
     void EnsureCaretVisible();
     void ClampScroll();
 
+    // text::EmojiLength at `pos`.
+    size_t EmojiAt(size_t pos) const;
+    // The character at `pos`, and the bytes to the next place of the caret: its own, or those of the emoji it begins.
+    uint32_t StepAt(size_t pos, size_t& len) const {
+        const uint32_t cp = buffer_.Decode(pos, len);
+        if (wrap_.Emoji()) len = std::max(len, EmojiAt(pos));
+        return cp;
+    }
+    // `pos`, or where that is inside an emoji shown as a picture, the emoji's end (`after`) or start.
+    size_t OutOfEmoji(size_t pos, bool after) const;
+    size_t StepBack(size_t pos) const { return OutOfEmoji(buffer_.Prev(pos), false); }
+    size_t StepOn(size_t pos) const { return OutOfEmoji(buffer_.Next(pos), true); }
+
     // The cells of [rowStart, pos) on one row.
     int ColumnOf(size_t rowStart, size_t pos) const;
     // The position on visual row `row` nearest column `col` (cells, fractional).
@@ -292,6 +309,16 @@ private:
     // The glyphs of a row being drawn, by colour: kSyntaxRoleCount roles, then the selected ones.
     static constexpr int kSelectedSlot = kSyntaxRoleCount;
     std::vector<GlyphInstance> glyphs_[kSyntaxRoleCount + 1];
+    // Its emoji, their bytes one after the other in emojiText_.
+    struct RowEmoji {
+        uint32_t end = 0;     // in emojiText_
+        int col = 0;
+        int cells = 0;
+        int slot = 0;         // of glyphs_
+    };
+    std::vector<RowEmoji> emoji_;
+    std::string emojiText_;
+    void NoteEmoji(std::string_view emoji, int col, int cells, int slot);
 
     MarkdownHighlighter highlight_;
     bool syntaxColors_ = true;

@@ -821,7 +821,7 @@ RGUI_TEST("text.shape_run") {
     size_t glyphs = 0;
     const auto begin = std::chrono::steady_clock::now();
     for (int i = 0; i < 20000; i++) {
-        ShapeRun(line, fonts, 14.0f, false, reuse);
+        ShapeRun(line, fonts, 14.0f, false, false, reuse);
         glyphs += reuse.glyphs.size();
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();

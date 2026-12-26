@@ -40,7 +40,7 @@ constexpr int kKeystrokes = 1000;
 // repeated), each a full frame at 1920 x 1080: the editor's frame (input, layout, display list)
 // and the compositor's raster of the tiles that changed. Prints p50 and p99, and the display
 // list's commands and the tiles redrawn per keystroke. RGUI_SYNTAX_COLORS=0 turns the editor's
-// syntax colours off (the A/B of their cost).
+// syntax colours off (the A/B of their cost), RGUI_COLOR_EMOJI=1 has it look for emoji.
 RGUI_TEST("bench.typing") {
     rgui::text::FontIndex index;
     index.SetDirectories({"/usr/share/fonts"});
@@ -66,6 +66,8 @@ RGUI_TEST("bench.typing") {
     const char* syntaxEnv = std::getenv("RGUI_SYNTAX_COLORS");
     const bool syntax = !(syntaxEnv && std::string_view(syntaxEnv) == "0");
     editor.SetSyntaxColors(syntax);
+    const char* emojiEnv = std::getenv("RGUI_COLOR_EMOJI");
+    editor.SetEmoji(emojiEnv && std::string_view(emojiEnv) == "1");
     editor.SetText(document);
     rgui::ui::Compositor compositor;
     rgui::text::GlyphCache glyphs;

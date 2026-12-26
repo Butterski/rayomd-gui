@@ -3,10 +3,13 @@
 
 #include "common/exact_math.h"
 #include "common/text_utils.h"
+#include "text/emoji.h"
 #include "text/unicode.h"
+#include "ui/emojipictures.h"
 #include "ui/markdownedit.h"
 
 #include <algorithm>
+#include <type_traits>
 
 namespace rgui::ui {
 
@@ -26,6 +29,14 @@ void TextEditor::SetSyntaxColors(bool on) {
     syntaxColors_ = on;
     if (on) highlight_.Reset(buffer_);
     else highlight_.Clear();
+}
+
+void TextEditor::SetEmoji(bool on) {
+    if (on == wrap_.Emoji()) return;
+    wrap_.SetEmoji(buffer_, on);
+    caret_ = OutOfEmoji(caret_, true);
+    anchor_ = OutOfEmoji(anchor_, true);
+    ClampScroll();
 }
 
 // ---- Text -----------------------------------------------------------------------------------
@@ -74,7 +85,7 @@ void TextEditor::Edit(size_t pos, size_t len, std::string_view bytes, Merge merg
     const size_t caretBefore = caret_;
     const size_t anchorBefore = anchor_;
     Apply(pos, len, bytes);
-    const size_t after = pos + bytes.size();
+    const size_t after = OutOfEmoji(pos + bytes.size(), true);
 
     for (const UndoGroup& group : redo_) undoBytes_ -= group.bytes;
     redo_.clear();
@@ -279,11 +290,27 @@ void TextEditor::EnsureCaretVisible() {
 
 // ---- Caret ----------------------------------------------------------------------------------
 
+size_t TextEditor::EmojiAt(size_t pos) const {
+    std::string scratch;
+    return text::EmojiLength(buffer_.Range(pos, text::kEmojiWindow, scratch), 0);
+}
+
+size_t TextEditor::OutOfEmoji(size_t pos, bool after) const {
+    if (!wrap_.Emoji() || pos >= buffer_.Size()) return pos;
+    // An emoji begins and ends in one row.
+    const size_t line = buffer_.LineOf(pos);
+    const size_t row = wrap_.RowStart(buffer_, line, wrap_.RowOfPos(buffer_, line, pos, false));
+    std::string scratch;
+    size_t begin = 0, end = 0;
+    if (!text::EmojiAround(buffer_.Range(row, pos - row + text::kEmojiWindow, scratch), pos - row, begin, end)) return pos;
+    return row + (after ? end : begin);
+}
+
 int TextEditor::ColumnOf(size_t rowStart, size_t pos) const {
     CellCursor cell;
     for (size_t p = rowStart; p < pos;) {
         size_t len;
-        const uint32_t cp = buffer_.Decode(p, len);
+        const uint32_t cp = StepAt(p, len);
         cell.Advance(cell.Width(cp));
         p += len;
     }
@@ -317,7 +344,7 @@ size_t TextEditor::PositionInRow(size_t row, float col, bool* atRowEnd) const {
     CellCursor cell;
     for (size_t p = start; p < end;) {
         size_t len;
-        const uint32_t cp = buffer_.Decode(p, len);
+        const uint32_t cp = StepAt(p, len);
         const int w = cell.Width(cp);
         if (col < static_cast<float>(cell.col) + static_cast<float>(w) * 0.5f) return p;
         cell.Advance(w);
@@ -344,8 +371,8 @@ void TextEditor::MoveTo(size_t pos, bool extend, bool atRowEnd, bool keepDesired
 }
 
 void TextEditor::Select(size_t anchor, size_t caret) {
-    anchor_ = std::min(anchor, buffer_.Size());
-    MoveTo(caret, true);
+    anchor_ = OutOfEmoji(std::min(anchor, buffer_.Size()), anchor >= caret);
+    MoveTo(OutOfEmoji(caret, caret >= anchor), true);
 }
 
 void TextEditor::SelectAll() {
@@ -391,7 +418,7 @@ size_t TextEditor::WordLeft(size_t pos) const {
         if (CharClass(buffer_.Decode(prev, len)) != 0) break;
         pos = prev;
     }
-    return pos;
+    return OutOfEmoji(pos, false);
 }
 
 size_t TextEditor::WordRight(size_t pos) const {
@@ -399,7 +426,7 @@ size_t TextEditor::WordRight(size_t pos) const {
     size_t len;
     while (pos < size && CharClass(buffer_.Decode(pos, len)) != 0) pos += len;
     while (pos < size && CharClass(buffer_.Decode(pos, len)) == 0) pos += len;
-    return pos;
+    return OutOfEmoji(pos, true);
 }
 
 void TextEditor::WordAt(size_t pos, size_t& start, size_t& end) const {
@@ -427,6 +454,8 @@ void TextEditor::WordAt(size_t pos, size_t& start, size_t& end) const {
     }
     end = at;
     while (end < size && CharClass(buffer_.Decode(end, len)) == cls) end += len;
+    start = OutOfEmoji(start, false);
+    end = OutOfEmoji(end, true);
 }
 
 void TextEditor::LineAt(size_t pos, size_t& start, size_t& end) const {
@@ -450,12 +479,12 @@ bool TextEditor::HandleKey(Key key, uint8_t mods, Context* ctx) {
     case Key::Left:
         if (ctrl) MoveTo(WordLeft(caret_), shift);
         else if (!shift && HasSelection()) MoveTo(SelectionStart(), false);
-        else MoveTo(buffer_.Prev(caret_), shift);
+        else MoveTo(StepBack(caret_), shift);
         return true;
     case Key::Right:
         if (ctrl) MoveTo(WordRight(caret_), shift);
         else if (!shift && HasSelection()) MoveTo(SelectionEnd(), false);
-        else MoveTo(buffer_.Next(caret_), shift);
+        else MoveTo(StepOn(caret_), shift);
         return true;
     case Key::Up:
         if (ctrl) return false;
@@ -493,14 +522,17 @@ bool TextEditor::HandleKey(Key key, uint8_t mods, Context* ctx) {
         return true;
     }
     case Key::Backspace:
-        if (HasSelection()) Edit(SelectionStart(), SelectionEnd() - SelectionStart(), {}, Merge::None);
-        else if (ctrl) Edit(WordLeft(caret_), caret_ - WordLeft(caret_), {}, Merge::None);
-        else if (caret_ > 0) Edit(buffer_.Prev(caret_), caret_ - buffer_.Prev(caret_), {}, Merge::Backspace);
+        if (HasSelection()) {
+            Edit(SelectionStart(), SelectionEnd() - SelectionStart(), {}, Merge::None);
+        } else if (caret_ > 0) {
+            const size_t start = ctrl ? WordLeft(caret_) : StepBack(caret_);
+            Edit(start, caret_ - start, {}, ctrl ? Merge::None : Merge::Backspace);
+        }
         return true;
     case Key::Delete:
         if (HasSelection()) Edit(SelectionStart(), SelectionEnd() - SelectionStart(), {}, Merge::None);
         else if (ctrl) Edit(caret_, WordRight(caret_) - caret_, {}, Merge::None);
-        else if (caret_ < size) Edit(caret_, buffer_.Next(caret_) - caret_, {}, Merge::Delete);
+        else if (caret_ < size) Edit(caret_, StepOn(caret_) - caret_, {}, Merge::Delete);
         return true;
     case Key::Enter:
         if (ctrl) return false;
@@ -593,7 +625,7 @@ void TextEditor::Replace(size_t pos, size_t len, std::string_view utf8, size_t c
         while (caret > 0 && caret < buffer_.Size() && (static_cast<unsigned char>(buffer_.At(caret)) & 0xC0) == 0x80) {
             caret--;
         }
-        return caret;
+        return OutOfEmoji(caret, true);
     };
     if (len == 0 && text.empty()) {
         MoveTo(snapped(pos + std::min(caretOffset, size - pos)), false);
@@ -916,13 +948,19 @@ void TextEditor::Draw(Context& ctx, RectF rect, bool focused) {
                     len = 1;
                 }
                 cell.Advance(cell.Width(cp));
-                i += len;
+                i += wrap_.Emoji() ? std::max(len, text::EmojiLength(before, i)) : len;
             }
             caret.x += static_cast<float>(cell.col - start) * colWidth_;
         }
         ctx.FillRect({rect.x + caret.x, rect.y + caret.y, 1, lineHeight_}, colors.caret);
     }
     ctx.PopClip();
+}
+
+// They are drawn once the selection behind them is.
+void TextEditor::NoteEmoji(std::string_view emoji, int col, int cells, int slot) {
+    emojiText_ += emoji;
+    emoji_.push_back({static_cast<uint32_t>(emojiText_.size()), col, cells, slot});
 }
 
 void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool focused) {
@@ -998,7 +1036,12 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
                 len = 1;
             }
             const int w = cell.Width(cp);
-            place(cp, w, 0);
+            if (const size_t emoji = wrap_.Emoji() ? text::EmojiLength(preedit_, i) : 0) {
+                len = emoji;
+                NoteEmoji(std::string_view(preedit_).substr(i, len), col, w, 0);
+            } else {
+                place(cp, w, 0);
+            }
             cell.Advance(w);
             i += len;
         }
@@ -1007,24 +1050,43 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
 
     // The selected cells of the row, found on the way.
     int selColA = -1, selColB = -1;
-    for (size_t p = start; p < end;) {
-        if (preeditHere && p == caret_) drawPreedit();
-        size_t len;
-        const uint32_t cp = buffer_.Decode(p, len);
-        const int w = cell.Width(cp);
-        const bool selected = p >= selStart && p < selEnd;
-        if (selected && selColA < 0) selColA = col;
-        if (p >= nextRun) {
-            while (run + 1 < runCount && lineStart + runs[run + 1].start <= p) run++;
-            runSlot = static_cast<int>(runs[run].role);
-            nextRun = run + 1 < runCount ? lineStart + runs[run + 1].start : static_cast<size_t>(-1);
+    // Made twice, so that a row without emoji pays nothing for them.
+    const auto drawText = [&](auto pictures) {
+        for (size_t p = start; p < end;) {
+            if (preeditHere && p == caret_) drawPreedit();
+            size_t len;
+            const uint32_t cp = buffer_.Decode(p, len);
+            const int w = cell.Width(cp);
+            const bool selected = p >= selStart && p < selEnd;
+            if (selected && selColA < 0) selColA = col;
+            if (p >= nextRun) {
+                while (run + 1 < runCount && lineStart + runs[run + 1].start <= p) run++;
+                runSlot = static_cast<int>(runs[run].role);
+                nextRun = run + 1 < runCount ? lineStart + runs[run + 1].start : static_cast<size_t>(-1);
+            }
+            const int slot = runSlot;
+            size_t emoji = 0;
+            if constexpr (pictures.value) emoji = EmojiAt(p);
+            if (emoji != 0) {
+                len = emoji;
+                std::string scratch;
+                NoteEmoji(buffer_.Range(p, len, scratch), col, w, selected ? kSelectedSlot : slot);
+            } else {
+                place(cp, w, selected ? kSelectedSlot : slot);
+            }
+            cell.Advance(w);
+            if (selected) selColB = col;
+            p += len;
         }
-        const int slot = runSlot;
-        place(cp, w, selected ? kSelectedSlot : slot);
-        cell.Advance(w);
-        if (selected) selColB = col;
-        p += len;
+    };
+    bool mayHaveEmoji = false;
+    if (wrap_.Emoji()) {
+        std::string_view head, tail;
+        buffer_.Pieces(start, end - start, head, tail);
+        mayHaveEmoji = text::MayHaveEmoji(head) || text::MayHaveEmoji(tail);
     }
+    if (mayHaveEmoji) drawText(std::true_type());
+    else drawText(std::false_type());
     if (preeditHere && caret_ == end) drawPreedit();
 
     // The selection behind the text; a selected line break shows as one more cell.
@@ -1038,6 +1100,24 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
             static_cast<float>(selColB - selColA) * colWidth_, lineHeight_}, colors.selection);
     }
 
+    static_assert(kSyntaxRoleCount == 9, "a colour for every SyntaxRole");
+    const Rgba* const roleColors[kSyntaxRoleCount + 1] = {
+        &colors.text,        &colors.syntaxMarker, &colors.syntaxHeading, &colors.syntaxCode,    &colors.syntaxLink,
+        &colors.syntaxUrl,   &colors.syntaxMath,   &colors.syntaxInfo,    &colors.syntaxComment, &colors.selectedText,
+    };
+    const float em = fontSize_ * scale;
+    size_t emojiBegin = 0;
+    for (const RowEmoji& e : emoji_) {
+        const std::string_view emoji = std::string_view(emojiText_).substr(emojiBegin, e.end - emojiBegin);
+        emojiBegin = e.end;
+        const float x = (textX + static_cast<float>(e.col) * colWidth_) * scale, room = static_cast<float>(e.cells) * colWidth_ * scale;
+        if (ctx.Emoji() && ctx.Emoji()->Draw(ctx.List(), emoji, x, baseline, em, room, ctx.Color(*roleColors[e.slot]))) continue;
+        cell.col = e.col;
+        place(text::FirstCharacter(emoji), e.cells, e.slot);
+    }
+    emoji_.clear();
+    emojiText_.clear();
+
     // Glyph ink stays near the row; a quarter line of slack for tall accents. One command per
     // colour the row uses (at most kSyntaxRoleCount + 1). Without syntax colours, the text's and
     // the selection's span the row, as before. With them, each command covers its own glyphs from
@@ -1045,12 +1125,6 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
     // the farthest advance (a glyph's overhang), so a colour touches only its own tiles and the
     // compositor's tiles hold fewer commands than one per row across the pane would give them.
     const gfx::RectI ink = ctx.ToDevice({rect.x, y - lineHeight_ * 0.25f, rect.w, lineHeight_ * 1.5f});
-    static_assert(kSyntaxRoleCount == 9, "a colour for every SyntaxRole");
-    const Rgba* const roleColors[kSyntaxRoleCount + 1] = {
-        &colors.text,        &colors.syntaxMarker, &colors.syntaxHeading, &colors.syntaxCode,    &colors.syntaxLink,
-        &colors.syntaxUrl,   &colors.syntaxMath,   &colors.syntaxInfo,    &colors.syntaxComment, &colors.selectedText,
-    };
-    const float em = fontSize_ * scale;
     for (int k = 0; used != 0; k++, used >>= 1) {
         if (!(used & 1)) continue;
         std::vector<GlyphInstance>& glyphs = glyphs_[k];

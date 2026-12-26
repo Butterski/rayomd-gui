@@ -26,6 +26,8 @@
 
 namespace rgui::ui {
 
+class EmojiPictures;
+
 using gfx::RectF;
 using Id = uint64_t;
 
@@ -156,6 +158,10 @@ public:
     // default Tokens{} is used; without fonts text draws nothing and measures 0.
     void SetFonts(const text::FontSet* fonts);
     const text::FontSet* Fonts() const { return fonts_; }
+    // Emoji are drawn as pictures of `pictures`, each as wide as the cells of its first character; nullptr (as at first): all
+    // text is text. It must outlive the frames until another is set.
+    void SetEmoji(EmojiPictures* pictures);
+    EmojiPictures* Emoji() const { return emoji_; }
     void SetTokens(const Tokens* tokens);
     const Tokens& GetTokens() const { return tokens_ ? *tokens_ : defaultTokens_; }
     // The double-click time (300 ms by default; Windows passes GetDoubleClickTime()).
@@ -348,6 +354,7 @@ private:
 
     // Setup.
     const text::FontSet* fonts_ = nullptr;
+    EmojiPictures* emoji_ = nullptr;
     const Tokens* tokens_ = nullptr;
     Tokens defaultTokens_;
     int doubleClickMs_ = 300;

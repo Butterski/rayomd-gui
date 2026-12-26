@@ -3,6 +3,8 @@ list(APPEND RGUI_TEST_SOURCES
     test_ui_core.cpp
     test_ui_editor.cpp
     test_ui_editor_bench.cpp
+    test_ui_emoji.cpp
+    test_ui_emoji_bench.cpp
     test_ui_highlight.cpp
     test_ui_highlight_bench.cpp
     test_ui_theme.cpp)
