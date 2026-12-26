@@ -5,9 +5,11 @@
 #include "doc/layout.h"
 #include "runner.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace rgui;
@@ -19,14 +21,27 @@ const text::FontIndex& Index() {
     return index;
 }
 
-// `markdown` as the EPUB view lays it out, in a sheet `width` wide.
-std::shared_ptr<const doc::Layout> SheetsOf(const std::string& markdown, float width = 552) {
-    std::vector<TinyPdf::Internal::PackageEntry> entries;
+doc::Package PackageOf(const std::string& markdown) {
     TinyPdf::PdfOptions options;
     options.sourcePath = std::string(rgui::test::SourceDir()) + "/test.md";
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
     CHECK(TinyPdf::Internal::BuildEpubEntries(markdown, options, entries).Ok());
     doc::Package package;
     for (auto& entry : entries) package.Add(entry.name, std::make_shared<const std::string>(entry.Bytes()));
+    return package;
+}
+// A book of one chapter with `body` in `css`.
+doc::Package Chapter(const std::string& body, const std::string& css) {
+    doc::Package package;
+    const auto add = [&](const char* name, std::string text) { package.Add(name, std::make_shared<const std::string>(std::move(text))); };
+    add("META-INF/container.xml", "<container><rootfiles><rootfile full-path=\"p.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>");
+    add("p.opf", "<package><manifest><item id=\"c\" href=\"c.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"c\"/></spine></package>");
+    add("c.xhtml", "<html><head><style>" + css + "</style></head><body>" + body + "</body></html>");
+    return package;
+}
+
+// A book as the EPUB view lays it out, in a sheet `width` wide.
+std::shared_ptr<const doc::Layout> SheetsOf(doc::Package package, float width = 552) {
     doc::EpubReader reader;
     static doc::FontLibrary fonts(Index());
     doc::Layouter layouter(fonts);
@@ -36,6 +51,7 @@ std::shared_ptr<const doc::Layout> SheetsOf(const std::string& markdown, float w
     CHECK(layout != nullptr);
     return layout ? layout : std::make_shared<const doc::Layout>();
 }
+std::shared_ptr<const doc::Layout> SheetsOf(const std::string& markdown, float width = 552) { return SheetsOf(PackageOf(markdown), width); }
 std::string TextOf(const doc::ChunkLayout& part, const doc::Line& line) { return part.chunk->text.substr(line.begin, line.end - line.begin); }
 
 } // namespace
@@ -96,9 +112,13 @@ RGUI_TEST("doc.layout.boxes_in_boxes") {
     CHECK_NEAR(rects[1].w, rects[0].w, 1e-3);   // from edge to edge
     CHECK_EQ(rects[3].color, 0xFFF0F2F5u);
     CHECK_EQ(rects[5].color, 0xFFF2F2EDu);
-    // In a cell as well.
-    const auto cell = SheetsOf("| a |\n|---|\n| b |\n\n- [ ] t\n");
-    CHECK(!cell->parts.empty());
+    // In a cell as well: an HTML table's cell with a quote around code.
+    const auto cell = SheetsOf(Chapter("<table><tr><td><blockquote><p>a</p><pre class=\"c\">b</pre></blockquote></td></tr></table>", "blockquote{background:#111111} .c{background:#222222}"));
+    std::vector<doc::Color> fills;
+    for (const auto& part : cell->parts) {
+        for (const doc::Rect& rect : part->rects) fills.push_back(rect.color);
+    }
+    CHECK(fills == std::vector<doc::Color>({0xFF111111u, 0xFF222222u}));
 }
 
 RGUI_TEST("doc.layout.items_by_line") {
@@ -216,4 +236,37 @@ RGUI_TEST("doc.layout.from_right") {
     const doc::Line& english = part.lines.back();
     CHECK_NEAR(part.spans[english.spanBegin].x, 0, 1e-3);
     CHECK_EQ(english.spanEnd - english.spanBegin, 3u);
+}
+
+RGUI_TEST("doc.layout.from_right_tables_and_tabs") {
+    // As many edges as from the left, and at the mirrored places.
+    const std::string rows = "<tr><th>a</th><th>b</th><th>c</th></tr><tr><td>d</td><td>e</td><td>f</td></tr>";
+    const std::string css = "table{border-collapse:collapse} td,th{border:1pt solid red;padding:2pt;text-align:left}";
+    const auto left = SheetsOf(Chapter("<table>" + rows + "</table>", css)), right = SheetsOf(Chapter("<table dir=\"rtl\">" + rows + "</table>", css));
+    std::vector<std::pair<float, float>> edges[2];
+    for (int side = 0; side < 2; side++) {
+        for (const doc::Rect& rect : (side == 0 ? left : right)->parts[0]->rects) {
+            edges[side].emplace_back(side == 0 ? rect.x : 480 - rect.x - rect.w, rect.y);
+        }
+        std::sort(edges[side].begin(), edges[side].end());
+    }
+    CHECK_EQ(edges[0].size(), edges[1].size());
+    CHECK(edges[0].size() >= 8 + 6);   // four edges down and three across a row, and the table's lower
+    for (size_t i = 0; i < std::min(edges[0].size(), edges[1].size()); i++) {
+        CHECK_NEAR(edges[0][i].first, edges[1][i].first, 0.02);
+        CHECK_NEAR(edges[0][i].second, edges[1][i].second, 0.02);
+    }
+    // Columns set by tabs stay in their order in a paragraph from the left, whatever is in them.
+    const auto tabs = SheetsOf(Chapter("<pre>\xD7\xA9\xD7\x9D\t\xD7\x92\xD7\x99\xD7\x9C\t\xD7\xA2\xD7\x99\xD7\xA8</pre>", ""));
+    const doc::ChunkLayout& part = *tabs->parts[0];
+    uint32_t at = 0;
+    for (const doc::Span& span : part.spans) {
+        CHECK_EQ(span.begin, at);
+        at = span.end;
+    }
+    CHECK_EQ(part.spans.size(), 5u);
+    // A ligature takes two letters of one style; of two styles each shows its own, the second at the left.
+    const auto shown = [](const std::string& body) { return SheetsOf(Chapter(body, ""))->parts[0]->shown; };
+    CHECK_EQ(shown("<p>\xD9\x84\xD8\xA7</p>"), "\xEF\xBB\xBB\xE2\x80\x8B");
+    CHECK_EQ(shown("<p>\xD9\x84<b>\xD8\xA7</b></p>"), "\xEF\xBA\x8E\xEF\xBB\x9F");
 }

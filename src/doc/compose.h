@@ -102,9 +102,9 @@ private:
     void Measure(const Paragraph& paragraph, float width);
     void MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32_t end);
     void MeasureObject(uint32_t run, const ComposeStyles::Font& font, float width);
-    float Advance(const ComposeStyles::Font& font, std::string_view text) const;
     float AdvanceAt(const ComposeStyles::Font& font, uint32_t at, size_t& length) const;
     void Order(float start, bool last);
+    static bool Follows(const Span& span, const Piece& piece);
     void EndLine(const Paragraph& paragraph, const ParagraphStyle& style, float left, float right, float start, bool last, float& y);
 
     const ComposeStyles& styles_;
@@ -119,6 +119,7 @@ private:
     uint32_t lineStart_ = 0;            // where the line being filled starts in the text
     // Of the paragraph, where something in it runs from the right.
     bool mixed_ = false;
+    bool anyFromRight_ = false;         // in the chunk
     Direction direction_;
     std::vector<uint8_t> levels_;
     std::vector<uint32_t> order_;

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doc/compose.h"
 
-#include "common/text_utils.h"
 #include "doc/pictures.h"
 #include "doc/xml.h"
 
@@ -22,16 +21,6 @@ constexpr float kLetter = 8;
 // less than theirs.
 float Twips(float points) { return static_cast<float>(static_cast<int>(points * 20.0f + 0.5f)) / 20.0f; }
 float WholeTwips(float points) { return static_cast<float>(static_cast<int>(points * 20.0f + 0.01f)) / 20.0f; }
-
-uint32_t Decode(std::string_view text, size_t at, size_t& length) {
-    uint32_t cp = static_cast<unsigned char>(text[at]);
-    length = 1;
-    if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, at, cp, length)) {
-        cp = 0xFFFD;
-        length = 1;
-    }
-    return cp;
-}
 
 // Text that breaks between any two characters: CJK ideographs, kana, hangul and full-width forms.
 bool Ideographic(uint32_t cp) {
@@ -190,20 +179,10 @@ void AddBox(std::vector<Rect>& rects, size_t at, const Box& box, const PlacedBox
 
 // ---- measuring ----------------------------------------------------------------------------------------
 
-float Composer::Advance(const ComposeStyles::Font& font, std::string_view text) const {
-    float width = 0;
-    for (size_t i = 0; i < text.size();) {
-        size_t length = 1;
-        width += font.face->Find(Decode(text, i, length)).advance;
-        i += length;
-    }
-    return width * font.size;
-}
-
 // Of the character at `at` as it is shown.
 float Composer::AdvanceAt(const ComposeStyles::Font& font, uint32_t at, size_t& length) const {
-    uint32_t cp = Decode(c_->text, at, length);
-    if (mixed_) cp = direction_.Shown(cp, at, *font.face);
+    uint32_t cp = CharacterAt(c_->text, at, length);
+    if (mixed_) cp = direction_.Shown(cp, at);
     return font.face->Find(cp).advance;
 }
 
@@ -214,7 +193,7 @@ void Composer::MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32
     const Typeface& face = *font.face;
     const Glyph* const latin = face.Latin();
     const float space = latin[' '].advance * font.size;
-    const bool keep = flow_->styles->chars[r.style].keep;
+    const size_t firstSegment = segments_.size();
     uint32_t i = r.begin;
     while (i < r.end) {
         Segment segment;
@@ -230,20 +209,20 @@ void Composer::MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32
             if (byte < 0x80) {
                 width += latin[byte].advance;
             } else {
-                cp = Decode(text, i, length);
-                width += face.Find(mixed_ ? direction_.Shown(cp, i, face) : cp).advance;
+                cp = CharacterAt(text, i, length);
+                width += face.Find(mixed_ ? direction_.Shown(cp, i) : cp).advance;
             }
             i += static_cast<uint32_t>(length);
             last = cp;
             if (byte >= 0x80 || byte == '-') {
                 if (i < end) {
-                    const uint32_t next = Decode(text, i, length);
+                    const uint32_t next = CharacterAt(text, i, length);
                     if (BreaksBetween(cp, next) && !(byte == '-' && i - 1 == segment.begin)) {
                         segment.breakAfter = true;
                         break;
                     }
                 }
-            } else if (i < r.end && static_cast<unsigned char>(text[i]) >= 0xE0 && BreaksBetween(cp, Decode(text, i, length))) {
+            } else if (i < r.end && static_cast<unsigned char>(text[i]) >= 0xE0 && BreaksBetween(cp, CharacterAt(text, i, length))) {
                 segment.breakAfter = true;
                 break;
             }
@@ -260,13 +239,14 @@ void Composer::MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32
         // The next run may begin with a character a line may start with.
         if (i == r.end && i < end && segment.spaceCount == 0 && last != 0 && !segment.breakAfter) {
             size_t length = 1;
-            segment.breakAfter = BreaksBetween(last, Decode(text, i, length));
-        }
-        if (keep && segment.breakAfter && i < r.end) {
-            segment.breakAfter = false;
-            segment.kept = true;
+            segment.breakAfter = BreaksBetween(last, CharacterAt(text, i, length));
         }
         segments_.push_back(segment);
+    }
+    if (!flow_->styles->chars[r.style].keep) return;
+    for (size_t s = firstSegment; s + 1 < segments_.size(); s++) {
+        segments_[s].kept = segments_[s].breakAfter;
+        segments_[s].breakAfter = false;
     }
 }
 
@@ -279,7 +259,7 @@ void Composer::MeasureObject(uint32_t run, const ComposeStyles::Font& font, floa
     segment.run = run;
     segment.kind = Segment::Kind::Object;
     const auto text = [&](std::string shown) {
-        segment.width = Advance(font, shown);
+        segment.width = font.face->Width(shown) * font.size;
         segment.ascent = font.ascent;
         segment.descent = font.descent;
         out_->texts.push_back({r.object, std::move(shown)});
@@ -355,12 +335,13 @@ void Composer::MeasureObject(uint32_t run, const ComposeStyles::Font& font, floa
 void Composer::Measure(const Paragraph& p, float width) {
     segments_.clear();
     const bool fromRight = flow_->styles->paragraphs[p.style].fromRight;
-    mixed_ = fromRight || Direction::Runs(c_->Text(p));
+    mixed_ = fromRight || (anyFromRight_ && Direction::Runs(c_->Text(p)));
     if (mixed_) direction_.Read(c_->Text(p), p.textBegin, fromRight);
     for (uint32_t run = p.runBegin; run < p.runEnd; run++) {
         const Run& r = c_->runs[run];
         const ComposeStyles::Font& font = styles_.Of(r.style);
         if (r.kind == Run::Kind::Text) {
+            if (mixed_) direction_.Show(r.begin, r.end, *font.face);
             MeasureText(run, font, p.textEnd);
         } else if (r.kind == Run::Kind::Object) {
             MeasureObject(run, font, width);
@@ -421,6 +402,12 @@ void Composer::Order(float start, bool last) {
         pieces_.back().x = start;
         start += pieces_.back().width;
     }
+}
+
+// Whether a piece of the run of `span` goes on with it, in a line with text from the right.
+bool Composer::Follows(const Span& span, const Piece& piece) {
+    const bool fromRight = (piece.level & 1) != 0;
+    return span.fromRight == fromRight && (fromRight ? piece.end == span.begin : piece.begin == span.end);
 }
 
 // Ends the line made of pieces_: places it for the paragraph's alignment, measures its height and makes its spans.
@@ -529,18 +516,14 @@ void Composer::EndLine(const Paragraph& p, const ParagraphStyle& style, float le
     float moved = shift;
     for (size_t i = 0; i < pieces_.size(); i++) {
         const Piece& piece = pieces_[i];
-        const Run& r = c_->runs[piece.run];
         const float widened = stretch * static_cast<float>(piece.spaceCount);
-        Span* const before = out_->spans.size() > line.spanBegin ? &out_->spans.back() : nullptr;
-        const bool fromRight = (piece.level & 1) != 0;
-        const bool beside = i > 0 && before && pieces_[i - 1].run == piece.run && pieces_[i - 1].kind == piece.kind;
-        if (piece.kind == Segment::Kind::Text && beside && fromRight && before->fromRight && piece.end == before->begin) {
-            before->begin = piece.begin;
-            before->width += piece.width + widened;
-        } else if (piece.kind == Segment::Kind::Text && beside && !fromRight && !before->fromRight && piece.begin == before->end) {
-            before->end = piece.end;
-            before->width += piece.width + widened;
+        const Piece* const before = i > 0 ? &pieces_[i - 1] : nullptr;
+        if (before && piece.kind == Segment::Kind::Text && before->kind == piece.kind && before->run == piece.run && (!mixed_ || Follows(out_->spans.back(), piece))) {
+            Span& span = out_->spans.back();
+            (span.fromRight ? span.begin : span.end) = span.fromRight ? piece.begin : piece.end;
+            span.width += piece.width + widened;
         } else if (piece.kind != Segment::Kind::Break) {
+            const Run& r = c_->runs[piece.run];
             const ComposeStyles::Font& font = styles_.Of(r.style);
             Span span;
             span.begin = piece.begin;
@@ -554,7 +537,7 @@ void Composer::EndLine(const Paragraph& p, const ParagraphStyle& style, float le
             span.face = font.index;
             span.object = r.object;
             span.link = r.link;
-            span.fromRight = fromRight && piece.kind == Segment::Kind::Text;
+            span.fromRight = (piece.level & 1) != 0 && piece.kind == Segment::Kind::Text;
             if (piece.kind == Segment::Kind::Object || piece.kind == Segment::Kind::Display) {
                 const Object& object = c_->objects[r.object];
                 if (object.kind == ObjectKind::Picture || object.kind == ObjectKind::Formula) {
@@ -572,11 +555,10 @@ void Composer::EndLine(const Paragraph& p, const ParagraphStyle& style, float le
         Span& span = out_->spans[i];
         if (!span.fromRight) continue;
         span.shown = static_cast<uint32_t>(out_->shown.size());
-        const Typeface& face = *styles_.Of(span.style).face;
         for (uint32_t at = span.begin; at < span.end;) {
             size_t length = 1;
-            const uint32_t cp = Decode(c_->text, at, length);
-            AppendUtf8(out_->shown, direction_.Shown(cp, at, face));
+            const uint32_t cp = CharacterAt(c_->text, at, length);
+            AppendUtf8(out_->shown, direction_.Shown(cp, at));
             at += static_cast<uint32_t>(length);
         }
     }
@@ -983,11 +965,18 @@ void Composer::ComposeRows(uint32_t node, float x, float width, std::vector<Item
         sum += columns[k];
     }
     edges[columns.size()] = sum;
-    // A stretch of columns, seen from the left.
-    const auto edgeOf = [&](size_t from, size_t to) { return table.fromRight ? sum - edges[to] : edges[from]; };
     float left = table.fromRight ? x + std::max(0.0f, width - table.indent - sum) : x + table.indent;
     if (table.align == Align::Center) left = x + std::max(0.0f, (width - sum) / 2);
     else if (table.align == Align::Right && !table.fromRight) left = x + std::max(0.0f, width - sum);
+
+    // Where a cell is.
+    struct Place {
+        float x, width;
+    };
+    const auto placeOf = [&](const Cell& cell) {
+        const size_t from = std::min<size_t>(cell.column, columns.size()), to = std::min<size_t>(cell.column + cell.span, columns.size());
+        return Place{left + (table.fromRight ? sum - edges[to] : edges[from]), edges[to] - edges[from]};
+    };
 
     struct Laid {
         uint32_t cell;
@@ -1018,9 +1007,9 @@ void Composer::ComposeRows(uint32_t node, float x, float width, std::vector<Item
             laid.cell = i;
             laid.fill = kNone;
             if (cell.fill) {
-                const size_t from = std::min<size_t>(cell.column, columns.size()), to = std::min<size_t>(cell.column + cell.span, columns.size());
+                const Place place = placeOf(cell);
                 laid.fill = static_cast<uint32_t>(out_->rects.size());
-                out_->rects.push_back({left + edgeOf(from, to), 0, edges[to] - edges[from], 0, cell.fill});
+                out_->rects.push_back({place.x, 0, place.width, 0, cell.fill});
             }
             cells.push_back(laid);
         }
@@ -1028,9 +1017,9 @@ void Composer::ComposeRows(uint32_t node, float x, float width, std::vector<Item
         for (const Laid& laid : cells) topEdge = std::max(topEdge, c_->cells[c_->nodes[laid.cell].index].borders.top.width);
         for (Laid& laid : cells) {
             const Cell& cell = c_->cells[c_->nodes[laid.cell].index];
-            const size_t from = std::min<size_t>(cell.column, columns.size()), to = std::min<size_t>(cell.column + cell.span, columns.size());
-            const float inner = std::max(1.0f, edges[to] - edges[from] - cell.padding.left - cell.padding.right);
-            laid.height = ComposeCell(laid.cell, left + edgeOf(from, to) + cell.padding.left, inner, laid.lineBegin, laid.rectBegin);
+            const Place place = placeOf(cell);
+            const float inner = std::max(1.0f, place.width - cell.padding.left - cell.padding.right);
+            laid.height = ComposeCell(laid.cell, place.x + cell.padding.left, inner, laid.lineBegin, laid.rectBegin);
             laid.lineEnd = static_cast<uint32_t>(out_->lines.size());
             laid.rectEnd = static_cast<uint32_t>(out_->rects.size());
             const float down = topEdge + cell.padding.top;
@@ -1081,24 +1070,27 @@ void Composer::ComposeRows(uint32_t node, float x, float width, std::vector<Item
         // where the table or its page ends.
         for (size_t k = 0; k < cells.size(); k++) {
             const Cell& cell = c_->cells[c_->nodes[cells[k].cell].index];
-            const size_t from = std::min<size_t>(cell.column, columns.size()), to = std::min<size_t>(cell.column + cell.span, columns.size());
-            const float x0 = left + edgeOf(from, to), x1 = x0 + edges[to] - edges[from];
+            const Place place = placeOf(cell);
+            const float x0 = place.x, x1 = x0 + place.width;
             // Those of columns from the right were shared out as if they came from the left.
             Borders b = cell.borders;
             if (table.fromRight) std::swap(b.left, b.right);
             const float half = std::max(b.left.width, b.right.width) / 2;
             if (b.top.width > 0) out_->rects.push_back({x0 - half, 0, x1 - x0 + 2 * half, b.top.width, b.top.color});
             if (b.left.width > 0) out_->rects.push_back({x0 - b.left.width / 2, 0, b.left.width, height, b.left.color});
+            // The cell at its right draws the edge between them when it has the same: the next in the text, or the one before
+            // (of the first there is none: k - 1 is past the end).
             const size_t next = table.fromRight ? k - 1 : k + 1;
-            const bool beside = next < cells.size() && c_->cells[c_->nodes[cells[next].cell].index].borders.left == b.right;
+            const Borders* const neighbour = next < cells.size() ? &c_->cells[c_->nodes[cells[next].cell].index].borders : nullptr;
+            const bool beside = neighbour && (table.fromRight ? neighbour->right : neighbour->left) == b.right;
             if (b.right.width > 0 && !beside) out_->rects.push_back({x1 - b.right.width / 2, 0, b.right.width, height, b.right.color});
         }
         item.rectEnd = static_cast<uint32_t>(out_->rects.size());
         for (const Laid& laid : cells) {
             const Cell& cell = c_->cells[c_->nodes[laid.cell].index];
             const Edge& edge = cell.borders.bottom;
-            const size_t from = std::min<size_t>(cell.column, columns.size()), to = std::min<size_t>(cell.column + cell.span, columns.size());
-            if (edge.width > 0) out_->rects.push_back({left + edgeOf(from, to), height - edge.width, edges[to] - edges[from], edge.width, edge.color});
+            const Place place = placeOf(cell);
+            if (edge.width > 0) out_->rects.push_back({place.x, height - edge.width, place.width, edge.width, edge.color});
         }
         item.closeEnd = static_cast<uint32_t>(out_->rects.size());
         item.lineEnd = static_cast<uint32_t>(out_->lines.size());
@@ -1120,6 +1112,7 @@ std::shared_ptr<ChunkLayout> Composer::Compose(const Flow& flow, const std::shar
     numbers_ = &numbers;
     out_ = out.get();
     maxHeight_ = std::max(12.0f, maxHeight);
+    anyFromRight_ = Direction::Runs(chunk->text);
     out->chunk = chunk;
     out->width = width;
     out->spans.reserve(chunk->runs.size() + chunk->text.size() / 64);

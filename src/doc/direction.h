@@ -25,9 +25,11 @@ public:
 
     // Of the character that starts at `at` in the chunk's text: its level, odd from the right,
     uint8_t LevelAt(uint32_t at) const { return levels_[at - begin_]; }
-    // and what `face` shows for it, `cp` where that is itself: U+200B, which shows nothing, for a letter in the ligature
-    // of the one before it.
-    uint32_t Shown(uint32_t cp, uint32_t at, const Typeface& face) const;
+    // Settles what `face` shows for the characters of [begin, end), a run's.
+    void Show(uint32_t begin, uint32_t end, const Typeface& face);
+    // What is shown for the character `cp` at `at`, once that is settled: itself, a form of it, or U+200B, which shows
+    // nothing, for a letter in the ligature of the one before it.
+    uint32_t Shown(uint32_t cp, uint32_t at) const { return forms_[at - begin_] != 0 ? forms_[at - begin_] : cp; }
     uint8_t Base() const { return base_; }
 
 private:
@@ -36,6 +38,7 @@ private:
     uint8_t base_ = 0;
     std::vector<uint32_t> characters_;   // of the paragraph
     std::vector<uint32_t> places_;       // their first bytes, from begin_
+    std::vector<uint8_t> lineLevels_;    // of characters, tabs and what is blank before them as rule L1 has them
     std::vector<uint8_t> levels_;        // by byte
     std::vector<uint32_t> forms_;        // by byte, 0 for a character's own
     std::vector<uint32_t> ligatures_;    // by byte: of a letter that makes one with the letter after or before it, that
