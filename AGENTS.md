@@ -236,8 +236,7 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   queue for the build under way; letters among plain text go in at once (`Certain`). What the engine makes of names, the
   "Figure 1: " of a caption and the "fig. 1" of a reference, has a no-break space and no place of its own: a reference is one
   thing (`PageMap::Outside`), a caption's words are edited where they are written (`PageEditor::Caption`), and what a
-  paragraph will show is asked of `doc::ReferenceWriter`; of a build that does not tell its names, captions and paragraphs
-  with references are not edited. An empty paragraph or item
+  paragraph will show is asked of `doc::ReferenceWriter`. An empty paragraph or item
   has no place in Markdown: the text built for the page gets a ZERO WIDTH SPACE at the caret
   (`PageEditor::GhostOf`), which `PageMap` and `SourceMap` leave out of every offset and the document never
   holds. `app.pageedit.random` (`RGUI_PAGEEDIT_SEEDS=20000` for a long run, `RGUI_COLOR_EMOJI=1` or `0` for

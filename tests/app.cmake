@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 list(APPEND RGUI_TEST_SOURCES
     headless_platform.cpp
+    page_random.cpp
     test_app_docx.cpp
     test_app_emoji.cpp
     test_app_latency.cpp
     test_app_safefile.cpp
     test_app_model.cpp
     test_app_pageedit.cpp
+    test_app_pagerandom.cpp
     test_app_pictures.cpp
     test_app_scroll_bench.cpp
     test_app_sourcemap.cpp
