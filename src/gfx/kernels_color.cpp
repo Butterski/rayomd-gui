@@ -2,6 +2,7 @@
 // Rows of image samples as pixels (definitions in kernels.h): SSE2, and AVX2 compiled for its
 // functions alone.
 #include "gfx/kernels.h"
+#include "gfx/simd.h"
 
 #include "gfx/simd.h"
 

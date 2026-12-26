@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Rows of gradients (definitions in kernels.h): SSE2, and AVX2 compiled for its functions alone.
 #include "gfx/kernels.h"
-
-#include <immintrin.h>
-
-#define RGUI_AVX2 __attribute__((target("avx2")))
+#include "gfx/simd.h"
 
 namespace {
 

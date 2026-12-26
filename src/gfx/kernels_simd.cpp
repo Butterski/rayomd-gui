@@ -2,8 +2,8 @@
 // The kernels written with intrinsics (definitions in kernels.h): SSE2, the x86-64 baseline, and
 // AVX2 compiled for its functions alone, which ActiveKernels picks once.
 #include "gfx/kernels.h"
-
 #include "gfx/simd.h"
+
 
 #include <cstring>
 
