@@ -1005,11 +1005,17 @@ struct Winners {
 // Where a declaration comes from, weakest first.
 enum Origin : uint64_t { kBrowser, kHint, kAuthor, kInline };
 
+uint64_t Priority(const Declaration& declared, Origin origin, uint64_t specificity, uint64_t order) {
+    return (declared.important ? uint64_t(1) << 60 : 0) | (origin + 1) << 56 | specificity << 32 | order;
+}
+void Take(const Declaration& declared, uint64_t priority, Winner& winner) {
+    if (priority >= winner.priority) winner = {&declared, priority};
+}
+
 void Apply(const Declaration* first, const Declaration* last, Origin origin, uint64_t specificity, uint64_t order,
            Winners& winners) {
     for (; first != last; ++first) {
-        const uint64_t priority =
-            (first->important ? uint64_t(1) << 60 : 0) | (origin + 1) << 56 | specificity << 32 | order;
+        const uint64_t priority = Priority(*first, origin, specificity, order);
         if (first->property == kVariable) {
             auto known = winners.variables.begin();
             while (known != winners.variables.end() && known->declaration->name != first->name) ++known;
@@ -1020,9 +1026,22 @@ void Apply(const Declaration* first, const Declaration* last, Origin origin, uin
             }
             continue;
         }
-        Winner& winner = winners.of[first->property];
-        if (priority >= winner.priority) winner = {first, priority};
+        Take(*first, priority, winners.of[first->property]);
     }
+}
+
+// The variables an element declares, and those of its parent it does not.
+std::shared_ptr<const CssVariables> VariablesOf(const Winners& winners, const CssStyle& parent) {
+    auto variables = std::make_shared<CssVariables>();
+    for (const Winner& own : winners.variables) variables->emplace_back(own.declaration->name, own.declaration->value.text);
+    if (!parent.variables) return variables;
+    const size_t declared = variables->size();
+    for (const auto& variable : *parent.variables) {
+        const auto end = variables->begin() + static_cast<std::ptrdiff_t>(declared);
+        const bool over = std::any_of(variables->begin(), end, [&](const auto& own) { return own.first == variable.first; });
+        if (!over && variables->size() < Winners::kMaxVariables) variables->push_back(variable);
+    }
+    return variables;
 }
 
 // Whether a rule block "@media <query> {" counts: for every medium or for screens, without conditions.
@@ -1114,7 +1133,7 @@ struct StyleSheet::Impl {
     std::string_view Name(std::string_view text, size_t& at);
     uint64_t SiblingBit(const Compound& compound);
 
-    bool Matches(const Compound& compound, const CssElement& element) const;
+    bool Matches(const Compound& compound, const CssElement& element, size_t& steps) const;
     bool Matches(const Rule& rule, const CssElement& element, size_t& steps) const;
     void Cascade(const CssElement& element, Origin origin, Winners& winners, size_t& steps) const;
 
@@ -1425,7 +1444,9 @@ void StyleSheet::Impl::Parse(std::string_view css, std::vector<FontFace>* fonts)
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
 }
 
-bool StyleSheet::Impl::Matches(const Compound& compound, const CssElement& element) const {
+bool StyleSheet::Impl::Matches(const Compound& compound, const CssElement& element, size_t& steps) const {
+    steps += 1 + (compound.testsEnd - compound.tests) * (1 + element.classes.size() / 64);
+    if (steps > kMaxSteps) return false;
     if (!compound.name.empty() && compound.name != element.name) return false;
     if ((element.after & compound.after) != compound.after) return false;
     for (uint32_t t = compound.tests; t < compound.testsEnd; t++) {
@@ -1463,9 +1484,7 @@ bool StyleSheet::Impl::Matches(const Rule& rule, const CssElement& element, size
             const CssElement* e = place;
             uint32_t c = chain;
             for (; c < chainEnd && e; c++, e = e->parent) {
-                steps += 1 + e->classes.size() / 64;
-                if (steps > kMaxSteps) return false;
-                if (!Matches(compounds[c], *e)) break;
+                if (!Matches(compounds[c], *e, steps)) break;
                 at = e;
             }
             if (c == chainEnd) break;
@@ -1485,10 +1504,10 @@ void StyleSheet::Impl::Cascade(const CssElement& element, Origin origin, Winners
             if (!Matches(rule, element, steps)) continue;
             steps += rule.declarationsEnd - rule.declarations;
             if (rule.last) {
-                Winners last;
-                Apply(declarations.data() + rule.declarations, declarations.data() + rule.declarationsEnd, origin, rule.specificity, index, last);
-                const Winner& below = last.of[Side(kMargin, 2)];
-                if (below.declaration && below.priority >= winners.lastBelow.priority) winners.lastBelow = below;
+                for (uint32_t d = rule.declarations; d < rule.declarationsEnd; d++) {
+                    const Declaration& declared = declarations[d];
+                    if (declared.property == Side(kMargin, 2)) Take(declared, Priority(declared, origin, rule.specificity, index), winners.lastBelow);
+                }
                 continue;
             }
             Apply(declarations.data() + rule.declarations, declarations.data() + rule.declarationsEnd, origin,
@@ -1528,11 +1547,13 @@ bool StyleSheet::NamesId(std::string_view id) const {
     return impl_->anyId || std::binary_search(impl_->ids.begin(), impl_->ids.end(), id);
 }
 
-uint64_t StyleSheet::Following(const CssElement& element) const {
+uint64_t StyleSheet::Following(const CssElement& element, size_t* work) const {
     uint64_t after = 0;
+    size_t steps = 0;
     for (size_t i = 0; i < impl_->siblings.size(); i++) {
-        if (impl_->Matches(impl_->siblings[i], element)) after |= uint64_t(2) << i;
+        if (impl_->Matches(impl_->siblings[i], element, steps)) after |= uint64_t(2) << i;
     }
+    if (work) *work += steps;
     return after;
 }
 
@@ -1562,27 +1583,14 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     style.italic = parent.italic;
     style.color = parent.color;
     style.align = parent.align;
-    style.logical = parent.logical;
+    style.side = parent.side;
     style.fromRight = parent.fromRight;
     style.lineHeight = parent.lineHeight;
     style.indent = parent.indent;
     style.whiteSpace = parent.whiteSpace;
     style.listStyle = parent.listStyle;
     style.anywhere = parent.anywhere;
-    style.variables = parent.variables;
-    if (!winners.variables.empty()) {
-        auto variables = std::make_shared<CssVariables>();
-        for (const Winner& one : winners.variables) variables->emplace_back(one.declaration->name, one.declaration->value.text);
-        if (parent.variables) {
-            const size_t declared = variables->size();
-            for (const auto& variable : *parent.variables) {
-                const auto end = variables->begin() + static_cast<std::ptrdiff_t>(declared);
-                const bool over = std::any_of(variables->begin(), end, [&](const auto& v) { return v.first == variable.first; });
-                if (!over && variables->size() < Winners::kMaxVariables) variables->push_back(variable);
-            }
-        }
-        style.variables = std::move(variables);
-    }
+    style.variables = winners.variables.empty() ? parent.variables : VariablesOf(winners, parent);
     style.underline = parent.underline;
     style.strike = parent.strike;
 
@@ -1607,6 +1615,7 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     // fn(value) with the value `property` got, where it is one of its own; `field` of the parent's or the
     // initial style for "inherit" and "initial".
     const auto take = [&](Property property, auto field, const auto& fn) {
+        if (!winners.of[property].declaration) return;
         Value room;
         const Value* const value = given(property, winners.of[property], room);
         if (!value || value->kind == Kind::Unset) return;
@@ -1651,13 +1660,13 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
     if (const Declaration* align = winners.of[kAlign].declaration) {
         const Value& v = align->value;
         if (v.kind == Kind::Initial) {
-            style.logical = 1;
+            style.side = LineSide::Start;
         } else if (v.kind == Kind::Keyword) {
-            style.logical = v.keyword == kStart ? 1 : v.keyword == kEnd ? 2 : 0;
-            if (style.logical == 0) style.align = static_cast<Align>(v.keyword);
+            style.side = v.keyword == kStart ? LineSide::Start : v.keyword == kEnd ? LineSide::End : LineSide::None;
+            if (style.side == LineSide::None) style.align = static_cast<Align>(v.keyword);
         }
     }
-    if (style.logical != 0) style.align = (style.logical == 2) != style.fromRight ? Align::Right : Align::Left;
+    if (style.side != LineSide::None) style.align = (style.side == LineSide::End) != style.fromRight ? Align::Right : Align::Left;
     take(kLineHeight, &CssStyle::lineHeight, [&](const Value& v) {
         if (v.length.unit == Unit::None) style.lineHeight = Clamped(v.length.value, 0, 100);
         else if (style.size > 0) style.lineHeight = Clamped(points(v.length, style.size) / style.size, 0, 100);
@@ -1725,8 +1734,10 @@ CssStyle StyleSheet::Resolve(const CssElement& element, const CssStyle& parent, 
             return other.declaration && later ? other : plain;
         };
         const auto sideOf = [&](Property first, Property start, const Sides& inherited, bool parentAuto, Sides& sides, bool* automatic) {
+            const Winner& said = winner(first, start);
+            if (!said.declaration) return;
             Value room;
-            const Value* const value = given(Side(first, side), winner(first, start), room);
+            const Value* const value = given(Side(first, side), said, room);
             if (!value) return;
             const Value& v = *value;
             if (v.kind == Kind::Inherit) {

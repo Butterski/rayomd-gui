@@ -458,6 +458,12 @@ void Epubs(const fs::path& source) {
         "src:url(f.ttf)}table{border-collapse:collapse;border:2px solid rgb(1,2,3)}td~td,b:hover{color:red}"
         "div.m{margin:1em;width:50%}[epub|type~=note]{display:block;background:#abc8;white-space:pre-wrap}li{list-style:square}";
     Write("css", "foreign.css", foreign);
+    std::string siblings;
+    for (int i = 0; i < 63; i++) {
+        for (int k = 0; k < 40 + i; k++) siblings += ".a";
+        siblings += "+p{color:red}";
+    }
+    Write("css", "siblings.css", siblings);
     Write("epub", "foreign.xhtml",
           "#<div class=\"m\">a<p class=\"a\" id=\"i\">b&nbsp;<a href=\"#n\" epub:type=\"noteref\">1</a><br/></p>c</div><font size=\"+1\" color=\"red\">d</font>"
           "<table border=\"1\" cellpadding=\"2\"><caption>t</caption><tr><td rowspan=\"3\">e</td><td colspan=\"2\">f</td></tr><tr><td>g</td></tr></table>"

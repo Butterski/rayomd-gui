@@ -81,6 +81,9 @@ uint64_t Bits(float value) {
     return bits;
 }
 
+// `on` as a bit of a key.
+uint64_t Flag(bool on, int bit) { return static_cast<uint64_t>(on) << bit; }
+
 } // namespace
 
 // ".../math/m12.svg": where RayoMD put an EPUB's formulas before 6.1.
@@ -211,8 +214,8 @@ uint16_t Numbered(const Style& style, uint64_t hash, std::unordered_map<uint64_t
 } // namespace
 
 uint16_t StyleTable::Char(const CharStyle& s) {
-    uint64_t hash = Mix(s.family, static_cast<uint64_t>(s.script + 1) | s.bold << 2 | s.italic << 3 | s.underline << 4 |
-                                      s.strike << 5 | s.code << 6 | s.mark << 7 | s.keep << 8 | Bits(s.size) << 32);
+    uint64_t hash = Mix(s.family, static_cast<uint64_t>(s.script + 1) | Flag(s.bold, 2) | Flag(s.italic, 3) | Flag(s.underline, 4) |
+                                      Flag(s.strike, 5) | Flag(s.code, 6) | Flag(s.mark, 7) | Flag(s.keep, 8) | Bits(s.size) << 32);
     hash = Mix(hash, static_cast<uint64_t>(s.color) << 32 | s.fill);
     return Numbered(s, hash, chars_, styles_->chars, overflowed_,
                     [&](const CharStyle& style) { Edit().chars.push_back(style); });
@@ -220,8 +223,8 @@ uint16_t StyleTable::Char(const CharStyle& s) {
 
 uint16_t StyleTable::Paragraph(const ParagraphStyle& s) {
     uint64_t hash = Mix(static_cast<uint64_t>(s.role) | s.level << 8 | static_cast<uint64_t>(s.align) << 16 |
-                            static_cast<uint64_t>(s.rule) << 20 | s.keepNext << 24 | s.keepLines << 25 |
-                            s.widowControl << 26 | s.breakBefore << 27 | s.preserve << 28 | static_cast<uint64_t>(s.fromRight) << 29,
+                            static_cast<uint64_t>(s.rule) << 20 | Flag(s.keepNext, 24) | Flag(s.keepLines, 25) |
+                            Flag(s.widowControl, 26) | Flag(s.breakBefore, 27) | Flag(s.preserve, 28) | Flag(s.fromRight, 29),
                         static_cast<uint64_t>(s.tabs) << 16 | s.mark);
     hash = Mix(hash, Bits(s.line) << 32 | Bits(s.left));
     hash = Mix(hash, Bits(s.right) << 32 | Bits(s.first));
@@ -485,6 +488,7 @@ ChapterStyles::ChapterStyles(std::vector<Source> sources, StyleTable& table) : s
         bytes_ += source.text->size();
         for (size_t i = before; i < sheet_.Fonts().size(); i++) fonts_.push_back({sheet_.Fonts()[i], source.part});
     }
+    asked_ = sheet_.AskedOfSiblings();
     root_.hash = 1;
     root_.kind = Kind::Page;
     root_.block = true;
@@ -520,7 +524,6 @@ void ChapterStyles::Grow() {
 
 const StyleNode* ChapterStyles::Child(const StyleNode* parent, const Element& element, uint64_t after,
                                       std::unique_ptr<StyleNode>& spare) {
-    after &= Asked();
     const bool idCounts = !element.id.empty() && sheet_.NamesId(element.id);
     key_.assign(element.tag);
     key_ += element.href.data() ? '\2' : '\1';
@@ -584,7 +587,7 @@ void ChapterStyles::Make(StyleNode& node, const StyleNode* parent, const Element
     }
     node.element = {node.name, node.id, node.classes, node.type, node.hints, &parent->element, after};
     const StyleSheet& sheet = Exhausted() ? BrowserSheet() : sheet_;
-    node.following = sheet_.Following(node.element);
+    node.following = sheet.Following(node.element, &work_);
     node.style = sheet.Resolve(node.element, parent->style, DecodedValue(element.style), kRootSize, kWidth, &work_);
     CssStyle& style = node.style;
 

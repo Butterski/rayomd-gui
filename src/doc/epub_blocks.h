@@ -164,7 +164,7 @@ public:
     // The node of `element` in `parent`, `after` its CssElement::after. One past kMaxNodes is made in `spare` and not kept.
     const StyleNode* Child(const StyleNode* parent, const Element& element, uint64_t after, std::unique_ptr<StyleNode>& spare);
     // The bits of CssElement::after that tell elements apart.
-    uint64_t Asked() const { return sheet_.AskedOfSiblings(); }
+    uint64_t Asked() const { return asked_; }
     bool Kept(const StyleNode* node) const { return node->hash != 0; }
     // Whether another reading might pass the limits here: better a new object for it.
     bool NearlyFull() const { return nodes_.size() > kMaxNodes / 4 * 3 || work_ > kMaxWork / 2; }
@@ -191,6 +191,7 @@ private:
     std::vector<Source> sources_;
     StyleTable& table_;
     StyleSheet sheet_;
+    uint64_t asked_ = 0;         // Asked()
     std::vector<Font> fonts_;
     size_t bytes_ = 0;
     size_t work_ = 0;

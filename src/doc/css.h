@@ -30,6 +30,9 @@ enum class Display : uint8_t { Inline, Block, ListItem, None, Table, TableRow, T
 enum class WhiteSpace : uint8_t { Normal, Pre, PreWrap, NoWrap };
 enum class ListStyle : uint8_t { None, Disc, Circle, Square, Decimal, LowerAlpha, UpperAlpha, LowerRoman, UpperRoman };
 
+// The side of a line an alignment names by the direction, None for left, right and the others.
+enum class LineSide : uint8_t { None, Start, End };
+
 // The custom properties ("--name") an element has, its parent's among them.
 using CssVariables = std::vector<std::pair<std::string, std::string>>;
 
@@ -42,7 +45,7 @@ struct CssStyle {
     bool italic = false;
     Color color = kBlack;
     Align align = Align::Left;       // `start` and `end` by the direction
-    int8_t logical = 1;              // whether it was one of those: 1 start, 2 end
+    LineSide side = LineSide::Start; // which of those it is
     bool fromRight = false;          // direction: rtl
     float lineHeight = 1.2f;         // times the font size
     float indent = 0;                // points
@@ -116,7 +119,8 @@ public:
     // Whether an element's style may depend on its having the id `id`.
     bool NamesId(std::string_view id) const;
     // CssElement::after of the element that follows `element` in their parent, and which of its bits selectors ask for.
-    uint64_t Following(const CssElement& element) const;
+    // `work` gets its steps added, as Resolve's.
+    uint64_t Following(const CssElement& element, size_t* work = nullptr) const;
     uint64_t AskedOfSiblings() const;
     const std::vector<FontFace>& Fonts() const { return fonts_; }
 

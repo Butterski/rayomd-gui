@@ -702,6 +702,13 @@ RGUI_TEST("doc.epub.hostile") {
     for (int i = 0; i < 20000; i++) css += "div div div p,.c" + std::to_string(i) + " p{color:red}";
     for (int i = 0; i < 20000; i++) body += "<p class=\"c" + std::to_string(i) + "\">x</p>";
     ReadParts(BookOf({repeat("<div>", 300) + body + repeat("</div>", 300)}, css));
+    // Long selectors before a '+', each asked of every element.
+    std::string siblings, plain;
+    for (int i = 0; i < 63; i++) siblings += repeat(".a", 60 + static_cast<size_t>(i)) + "+p{color:red}";
+    for (int i = 0; i < 2000; i++) plain += "<p class=\"a b" + std::to_string(i) + "\">x</p>";
+    const auto asked = std::chrono::steady_clock::now();
+    ReadParts(BookOf({plain}, siblings));
+    CHECK(Milliseconds(asked) < 20000);   // 0.1 s; without a budget 20 s in a release build
     ReadParts(BookOf({"<p>" + repeat("<i id=\"a\"/>", 100000) + repeat("<br/>", 100000) + repeat(" ", 100000) + "</p>"}));
     ReadParts(BookOf({repeat("<a href=\"#x\"><p>y</p></a>", 20000)}));
     ReadParts(BookOf({repeat("<li id=\"n\" epub:type=\"footnote\"><a epub:type=\"noteref\" href=\"#n\">1</a></li>", 20000)}), true);
