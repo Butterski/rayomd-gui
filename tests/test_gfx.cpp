@@ -1345,6 +1345,53 @@ RGUI_TEST("gfx.stroke_cull") {
 
 // A clip set again in place multiplies into the top clip's own mask; the result is the
 // pushed one's.
+// A path clip set again as it was costs nothing and gives the same; under another clip it is made anew.
+RGUI_TEST("gfx.canvas_clip_again") {
+    rgui::gfx::WorkBudget budget;
+    budget.pixels = 1u << 20;
+    Pixels px(60, 40, 0xFFFFFFFFu);
+    Canvas canvas(px.surface);
+    canvas.SetBudget(&budget);
+    Path round, box, other;
+    round.AddRoundRect(5.5f, 4.25f, 40, 30, 8);
+    box.AddRect(10.5f, 0, 30, 40);
+    other.AddRoundRect(5.5f, 4.25f, 40, 30, 7);
+    // The pixels it takes to clip by `clips` and fill, and what that draws.
+    const auto draw = [&](const std::vector<const Path*>& clips, std::vector<uint32_t>& drawn) {
+        std::fill(px.data.begin(), px.data.end(), 0xFFFFFFFFu);
+        const uint64_t before = budget.pixels;
+        for (const Path* clip : clips) canvas.PushClipPath(*clip, {}, FillRule::NonZero);
+        const uint64_t spent = before - budget.pixels;
+        canvas.FillRect({0, 0, 60, 40}, 0xFF000000u);
+        for (size_t i = 0; i < clips.size(); i++) canvas.PopClip();
+        drawn = px.data;
+        return spent;
+    };
+    std::vector<uint32_t> first, again, boxed, boxedAgain;
+    CHECK(draw({&round}, first) > 0);
+    CHECK_EQ(draw({&round}, again), uint64_t(0));
+    CHECK(first == again);
+    CHECK(draw({&box, &round}, boxed) > 0);
+    CHECK(boxed != first);
+    CHECK_EQ(draw({&box, &round}, boxedAgain), uint64_t(0));
+    CHECK(boxed == boxedAgain);
+    CHECK(draw({&other, &round}, boxed) > 0);
+    CHECK_EQ(draw({&round}, again), uint64_t(0));  // others between them do not matter
+    CHECK(first == again);
+    // One that the budget cut off is not kept.
+    budget.pixels = 1500;
+    other.AddRect(1, 1, 3, 3);
+    draw({&other}, again);
+    CHECK(budget.Stopped());
+    budget = {};
+    budget.pixels = 1u << 20;
+    CHECK(draw({&other}, again) > 0);
+    // A point that begins nothing leaves a rectangle one.
+    box.MoveTo(3, 3);
+    canvas.PushClipPath(box, {}, FillRule::NonZero);
+    CHECK_EQ(canvas.MaskBytes(), size_t(0));
+}
+
 RGUI_TEST("gfx.canvas_clip_in_place") {
     const Path a = MaskRect(4.5f, 2.25f, 20, 20), b = MaskRect(10.25f, 6.5f, 18, 20);
     Path square;

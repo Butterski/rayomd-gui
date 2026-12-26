@@ -47,6 +47,10 @@ struct Box {
     }
 };
 
+bool operator==(const Box& a, const Box& b) {
+    return a.r == b.r && a.whole == b.whole && std::memcmp(a.cover, b.cover, sizeof a.cover) == 0;
+}
+
 struct ClipState {
     RectI rect;
     int mask = -1;       // index into Impl::masks, -1 for none
@@ -57,6 +61,23 @@ struct ClipState {
 struct MaskBuffer {
     RectI bounds;
     std::vector<uint8_t> alpha;  // bounds.Width() per row
+    // What it was made of. A page may set the same clip around each of its pieces, and a buffer keeps its
+    // mask when the clip is gone.
+    uint64_t id = 0;  // of the mask, no other's
+    Path path;
+    Matrix m;
+    FillRule rule = FillRule::NonZero;
+    ClipState within;      // `mask` not counted
+    uint64_t under = 0;    // the id of the mask there, 0 for none
+
+    bool Is(const Path& p, const Matrix& at, FillRule r, const ClipState& clip, uint64_t mask) const {
+        const auto same = [](const auto& a, const auto& b) {
+            return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof a[0]) == 0);
+        };
+        return id != 0 && under == mask && rule == r && std::memcmp(&m, &at, sizeof m) == 0 && within.rect == clip.rect &&
+               within.boxed == clip.boxed && (!clip.boxed || within.box == clip.box) && same(path.Verbs(), p.Verbs()) &&
+               same(path.Points(), p.Points());
+    }
 };
 
 // The columns of an upright bilinear span (bilinear_row's xs and ws): every row of an image drawn
@@ -131,9 +152,10 @@ inline int RunEnd(const uint8_t* c, int i, int n, uint8_t v) {
 // the rasterizer gives it to the byte: false for any other path. `out.r` is empty when it covers none.
 bool UprightBox(const Path& path, const Matrix& m, const RectI& clip, Box& out) {
     const std::vector<Verb>& verbs = path.Verbs();
-    if (verbs.size() < 4 || verbs.size() > 5 || path.Points().size() != 4 || verbs[0] != Verb::MoveTo ||
-        verbs[1] != Verb::LineTo || verbs[2] != Verb::LineTo || verbs[3] != Verb::LineTo ||
-        (verbs.size() == 5 && verbs[4] != Verb::Close) || clip.Empty()) {
+    size_t count = verbs.size(), points = path.Points().size();
+    for (; count > 1 && verbs[count - 1] == Verb::MoveTo; count--) points--;  // which begin nothing
+    if (count < 4 || count > 5 || points != 4 || verbs[0] != Verb::MoveTo || verbs[1] != Verb::LineTo ||
+        verbs[2] != Verb::LineTo || verbs[3] != Verb::LineTo || (count == 5 && verbs[4] != Verb::Close) || clip.Empty()) {
         return false;
     }
     // The corners in 24.8 from the clip's, within it, the rasterizer's rounding.
@@ -192,8 +214,10 @@ struct Canvas::Impl {
     Surface target{};
     int top = 0;                 // the device row of the target's first row
     std::vector<ClipState> clips{1};
-    std::vector<MaskBuffer> masks;
+    static constexpr size_t kIdleMasks = 3;
+    std::vector<MaskBuffer> masks;  // those in use, then at least kIdleMasks others, the last used first
     size_t maskDepth = 0;
+    uint64_t lastMask = 0;       // the newest MaskBuffer::id
     MaskBuffer spare;            // IntersectClipPath's new mask, swapped with the one it replaces
     WorkBudget* budget = nullptr;
     Rasterizer raster;
@@ -223,8 +247,12 @@ struct Canvas::Impl {
     bool Spend(uint64_t pixels) { return !budget || budget->Take(budget->pixels, pixels, WorkBudget::Stop::Pixels); }
     static uint64_t Area(const RectI& r) { return static_cast<uint64_t>(r.Width()) * static_cast<uint64_t>(r.Height()); }
 
+    // Brings to masks[maskDepth] the buffer that holds the clip times `path`, else the one idle for longest.
+    void TakeMask(const Path& path, const Matrix& m, FillRule rule);
+    // The id of the clip's mask, 0 for none.
+    uint64_t Under() const { return Clip().mask >= 0 ? masks[static_cast<size_t>(Clip().mask)].id : 0; }
     // Rasterizes `path` into `mask` over the part of the clip it touches, times what the clip has of
-    // it; false (mask untouched) when it touches nothing.
+    // it, unless it holds that; false (mask untouched) when it touches nothing.
     bool RasterMask(const Path& path, const Matrix& m, FillRule rule, MaskBuffer& mask);
     // Whether the clip takes nothing from `r`, which lies in its rectangle.
     bool Clear(const RectI& r) const { return Clip().mask < 0 && (!Clip().boxed || Clip().box.Whole(r)); }
@@ -808,13 +836,25 @@ void Canvas::PushClipRect(RectI rect) {
     c.clips.back().rect = rect.Intersect(c.Clip().rect);
 }
 
+void Canvas::Impl::TakeMask(const Path& path, const Matrix& m, FillRule rule) {
+    if (masks.size() < maskDepth + kIdleMasks) masks.resize(maskDepth + kIdleMasks);
+    const auto first = masks.begin() + static_cast<ptrdiff_t>(maskDepth);
+    const uint64_t under = Under();
+    auto taken = first;
+    while (taken + 1 != masks.end() && !taken->Is(path, m, rule, Clip(), under)) ++taken;
+    std::rotate(first, taken, taken + 1);
+}
+
 bool Canvas::Impl::RasterMask(const Path& path, const Matrix& m, FillRule rule, MaskBuffer& mask) {
     if (Stopped()) return false;
     const ClipState& old = Clip();
+    const uint64_t under = Under();
+    if (mask.Is(path, m, rule, old, under)) return true;
     raster.Reset(old.rect);
     raster.AddPath(path, m);
     const RectI bounds = raster.Bounds().Intersect(old.rect);
     if (bounds.Empty() || !Spend(Area(bounds))) return false;
+    mask.id = 0;
     mask.bounds = bounds;
     mask.alpha.assign(static_cast<size_t>(bounds.Width()) * static_cast<size_t>(bounds.Height()), 0);
     MaskSink sink(mask);
@@ -824,6 +864,13 @@ bool Canvas::Impl::RasterMask(const Path& path, const Matrix& m, FillRule rule, 
         if (old.mask >= 0) k.mulRow(row, row, MaskRow(old.mask, y, bounds.x0), static_cast<size_t>(bounds.Width()));
         if (old.boxed) Boxed(old.box, row, y, bounds.x0, bounds.Width(), row);
     }
+    if (Stopped()) return true;  // a part of it
+    mask.id = ++lastMask;
+    mask.path = path;
+    mask.m = m;
+    mask.rule = rule;
+    mask.within = old;
+    mask.under = under;
     return true;
 }
 
@@ -842,7 +889,7 @@ void Canvas::PushClipPath(const Path& path, const Matrix& m, FillRule rule) {
         Impl::Narrow(c.clips.back(), box);
         return;
     }
-    if (c.maskDepth == c.masks.size()) c.masks.emplace_back();
+    c.TakeMask(path, m, rule);
     ClipState state;
     state.mask = c.Clip().mask;
     if (c.RasterMask(path, m, rule, c.masks[c.maskDepth])) {
@@ -885,7 +932,7 @@ void Canvas::IntersectClipPath(const Path& path, const Matrix& m, FillRule rule)
     }
     const int current = top.mask;
     const bool owns = current >= 0 && current != c.clips[c.clips.size() - 2].mask;
-    if (!owns && c.maskDepth == c.masks.size()) c.masks.emplace_back();
+    if (!owns) c.TakeMask(path, m, rule);
     MaskBuffer& fresh = owns ? c.spare : c.masks[c.maskDepth];
     if (!c.RasterMask(path, m, rule, fresh)) {
         top.rect = RectI{};  // keeps its mask, so PopClip still finds it
@@ -921,9 +968,9 @@ void Canvas::Trim(size_t bytes) {
     Impl& c = *impl_;
     c.raster.Trim(bytes);
     for (size_t i = c.maskDepth; i < c.masks.size(); ++i) {
-        if (c.masks[i].alpha.capacity() > bytes) std::vector<uint8_t>().swap(c.masks[i].alpha);
+        if (c.masks[i].alpha.capacity() > bytes) c.masks[i] = MaskBuffer();
     }
-    if (c.spare.alpha.capacity() > bytes) std::vector<uint8_t>().swap(c.spare.alpha);
+    if (c.spare.alpha.capacity() > bytes) c.spare = MaskBuffer();
     if (c.outline.Points().capacity() * sizeof(PointF) > bytes) c.outline = Path();
 }
 
