@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "app/pagemarkdown.h"
+
+#include "core/label.h"
+#include "core/markdown_parser.h"
+#include "ui/markdownedit.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace rgui::pagemarkdown {
+
+bool Punctuation(char c) {
+    return (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~');
+}
+
+std::string Plain(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    bool space = false;
+    for (size_t i = 0; i < text.size(); i++) {
+        if (text.compare(i, PageEditor::kGhost.size(), PageEditor::kGhost) == 0) {
+            i += PageEditor::kGhost.size() - 1;
+            continue;
+        }
+        if (text[i] == ' ' || text[i] == '\n' || text[i] == '\t') {
+            space = true;
+            continue;
+        }
+        const auto object = [&] {
+            return out.size() >= doc::kObjectBytes && out.compare(out.size() - doc::kObjectBytes, doc::kObjectBytes, doc::kObject) == 0;
+        };
+        if (space && !out.empty() && !object()) out += ' ';
+        space = false;
+        out += text[i];
+    }
+    return out;
+}
+
+std::string Letters(std::string_view text) {
+    std::string out;
+    for (const char c : Plain(text)) {
+        if (c != ' ') out += c;
+    }
+    return out;
+}
+
+std::string OneLine(std::string_view source) {
+    std::string out;
+    out.reserve(source.size());
+    for (size_t i = 0; i < source.size(); i++) {
+        if (source[i] != '\n') {
+            out += source[i];
+            continue;
+        }
+        while (!out.empty() && Blank(out.back())) out.pop_back();
+        size_t next = i + 1;
+        while (next < source.size() && (Blank(source[next]) || source[next] == '>')) next++;
+        out += ' ';
+        i = next - 1;
+    }
+    return out;
+}
+
+std::string AsRead(std::string_view source) {
+    std::string out;
+    size_t from = 0;
+    for (size_t at = source.find("  \n"); at != std::string_view::npos; at = source.find("  \n", from)) {
+        out += OneLine(source.substr(from, at - from)) + "\n";
+        from = at + 2;
+        while (from + 1 < source.size() && (Blank(source[from + 1]) || source[from + 1] == '>')) from++;
+        from++;
+    }
+    return out + OneLine(source.substr(from));
+}
+
+std::vector<doc::InlineSpan> OnOneLine(std::vector<doc::InlineSpan> spans) {
+    for (doc::InlineSpan& span : spans) {
+        if (span.raw) span.text = span.text.compare(0, 3, "  \n") == 0 ? "<br>" : OneLine(span.text);   // a line break stays one
+    }
+    return spans;
+}
+
+std::string Backslashed(char c) {
+    switch (c) {
+    case '<': return "&lt;";
+    case '>': return "&gt;";
+    case '&': return "&amp;";
+    default: break;
+    }
+    if (std::string_view("\\`*_{}[]()#+-.!").find(c) != std::string_view::npos) return std::string("\\") + c;
+    if (Punctuation(c)) return "&#" + std::to_string(static_cast<int>(c)) + ";";
+    return std::string(1, c);
+}
+
+bool StartsBlock(std::string_view line, bool below) {
+    size_t at = 0;
+    while (at < line.size() && line[at] == ' ' && at < 3) at++;
+    line.remove_prefix(at);
+    if (line.empty()) return false;
+    if (line[0] != '$') line = line.substr(0, line.find('\n'));
+    if (line.empty()) return false;
+    const auto run = [&](char c) {
+        size_t n = 0;
+        while (n < line.size() && line[n] == c) n++;
+        return n;
+    };
+    const auto ends = [&](size_t n) { return n >= line.size() || Blank(line[n]); };
+    switch (line[0]) {
+    case '#': return run('#') <= 6 && ends(run('#'));
+    case '>': return true;
+    case '`': return run('`') >= 3;
+    case '~': return run('~') >= 3;
+    case '-':
+    case '+':
+    case '*':
+    case '_': {
+        if (line[0] != '_' && line.size() > 1 && Blank(line[1])) return true;
+        if (below && line[0] == '-' && AllBlank(line.substr(run('-')))) return true;
+        size_t marks = 0;
+        for (const char c : line) {
+            if (c == line[0]) marks++;
+            else if (!Blank(c)) return below && line[0] == '-' && line.find('|') != std::string_view::npos && line.find_first_not_of("|-: \t") == std::string_view::npos;   // a table's
+        }
+        if (marks >= 3 && line[0] != '+') return true;
+        break;
+    }
+    case '=': return below && AllBlank(line.substr(run('=')));
+    case '<': {
+        // A comment is a block with what is on its line, but may begin a paragraph.
+        if (const size_t close = line.compare(0, 4, "<!--") == 0 ? line.find("-->") : std::string_view::npos; close != std::string_view::npos) {
+            const size_t text = line.find_first_not_of(" \t", close + 3);
+            return below || text == std::string_view::npos || StartsBlock(line.substr(text));
+        }
+        // An element of its own starts a block of HTML; one that stands in text does not.
+        size_t name = 1;
+        if (name < line.size() && line[name] == '/') name++;
+        size_t end = name;
+        while (end < line.size() && ((line[end] | 32) >= 'a' && (line[end] | 32) <= 'z')) end++;
+        const std::string_view tag = line.substr(name, end - name);
+        for (const std::string_view inl : {"u", "mark", "sup", "sub", "b", "i", "s", "a", "br", "em", "strong", "del", "ins", "code", "kbd", "span", "img", "small", "q", "var", "samp"}) {
+            if (tag == inl) return false;
+        }
+        return !tag.empty() || (line.size() > 2 && (line[1] == '!' || line[1] == '?'));
+    }
+    case '$': return run('$') >= 2 && line.substr(2).find("$$") == std::string_view::npos;
+    case '\\': return line.compare(0, 10, "\\pagebreak") == 0 || line.compare(0, 8, "\\newpage") == 0;
+    case '[': {
+        const size_t close = line.find("]:");
+        if (close != std::string_view::npos && close > 1) return true;
+        return line == "[TOC]" || line == "[[_TOC_]]";
+    }
+    default: break;
+    }
+    if (below && (line[0] == '|' || line[0] == ':' || line[0] == '-') && line.find('-') != std::string_view::npos && line.find('|') != std::string_view::npos && line.find_first_not_of("|-: \t") == std::string_view::npos) return true;   // a table's
+    if (!Digit(line[0])) return false;
+    size_t digits = 0;
+    while (digits < line.size() && Digit(line[digits])) digits++;
+    return digits <= 9 && digits < line.size() && (line[digits] == '.' || line[digits] == ')') && ends(digits + 1) && digits + 1 < line.size();
+}
+
+std::string AsText(std::string line, bool below) {
+    if (const size_t comment = line.compare(0, 4, "<!--") == 0 ? line.find("-->") : std::string::npos; comment != std::string::npos) {   // it would show
+        const size_t text = std::min(line.find_first_not_of(" \t", comment + 3), line.size());
+        return line.substr(0, text) + AsText(line.substr(text), below);
+    }
+    if (!StartsBlock(line, below)) return line;
+    size_t mark = line.find_first_not_of(' ');
+    while (Digit(line[mark])) mark++;   // "1\."
+    return line.replace(mark, 1, Backslashed(line[mark]));
+}
+
+std::string_view BehindComments(std::string_view line) {
+    while (line.substr(0, 4) == "<!--" && line.find("-->") != std::string_view::npos) {
+        line.remove_prefix(line.find("-->") + 3);
+        line.remove_prefix(std::min(line.find_first_not_of(" \t"), line.size()));
+    }
+    return line;
+}
+
+std::string FenceFor(std::string_view code) {
+    size_t longest = 0;
+    for (size_t at = code.find('`'); at != std::string_view::npos; at = code.find('`', at)) {
+        const size_t end = std::min(code.find_first_not_of('`', at), code.size());
+        longest = std::max(longest, end - at);
+        at = end;
+    }
+    return std::string(std::max<size_t>(3, longest + 1), '`');
+}
+
+bool IsCaption(std::string_view line) {
+    line = BehindComments(line);
+    const size_t colon = line.substr(0, 1) == ":" ? 0 : line.substr(0, 8) == "Listing:" ? 7 : std::string_view::npos;
+    return colon != std::string_view::npos && colon + 1 < line.size() && Blank(line[colon + 1]);
+}
+
+bool NamesCaption(std::string_view text) {
+    text = BehindComments(text);
+    const bool words = text.substr(0, 1) == ":" || text.substr(0, 6) == "Table:" || text.substr(0, 8) == "Listing:";
+    return words && TinyPdf::Internal::LabelEnds(text).kind != TinyPdf::Internal::Label::None;
+}
+
+bool LoneDash(std::string_view line) {
+    const size_t dash = line.find('-');
+    return dash != std::string_view::npos && AllBlank(line.substr(0, dash)) && AllBlank(line.substr(dash + 1));
+}
+
+bool HasDash(std::string_view text) {
+    for (size_t at = text.find('\n'); at != std::string_view::npos; at = text.find('\n', at + 1)) {
+        std::string_view line = text.substr(at + 1, text.find('\n', at + 1) - at - 1);
+        line.remove_prefix(ui::markdown::ParseLinePrefix(line).quoteEnd);
+        if (LoneDash(line)) return true;
+    }
+    return false;
+}
+
+std::string NoMark(std::string line) {
+    size_t mark = std::min(line.find_first_not_of(" \t"), line.size()), end = mark;
+    while (end < line.size() && Digit(line[end])) end++;
+    const std::string_view marks = end > mark ? ".)" : "-+*#";
+    if (end >= line.size() || marks.find(line[end]) == std::string_view::npos || !AllBlank(std::string_view(line).substr(end + 1))) return line;
+    return line.replace(end, 1, Backslashed(line[end]));
+}
+
+std::string NoFirstMark(std::string content) {
+    const size_t end = std::min(content.find('\n'), content.size());
+    if (StartsBlock(content)) return AsText(std::move(content), false);
+    return NoMark(content.substr(0, end)) + content.substr(end);
+}
+
+std::string NoLastMark(std::string content) {
+    const size_t line = content.rfind('\n'), text = line == std::string::npos ? 0 : content.find_first_not_of(" \t>", line + 1);
+    return text == std::string::npos ? content : content.substr(0, text) + NoMark(content.substr(text));
+}
+
+bool IsRule(std::string_view line) {
+    size_t marks = 0;
+    char mark = 0;
+    for (const char c : line) {
+        if (Blank(c)) continue;
+        if (mark == 0) mark = c;
+        if (c != mark || (c != '-' && c != '*' && c != '_')) return false;
+        marks++;
+    }
+    return marks >= 3;
+}
+
+bool ClosesHeading(std::string_view content) {
+    while (!content.empty() && Blank(content.back())) content.remove_suffix(1);
+    const size_t text = content.find_last_not_of('#');
+    return text == std::string_view::npos ? !content.empty() : text + 1 < content.size() && Blank(content[text]);
+}
+
+size_t NameOf(std::string_view line) {
+    return TinyPdf::Internal::SectionLabel(line.substr(0, line.find_last_not_of("# \t") + 1));
+}
+
+bool Balanced(std::string_view text) {
+    int depth = 0;
+    for (size_t at = text.find('<'); at != std::string_view::npos; at = text.find('<', at + 1)) {
+        const bool close = text.compare(at + 1, 1, "/") == 0;
+        size_t end = at + (close ? 2 : 1);
+        const size_t name = end;
+        while (end < text.size() && ((text[end] | 32) >= 'a' && (text[end] | 32) <= 'z')) end++;
+        const std::string_view tag = text.substr(name, end - name);
+        if (tag.empty() || tag == "br" || tag == "img" || end >= text.size() || (text[end] != '>' && text[end] != ' ')) continue;
+        depth += close ? -1 : 1;
+        if (depth < 0) return false;
+    }
+    return depth == 0;
+}
+
+std::string Continuation(std::string_view prefix) {
+    const ui::markdown::LinePrefix p = ui::markdown::ParseLinePrefix(prefix);
+    std::string out(prefix.substr(0, p.quoteEnd));
+    if (!p.list) {
+        for (const char c : prefix.substr(p.quote ? prefix.size() : p.quoteEnd)) {
+            if (!Blank(c)) break;
+            out += c;
+        }
+        return out;
+    }
+    out.append(p.indent, ' ');
+    // As far in as the text after the marker, a task's box left out.
+    size_t at = p.quoteEnd + p.indent;
+    while (at < prefix.size() && !Blank(prefix[at])) {
+        out += ' ';
+        at++;
+    }
+    out += ' ';
+    return out;
+}
+
+std::string Relined(std::string_view content, std::string_view from, const std::string& to) {
+    std::string out;
+    for (size_t at = 0; at < content.size(); at++) {
+        out += content[at];
+        if (content[at] != '\n') continue;
+        out += to;
+        for (size_t skip = 0; skip < from.size() && at + 1 < content.size() && (Blank(content[at + 1]) || content[at + 1] == '>'); skip++) at++;
+    }
+    return out;
+}
+
+std::string NoComments(std::string text) {
+    for (size_t at = text.find("<!--"); at != std::string::npos; at = text.find("<!--")) {
+        const size_t end = text.find("-->", at);
+        if (end == std::string::npos) break;
+        text.erase(at, end + 3 - at);
+    }
+    return text;
+}
+
+std::string NoCode(std::string text) {
+    for (size_t at = text.find_first_of("`\\"); at != std::string::npos; at = text.find_first_of("`\\", at)) {
+        if (text[at] == '\\') {
+            at += 2;
+            continue;
+        }
+        const size_t marks = std::min(text.find_first_not_of('`', at), text.size()) - at, end = text.find(text.substr(at, marks), at + marks);
+        if (end == std::string::npos) at += marks;
+        else text.erase(at, end + marks - at);
+    }
+    return text;
+}
+
+std::string TrimmedEnd(std::string text) {
+    while (!text.empty() && Blank(text.back())) text.pop_back();
+    return text;
+}
+
+std::string Unbarred(std::string_view content) {
+    std::string out;
+    out.reserve(content.size());
+    for (size_t i = 0; i < content.size(); i++) {
+        if (content[i] == '|') break;
+        if (content[i] == '\\' && i + 1 < content.size()) {
+            if (content[i + 1] != '|') out += content[i];
+            i++;
+        }
+        out += content[i];
+    }
+    return out;
+}
+
+size_t ClosingBracket(std::string_view line, size_t from) {
+    int depth = 0;
+    for (size_t i = from; i < line.size(); i++) {
+        if (line[i] == '\\') i++;
+        else if (line[i] == '[') depth++;
+        else if (line[i] == ']' && depth-- == 0) return i;
+    }
+    return std::string_view::npos;
+}
+
+bool MadePicture(std::string_view content, std::string_view shows) {
+    size_t pictures = 0, objects = 0;
+    for (size_t at = content.find("!["), next = 0; at != std::string_view::npos; at = content.find("![", next)) {
+        std::string words;
+        TinyPdf::Internal::ImageSource picture;
+        size_t marks = 0;
+        while (marks < at && content[at - 1 - marks] == '\\') marks++;
+        const size_t end = marks % 2 != 0 ? 0 : TinyPdf::Internal::ParseImageAt(content, at, words, picture);
+        if (end != 0 && content.substr(at + 2, end - at - 2).find("![") != std::string_view::npos && content.substr(at + 2, content.find("](", at) - at - 2).find("![") != std::string_view::npos) return true;   // two in one
+        pictures += end != 0;
+        next = end != 0 ? end : at + 2;
+    }
+    if (pictures == 0) return false;
+    for (size_t at = shows.find(doc::kObject); at != std::string_view::npos; at = shows.find(doc::kObject, at + doc::kObjectBytes)) objects++;
+    return pictures > objects;
+}
+
+bool IsPicture(std::string_view source) {
+    return source.substr(0, 2) == "![" || source.substr(0, 3) == "[![" || source.substr(0, 4) == "<img";
+}
+
+std::vector<doc::InlineSpan> Paired(std::vector<doc::InlineSpan> spans) {
+    const auto tag = [](const doc::InlineSpan& span) { return span.raw && span.text.size() > 2 && span.text[0] == '<' && span.text[1] != '!' && span.text != "<br>" && span.text.compare(0, 4, "<img") != 0; };
+    std::vector<size_t> open, alone;
+    for (size_t i = 0; i < spans.size(); i++) {
+        if (!tag(spans[i])) continue;
+        if (spans[i].text[1] != '/') open.push_back(i);
+        else if (open.empty()) alone.push_back(i);
+        else open.pop_back();
+    }
+    alone.insert(alone.end(), open.begin(), open.end());
+    std::sort(alone.begin(), alone.end());
+    for (size_t i = alone.size(); i-- > 0;) spans.erase(spans.begin() + static_cast<std::ptrdiff_t>(alone[i]));
+    return spans;
+}
+
+std::vector<doc::InlineSpan> Hidden(std::string& gap, int& anchors) {
+    static constexpr std::string_view kStyles[] = {"b", "strong", "i", "em", "s", "del", "strike", "u", "ins", "mark", "sup", "sub", "code", "kbd", "samp", "tt", "br"};
+    std::vector<doc::InlineSpan> hidden;
+    for (size_t at = gap.find_first_of("<!"); at != std::string::npos; at = gap.find_first_of("<!", at)) {
+        size_t end = 0;
+        if (gap.compare(at, 4, "<!--") == 0) {
+            end = gap.find("-->", at) == std::string::npos ? 0 : gap.find("-->", at) + 3;
+        } else if (gap.compare(at, 2, "![") == 0) {
+            std::string words;
+            TinyPdf::Internal::ImageSource picture;
+            end = TinyPdf::Internal::ParseImageAt(gap, at, words, picture);
+        } else if (gap[at] == '<') {
+            size_t name = at + (gap.compare(at + 1, 1, "/") == 0 ? 2 : 1), stop = name;
+            while (stop < gap.size() && (gap[stop] | 32) >= 'a' && (gap[stop] | 32) <= 'z') stop++;
+            const std::string_view tag = std::string_view(gap).substr(name, stop - name);
+            const size_t close = gap.find('>', stop);
+            const bool ends = name == at + 2;
+            bool kept = !tag.empty() && close != std::string::npos && std::find(std::begin(kStyles), std::end(kStyles), tag) == std::end(kStyles);
+            if (kept && tag == "a") {
+                kept = ends ? anchors > 0 : gap.substr(at, close - at).find("href") == std::string::npos;
+                if (kept) anchors += ends ? -1 : 1;
+            }
+            if (kept) end = close + 1;
+        }
+        if (end == 0) {
+            at++;
+            continue;
+        }
+        doc::InlineSpan span;
+        span.raw = true;
+        span.text = gap.substr(at, end - at);
+        hidden.push_back(std::move(span));
+        gap.erase(at, end - at);
+    }
+    return hidden;
+}
+
+const char* Delimiter(PageEditor::Style style, bool close) {
+    switch (style) {
+    case PageEditor::Style::Bold: return "**";
+    case PageEditor::Style::Italic: return "*";
+    case PageEditor::Style::Underline: return close ? "</u>" : "<u>";
+    case PageEditor::Style::Strike: return "~~";
+    case PageEditor::Style::Code: return "`";
+    }
+    return "";
+}
+
+bool& Flag(doc::InlineSpan& span, PageEditor::Style style) {
+    switch (style) {
+    case PageEditor::Style::Bold: return span.bold;
+    case PageEditor::Style::Italic: return span.italic;
+    case PageEditor::Style::Underline: return span.underline;
+    case PageEditor::Style::Strike: return span.strike;
+    case PageEditor::Style::Code: break;
+    }
+    return span.code;
+}
+
+} // namespace rgui::pagemarkdown

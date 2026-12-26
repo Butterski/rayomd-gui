@@ -14,6 +14,14 @@ list(APPEND RGUI_CORE_SOURCES
     app/mainwindow.cpp
     app/notes.cpp
     app/pageeditor.cpp
+    app/pageeditor_blocks.cpp
+    app/pageeditor_clipboard.cpp
+    app/pageeditor_enter.cpp
+    app/pageeditor_erasing.cpp
+    app/pageeditor_styles.cpp
+    app/pageeditor_text.cpp
+    app/pageeditor_typing.cpp
+    app/pagemarkdown.cpp
     app/pdfpictures.cpp
     app/picturestore.cpp
     app/previewpages.cpp
@@ -38,6 +46,14 @@ list(APPEND RGUI_SMALL_SOURCES
     app/mainwindow.cpp
     app/notes.cpp
     app/pageeditor.cpp
+    app/pageeditor_blocks.cpp
+    app/pageeditor_clipboard.cpp
+    app/pageeditor_enter.cpp
+    app/pageeditor_erasing.cpp
+    app/pageeditor_styles.cpp
+    app/pageeditor_text.cpp
+    app/pageeditor_typing.cpp
+    app/pagemarkdown.cpp
     app/pdfpictures.cpp
     app/picturestore.cpp
     app/safefile.cpp

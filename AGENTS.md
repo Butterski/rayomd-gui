@@ -75,7 +75,8 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   completes), the files a preview shows and watches (`shownfiles.h`: embedded notes, pictures, PDF files)
   and why a PDF file's page is not shown (`pdfpictures.h`), EPUB and DOCX previews (`flowbuild.h`: the
   worker's part, build, read, lay out; `flowview.h`: the pages in the pane; `flowpaint.h`: their
-  drawing; `picturestore.h`: their pictures), editing on the page (`pageeditor.h`), opened EPUB and
+  drawing; `picturestore.h`: their pictures), editing on the page (`pageeditor.h`,
+  in one file for each kind of key, `pageeditor_*.cpp`; `pagemarkdown.h`: what it asks of a line of Markdown), opened EPUB and
   DOCX files (`convertfile.h`), the main window, arguments and snapshot mode.
 - `src/platform/linux/` — Wayland, keyboard (XKB keymap, keysyms, Compose), D-Bus and the
   desktop portal, Omarchy and Hyprland integration, the event loop; all of it is the library
