@@ -347,6 +347,12 @@ const Glyph Typeface::blank_[256] = {};
 
 Typeface::~Typeface() { delete[] high_.load(std::memory_order_relaxed); }
 
+float Typeface::Width(std::string_view text) const {
+    float width = 0;
+    for (size_t i = 0, length = 1; i < text.size(); i += length) width += Find(CharacterAt(text, i, length)).advance;
+    return width;
+}
+
 // Every character of the page from the family's faces, then from the usual fallbacks; the rest is
 // sought when a text has it (Seek), as most pages hold characters no font has.
 const Glyph* Typeface::MakePage(uint32_t page) const {

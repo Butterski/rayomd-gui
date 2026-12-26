@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doc/math.h"
 
-#include "common/text_utils.h"
 #include "core/cff.h"
 #include "core/math_layout.h"
 #include "gfx/path.h"
@@ -153,10 +152,8 @@ const MathFace& FaceOf(int face, const MathGlyphLook& look) {
 template <class Each>
 void EachGlyph(const Typeface& face, std::string_view text, Each&& each) {
     for (size_t i = 0; i < text.size();) {
-        uint32_t cp = static_cast<unsigned char>(text[i]);
         size_t length = 1;
-        if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, i, cp, length)) cp = 0xFFFD;
-        each(face.Find(cp));
+        each(face.Find(CharacterAt(text, i, length)));
         i += length;
     }
 }
@@ -207,9 +204,7 @@ std::shared_ptr<const Formula> FormulaCache::Get(std::string_view tex, float siz
     MathFallbackFont font;
     font.context = const_cast<Typeface*>(&fallback);
     font.measure = [](void* context, std::string_view text, double em) {
-        double width = 0;
-        EachGlyph(*static_cast<const Typeface*>(context), text, [&](const doc::Glyph& glyph) { width += glyph.advance; });
-        return width * em;
+        return static_cast<double>(static_cast<const Typeface*>(context)->Width(text)) * em;
     };
     font.emit = nullptr;
     font.ascent = 0.75;

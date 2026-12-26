@@ -2,7 +2,6 @@
 #include "app/flowpaint.h"
 
 #include "common/exact_math.h"
-#include "common/text_utils.h"
 #include "gfx/surface.h"
 
 #include <algorithm>
@@ -117,20 +116,12 @@ void FlowPainter::Marker(const doc::ChunkLayout& part, uint32_t partIndex, const
     float at = line.x + style.first;
     if (!layout_.flow->paged) {
         // Outside the text, a little before it.
-        float width = 0;
-        for (size_t i = 0; i < text.size();) {
-            uint32_t cp = static_cast<unsigned char>(text[i]);
-            size_t length = 1;
-            if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, i, cp, length)) cp = 0xFFFD;
-            width += face.Find(cp).advance;
-            i += length;
-        }
         if (style.fromRight) {
             // At the right of it, a number's full stop at its left.
             at = line.x + line.width + 0.5f * size;
             if (text.back() == '.') text = "." + text.substr(0, text.size() - 1);
         } else {
-            at -= (width + 0.5f) * size;
+            at -= (face.Width(text) + 0.5f) * size;
         }
     }
     Text(face, text, size, 0, x + at * scale_, baseline, Premultiplied(look.color));
@@ -169,16 +160,14 @@ void FlowPainter::Text(const doc::Typeface& face, std::string_view text, float s
     const doc::Glyph* const latin = face.Latin();
     float pen = x;
     for (size_t i = 0; i < text.size();) {
-        const unsigned char byte = static_cast<unsigned char>(text[i]);
-        if (byte == ' ') {
+        size_t length = 1;
+        const uint32_t cp = doc::CharacterAt(text, i, length);
+        if (cp == ' ') {
             pen += latin[' '].advance * pixels + space * scale_;
             i++;
             continue;
         }
-        uint32_t cp = byte;
-        size_t length = 1;
-        if (byte >= 0x80 && !RayoMd::Text::DecodeUtf8(text, i, cp, length)) cp = 0xFFFD;
-        const doc::Glyph& glyph = byte < 0x80 ? latin[byte] : face.Find(cp);
+        const doc::Glyph& glyph = cp < 0x80 ? latin[cp] : face.Find(cp);
         if (glyph.advance > 0 || glyph.id != latin[' '].id) glyphs_.push_back({&face.FaceAt(glyph.face), glyph.id, pen, baseline});
         pen += glyph.advance * pixels;
         i += length;
@@ -227,15 +216,7 @@ void FlowPainter::DrawObject(const doc::ChunkLayout& part, const doc::Span& span
     float left = object.kind == doc::ObjectKind::Label ? object.left : 0;
     if (object.kind == doc::ObjectKind::Label && object.right < 0) {
         // Its box hangs at the right: the text ends where that does.
-        left = object.width;
-        const std::string_view text = part.TextOf(span.object);
-        for (size_t i = 0; i < text.size();) {
-            uint32_t cp = static_cast<unsigned char>(text[i]);
-            size_t length = 1;
-            if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, i, cp, length)) cp = 0xFFFD;
-            left -= layout_.FaceOf(span).Find(cp).advance * span.size;
-            i += length;
-        }
+        left = object.width - layout_.FaceOf(span).Width(part.TextOf(span.object)) * span.size;
     }
     Text(layout_.FaceOf(span), part.TextOf(span.object), span.size, 0, x + (span.x + left) * scale_, baseline - span.rise * scale_, Premultiplied(style.color));
 }

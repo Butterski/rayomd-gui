@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doc/pagemap.h"
 
-#include "common/text_utils.h"
 #include "text/unicode.h"
 
 #include <algorithm>
@@ -10,12 +9,8 @@ namespace rgui::doc {
 namespace {
 
 uint32_t Decode(std::string_view text, uint32_t at, uint32_t& length) {
-    uint32_t cp = static_cast<unsigned char>(text[at]);
     size_t bytes = 1;
-    if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, at, cp, bytes)) {
-        cp = 0xFFFD;
-        bytes = 1;
-    }
+    const uint32_t cp = CharacterAt(text, at, bytes);
     length = static_cast<uint32_t>(bytes);
     return cp;
 }

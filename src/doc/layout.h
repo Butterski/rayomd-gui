@@ -5,7 +5,6 @@
 // draws or measures inside one walks its characters through its typeface's advances.
 #pragma once
 
-#include "common/text_utils.h"
 #include "doc/flow.h"
 #include "doc/fonts.h"
 #include "doc/math.h"
@@ -222,7 +221,7 @@ std::string_view TextOf(const ChunkLayout& part, const Span& span);
 // the one at `at`; until it returns false.
 template <class Each>
 void Walk(const ChunkLayout& part, const Span& span, const Typeface& face, Each&& each);
-// Where [begin, end) of the text is on `line`, stretches from left to right: calls each(from, to).
+// Sets `stretches` to where [begin, end) of the text is on `line`: from and to of each stretch, from left to right.
 void Stretches(const Layout& layout, const ChunkLayout& part, const Line& line, uint32_t begin, uint32_t end,
                std::vector<std::pair<float, float>>& stretches);
 // The x of the text position `at` (a character's start, or the line's end) in `line`.
@@ -236,20 +235,14 @@ std::string MarkerText(const Layout& layout, const Chunk& chunk, const Paragraph
 template <class Each>
 void Walk(const ChunkLayout& part, const Span& span, const Typeface& face, Each&& each) {
     const std::string_view text = part.chunk->text, shown = part.shown;
-    const auto decode = [](std::string_view from, size_t at, size_t& length) {
-        uint32_t cp = static_cast<unsigned char>(from[at]);
-        length = 1;
-        if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(from, at, cp, length)) cp = 0xFFFD;
-        return cp;
-    };
     size_t other = span.shown;
     for (uint32_t i = span.begin; i < span.end;) {
         size_t length = 1;
-        uint32_t cp = decode(text, i, length);
+        uint32_t cp = CharacterAt(text, i, length);
         const bool space = cp == ' ';
         if (span.fromRight) {
             size_t taken = 1;
-            cp = decode(shown, other, taken);
+            cp = CharacterAt(shown, other, taken);
             other += taken;
         }
         const float advance = face.Find(cp).advance * span.size + (space ? span.space : 0);

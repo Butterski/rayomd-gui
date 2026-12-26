@@ -710,15 +710,7 @@ float Layouter::Impl::MarkerPush(const Flow& flow, const Chunk& chunk, const Par
     // Two digits and a stop fit in the usual quarter inch.
     if (layout.labels[label].value < 100 && paragraph.listLevel == 0 && room >= 1.5f * font.size) return 0;
     const std::string text = MarkerText(layout, chunk, paragraph, label);
-    float width = 0;
-    for (size_t i = 0; i < text.size();) {
-        uint32_t cp = static_cast<unsigned char>(text[i]);
-        size_t length = 1;
-        if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, i, cp, length)) cp = 0xFFFD;
-        width += font.face->Find(cp).advance;
-        i += length;
-    }
-    width = width * font.size + 0.25f * font.size;
+    const float width = (font.face->Width(text) + 0.25f) * font.size;
     return width > room ? width - room : 0;
 }
 

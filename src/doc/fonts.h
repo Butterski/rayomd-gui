@@ -5,6 +5,7 @@
 // number of threads without locks; a page of 256 characters is looked up once.
 #pragma once
 
+#include "common/text_utils.h"
 #include "doc/flow.h"
 #include "text/fontindex.h"
 #include "text/glyphsource.h"
@@ -18,6 +19,17 @@
 #include <vector>
 
 namespace rgui::doc {
+
+// The character at text[at] and the bytes it takes: U+FFFD for a byte that is not UTF-8.
+inline uint32_t CharacterAt(std::string_view text, size_t at, size_t& length) {
+    uint32_t cp = static_cast<unsigned char>(text[at]);
+    length = 1;
+    if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, at, cp, length)) {
+        cp = 0xFFFD;
+        length = 1;
+    }
+    return cp;
+}
 
 // A face as the views draw it: a font's, or one slanted or made heavier from it where the family has
 // no face of its own. Lengths are in em.
@@ -77,6 +89,8 @@ public:
         const Glyph* const page = Page(0);
         return page ? page : MakePage(0);
     }
+    // How wide `text` is on one line, em.
+    float Width(std::string_view text) const;
     const Face& FaceAt(uint16_t index) const { return *faces_[index].load(std::memory_order_acquire); }
     const Face& First() const { return FaceAt(0); }
 
