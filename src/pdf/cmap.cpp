@@ -13,7 +13,7 @@ namespace {
 #include "pdf/cp932.inc"
 
 // What reading a byte of a CMap and mapping a code cost, in PageWork's units.
-constexpr uint64_t kByteUnits = 8, kCodeUnits = 4;
+constexpr uint64_t kByteUnits = 40, kCodeUnits = 12;
 constexpr uint32_t kNone = 0xFFFFFFFFu;
 
 // The code a string of one to four bytes is; false for others.

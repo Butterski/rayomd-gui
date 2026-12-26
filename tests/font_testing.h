@@ -82,8 +82,10 @@ inline std::string CmapTable(const std::vector<Cmap>& maps) {
     return records + body;
 }
 
-// A TrueType font of `glyphs` glyphs; `names` are those of the glyphs from 1 on in its 'post' table.
-inline std::string TrueType(int glyphs, const std::vector<Cmap>& maps, const std::vector<std::string>& names = {}) {
+// A TrueType font of `glyphs` glyphs; `names` are those of the glyphs from 1 on in its 'post' table, `family` is
+// the name a font index finds it by.
+inline std::string TrueType(int glyphs, const std::vector<Cmap>& maps, const std::vector<std::string>& names = {},
+                            const std::string& family = "") {
     std::string head(54, '\0'), maxp = Be32(0x00010000) + Be16(glyphs), glyf, loca, hhea(36, '\0'), hmtx;
     head.replace(18, 2, Be16(1000));
     head.replace(50, 2, Be16(1));
@@ -109,6 +111,13 @@ inline std::string TrueType(int glyphs, const std::vector<Cmap>& maps, const std
             strings += static_cast<char>(names[i].size()) + names[i];
         }
         tables.push_back({"post", post + strings});
+    }
+    if (!family.empty()) {
+        std::string wide;
+        for (const char c : family) wide += Be16(c);
+        const int length = static_cast<int>(wide.size());
+        tables.push_back({"name", Be16(0) + Be16(1) + Be16(18) + Be16(3) + Be16(1) + Be16(0x409) + Be16(1) + Be16(length) +
+                                      Be16(0) + wide});
     }
     return Sfnt(std::string("\0\1\0\0", 4), tables);
 }
@@ -151,9 +160,19 @@ inline std::string Encrypted(std::string_view text, uint16_t key, int skip = 4) 
 inline std::string Charstring(const std::vector<int>& items) {
     std::string out;
     for (const int v : items) {
-        if (v >= 1200) out += std::string(1, '\x0C') + static_cast<char>(v - 1200);
-        else if (v >= 1000) out += static_cast<char>(v - 1000);
-        else out += '\xFF' + Be32(static_cast<uint32_t>(v));
+        if (v >= 1200) {
+            out += std::string(1, '\x0C') + static_cast<char>(v - 1200);
+        } else if (v >= 1000) {
+            out += static_cast<char>(v - 1000);
+        } else if (v >= -107 && v <= 107) {
+            out += static_cast<char>(v + 139);
+        } else if (v < -500) {
+            out += '\xFF' + Be32(static_cast<uint32_t>(v));
+        } else {
+            const int more = (v < 0 ? -v : v) - 108;
+            out += static_cast<char>((v < 0 ? 251 : 247) + more / 256);
+            out += static_cast<char>(more % 256);
+        }
     }
     return out;
 }
@@ -193,7 +212,7 @@ inline std::string Type1(Type1Form form = Type1Form::Binary) {
             "end end readonly put mark currentfile closefile\n";
     const std::string clear = "%!FontType1-1.0: Boxes\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding 256 array\n"
                               "0 1 255 {1 index exch /.notdef put} for\ndup 1 /foo put\ndup 2 /bar put\ndup 3 /flex "
-                              "put\ndup 65 /A put\n"
+                              "put\ndup 65 /A put\ndup 322 /A put\n"
                               "readonly def\ncurrentfile eexec\n";
     const std::string secret = Encrypted(hidden, 55665);
     const std::string zeros = "\n" + std::string(64, '0') + "\ncleartomark\n";

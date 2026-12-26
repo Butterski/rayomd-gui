@@ -37,7 +37,7 @@ private:
 // outlives a build.
 uint32_t IdOf(const PdfHash& hash) {
     static LruCache<PdfHash, uint32_t, PdfHashHasher> ids(size_t(1) << 16);
-    if (const auto found = ids.Find(hash)) return *found;
+    // The one kept first is returned.
     return *ids.Insert(hash, std::make_shared<const uint32_t>(text::NewGlyphSourceId()), sizeof(uint32_t) + sizeof(PdfHash));
 }
 

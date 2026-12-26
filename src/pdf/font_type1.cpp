@@ -362,7 +362,7 @@ bool Type1Interpreter::Accented() {
 
 bool Type1Outlines::Open(std::string_view data, PageWork& work) {
     // Deciphering a byte and finding the charstrings in what comes out.
-    constexpr uint64_t kByteUnits = 8;
+    constexpr uint64_t kByteUnits = 32;
     if (!work.Decode(data.size() * kByteUnits)) return false;
     // The clear text ends with "eexec"; the encrypted bytes follow, in hexadecimal or as they are.
     std::string_view clear;
@@ -445,7 +445,7 @@ void Type1Outlines::ReadClearText(std::string_view text) {
             name = token;
         } else if (token.empty()) {
             cursor.pos++;
-        } else if (token == "def" || token == "readonly") {
+        } else if (token == "def") {
             break;
         } else if (token == "put") {
             if (code >= 0 && code < 256) encoding_[code] = name;

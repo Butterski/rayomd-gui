@@ -6,12 +6,14 @@
 #include "font_testing.h"
 #include "pdf_testing.h"
 
+#include "common/file_io.h"
 #include "pdf/cmap.h"
 #include "pdf/encodings.h"
 #include "pdf/font_substitute.h"
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -58,7 +60,7 @@ Loaded Load(const std::string& entries, const std::string& descriptor = "", cons
             const rgui::text::FontIndex* index = nullptr, PageWork* work = nullptr) {
     Loaded out;
     out.file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100,
-                                      {"<< /Type /Font " + entries + 
+                                      {"<< /Type /Font " + entries +
                                            (descriptor.empty() ? "" : " /FontDescriptor 6 0 R") + " >>",
                                        "<< " + descriptor + " >>", Stream(program)}),
                               nullptr);
@@ -267,6 +269,12 @@ RGUI_TEST("pdf.font_type1") {
                               "/flex] >> /FirstChar 7 "
                               "/Widths [444]", descriptor, rgui::fonttest::Type1());
     CHECK(named[7] != 0 && named[8] != 0 && named[65] != 0 && named[0xB4] != 0 && named[1] == 0 && named.Of(7).width == 444);
+    // The font's own matrix gives the size of its units.
+    std::string wide = rgui::fonttest::Type1();
+    wide.replace(wide.find("0.001"), 5, "0.002");
+    const Loaded twice = Load("/Subtype /Type1", descriptor, wide);
+    CHECK_NEAR(twice.Box(65).Right(), 200, 0.01);
+    CHECK_EQ(twice.Of(65).width, 200.0);
     // Cut anywhere it is a font with fewer glyphs or none.
     const std::string whole = rgui::fonttest::Type1();
     for (size_t size = 0; size < whole.size(); size += 7) {
@@ -302,10 +310,16 @@ RGUI_TEST("pdf.cmap") {
     CMap unicode;
     read(unicode, "1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <0041> <0002> "
                   "<D83DDE00> <0003> "
-                  "<00660069> endbfchar 2 beginbfrange <0010> <0012> <0061> <0020> <0021> [<0078> <0079> <007A>] "
+                  "<00660069> <0004> <0041DE00> endbfchar 2 beginbfrange <0010> <0012> <0061> "
+                  "<0020> <0021> [<0078> <0079> <007A>] "
                   "endbfrange");
-    CHECK(unicode.Of(1) == 0x41 && unicode.Of(2) == 0x1F600 && unicode.Of(3) == 0 && unicode.Of(0x12) == 0x63);
+    CHECK(unicode.Of(1) == 0x41 && unicode.Of(2) == 0x1F600 && unicode.Of(3) == 0 && unicode.Of(4) == 0);
+    CHECK_EQ(unicode.Of(0x12), 0x63u);
     CHECK(unicode.Of(0x20) == 0x78 && unicode.Of(0x21) == 0x79 && unicode.Of(0x22) == 0);
+    // Of codes that begin alike the shorter ones are read.
+    CMap both;
+    read(both, "2 begincodespacerange <0000> <FFFF> <00> <7F> endcodespacerange");
+    CHECK(codes(both, "\x41\x81\x41") == (Codes{0x41, 0x8141}));
     CMap based;
     CHECK_EQ(read(based, "/Identity-H usecmap 1 begincidchar <0005> 9 endcidchar"), std::string("Identity-H"));
     based.AddIdentity();
@@ -332,18 +346,18 @@ namespace {
 
 // A composite font: object 6 is its CIDFont, 7 its program, 8 a stream for `entries` or `cidFont` to name.
 Loaded LoadComposite(const std::string& entries, const std::string& cidFont, const std::string& program,
-                     const std::string& stream = "",
-                     PageWork* work = nullptr) {
+                     const std::string& stream = "", PageWork* work = nullptr,
+                     const rgui::text::FontIndex* index = nullptr) {
     Loaded out;
     out.file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100,
                                       {"<< /Type /Font /Subtype /Type0 /DescendantFonts [6 0 R] " + entries + " >>",
-                                       "<< /Type /Font " + cidFont + 
+                                       "<< /Type /Font " + cidFont +
                                            (program.empty() ? "" : " /FontDescriptor << /FontFile2 7 0 R >>") + " >>",
                                        Stream(program), Stream(stream)}),
                               nullptr);
     CHECK(out.file != nullptr);
     PageWork own;
-    out.font = LoadFont(*out.file, out.file->Object(5), &TestFontIndex(), work ? *work : own);
+    out.font = LoadFont(*out.file, out.file->Object(5), index ? index : &TestFontIndex(), work ? *work : own);
     return out;
 }
 
@@ -384,6 +398,15 @@ RGUI_TEST("pdf.font_cmaps") {
                                        "1 endcidrange");
     CHECK(First(bytes, " ").glyph == 1 && First(bytes, " ").wordSpace && First(bytes, "!").glyph == 2 &&
           First(bytes, "!").width == 222);
+    // On Identity, from which it takes the direction too.
+    const Loaded based = LoadComposite("/Encoding 8 0 R", "/Subtype /CIDFontType2", program,
+                                       "/Identity-V usecmap 1 begincidchar <0002> 3 endcidchar");
+    CHECK(based.font->Vertical() && First(based, rgui::fonttest::Be16(2)).glyph == 3);
+    CHECK_EQ(First(based, rgui::fonttest::Be16(1)).glyph, uint16_t(1));
+    // A word space is a code of one byte.
+    const Loaded two = LoadComposite("/Encoding 8 0 R", "/Subtype /CIDFontType2", program,
+                                     "1 begincidchar <0020> 3 endcidchar");
+    CHECK(First(two, rgui::fonttest::Be16(32)).glyph == 3 && !First(two, rgui::fonttest::Be16(32)).wordSpace);
     CHECK(LoadComposite("/Encoding 8 0 R", "", program, "/90ms-RKSJ-H usecmap").font->Unsupported() == "font:cmap");
     CHECK(LoadComposite("/Encoding /UniJIS-UCS2-H", "", program).font->Unsupported() == "font:cmap");
     CHECK(LoadComposite("/Encoding /GBK-EUC-H", "", "").font->Unsupported() == "font:cmap");
@@ -430,6 +453,48 @@ RGUI_TEST("pdf.font_cmaps") {
                                            "");
     CHECK(First(japan, rgui::fonttest::Be16(34)).glyph == First(shared, rgui::fonttest::Be16(36)).glyph);
     CHECK(First(japan, rgui::fonttest::Be16(264)).glyph == First(shared, rgui::fonttest::Be16(36)).glyph);
+}
+
+RGUI_TEST("pdf.font_far_eastern") {
+    // A face of the system with a letter, half-wide katakana, two kanji, the first character of JIS X 0208 and one
+    // beyond U+FFFF, glyph i being 100 i wide.
+    const std::filesystem::path folder = std::filesystem::u8path(rgui::test::BuildDir()) / "test-far-eastern";
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    const Cmap map = {3, 10, 12, {{'A', 5}, {0x3000, 9}, {0x4E9C, 7}, {0x5516, 4}, {0xFF71, 6}, {0x20000, 8}}};
+    CHECK(RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "face.ttf").u8string()),
+                                 rgui::fonttest::TrueType(10, {map}, {}, "Noto Sans CJK JP")));
+    CHECK(RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "own.ttf").u8string()),
+                                 rgui::fonttest::TrueType(4, {{3, 1, 4, {{0x4E9C, 3}}}}, {}, "Ryumin Own")));
+    rgui::text::FontIndex index;
+    index.SetDirectories({folder.u8string()});
+    const auto load = [&](const char* encoding, const char* entries, const std::string& cmap = "") {
+        return LoadComposite(std::string("/Encoding ") + encoding,
+                             std::string("/Subtype /CIDFontType0 /CIDSystemInfo << /Ordering (Japan1) >> ") + entries, "",
+                             cmap, nullptr, &index);
+    };
+    // Shift-JIS: the widths are those of the CIDs, 231 on for letters and 327 on for katakana.
+    const Loaded shift = load("/90ms-RKSJ-H", "/BaseFont /Ryumin-Light /W [263 [111 250 112] 342 [113 333 114]]");
+    CHECK(shift.font->Unsupported().empty() && !shift.font->Vertical());
+    CHECK(First(shift, "A").glyph == 5 && First(shift, "A").width == 250 && First(shift, "\xB1").glyph == 6);
+    CHECK(First(shift, "\xB1").width == 333 && First(shift, "\x88\x9F").glyph == 7 &&
+          First(shift, "\x88\x9F").width == 1000);
+    CHECK(First(shift, " ").wordSpace && !First(shift, " ").shown);
+    CHECK_NEAR(shift.font->Source()->UnitsToEm(5).a, 0.0005, 1e-9);   // 250 for its 500
+    CHECK_NEAR(shift.font->Source()->UnitsToEm(7).a, 0.001, 1e-9);
+    // The font's own face goes before all others.
+    CHECK_EQ(First(load("/90ms-RKSJ-H", "/BaseFont /RyuminOwn"), "\x88\x9F").glyph, uint16_t(3));
+    // Unicode, with pairs and without; downwards; slanted where the face is not.
+    const Loaded pairs = load("/UniJIS-UTF16-V", "/BaseFont /KozMinPro-Regular,Italic /W [33 [111 250 112]]");
+    CHECK(pairs.font->Vertical() && First(pairs, "\xD8\x40\xDC\x01").glyph == 0);
+    CHECK_EQ(First(pairs, std::string_view("\xD8\x40\xDC\x00", 4)).glyph, uint16_t(8));
+    CHECK(First(pairs, rgui::fonttest::Be16('A')).originX == 125 && !First(pairs, rgui::fonttest::Be16(' ')).wordSpace);
+    CHECK(pairs.font->Source()->UnitsToEm(7).c > 0 && shift.font->Source()->UnitsToEm(7).c == 0);
+    // The CIDs of Adobe-Japan1: 633 and 1125 begin JIS X 0208 and its kanji, 1126 follows.
+    const Loaded cids = load("/Identity-H", "");
+    CHECK(First(cids, rgui::fonttest::Be16(34)).glyph == 5 && First(cids, rgui::fonttest::Be16(264)).glyph == 5);
+    CHECK(First(cids, rgui::fonttest::Be16(343)).glyph == 6 && First(cids, rgui::fonttest::Be16(633)).glyph == 9);
+    CHECK(First(cids, rgui::fonttest::Be16(1125)).glyph == 7 && First(cids, rgui::fonttest::Be16(1126)).glyph == 4);
 }
 
 RGUI_TEST("pdf.font_type3") {
@@ -607,6 +672,9 @@ RGUI_TEST("pdf.font_type1_operators") {
     // Moves and lines from the bearing on.
     is(box({5, 6, kMove, 100, kH, 50, kV}), {15, 6, 115, 56, 700});
     is(box({6, 1004, 5, 1022, 100, 50, 1005}), {15, 6, 115, 56, 700});
+    // Numbers in all their forms.
+    is(box({107, -107, kMove, 108, kH, 363, kV}), {117, -107, 225, 256, 700});
+    is(box({364, -108, kMove, 999, kH, -363, kV, -900, kH}), {374, -471, 1373, -108, 700});
     // Curves: the control points count in the box.
     is(box({0, 0, kMove, 1, 2, 30, 40, 5, 6, 1008}), {10, 0, 46, 48});
     is(box({0, 0, kMove, 20, 30, 40, 50, 1030}), {10, 0, 90, 60});
@@ -629,7 +697,7 @@ RGUI_TEST("pdf.font_type1_operators") {
     is(box({0, 0, kMove, 100, kH, 50, 0, kDiv, kV}), {0, 0, 0, 0});
     // A glyph of 48 operands an operator out of a long subroutine is refused by its length, and paid for.
     std::vector<int> hints, calls = {0, 700, kHsbw};
-    for (int i = 0; i < 200; i++) hints.insert(hints.end(), {1, 2, 3, 4, 5, 1001});
+    for (int i = 0; i < 400; i++) hints.insert(hints.end(), {1, 2, 3, 4, 5, 1001});
     for (int i = 0; i < 40; i++) calls.insert(calls.end(), {0, kCall});
     calls.push_back(kEnd);
     hints.push_back(kReturn);
