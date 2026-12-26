@@ -26,7 +26,8 @@ struct Info {
 };
 
 // All rows, one after the other.
-Result Run(const std::string& data, const CcittParams& params, std::string& out, Info& info, int maxRows = std::numeric_limits<int>::max()) {
+Result Run(const std::string& data, const CcittParams& params, std::string& out, Info& info,
+           int maxRows = std::numeric_limits<int>::max()) {
     rgui::pdf::PageWork work;
     rgui::pdf::CcittReader reader(reinterpret_cast<const uint8_t*>(data.data()), data.size(), params, maxRows, work);
     out.clear();
@@ -339,7 +340,8 @@ RGUI_TEST("ccitt.consecutive") {
     Info info;
     CHECK(Run(data, params, decoded, info, 9) == Result::Ok && info.rows == 9 &&
                       info.bytesUsed == a.size() && decoded == Pack(first, true));
-    CHECK(Run(data.substr(info.bytesUsed), params, decoded, info, 5) == Result::Ok && info.rows == 5 && decoded == Pack(second, true));
+    CHECK(Run(data.substr(info.bytesUsed), params, decoded, info, 5) == Result::Ok && info.rows == 5 &&
+          decoded == Pack(second, true));
     // T.88 H.1 15(i): the first plane of the halftone example, 8 bytes with its EOFB (8 x 9 with
     // these rows: V0 and VL1 codes).
     const std::string plane("\xAA\xAA\xAA\xAA\x80\x08\x00\x80", 8);
@@ -396,9 +398,13 @@ RGUI_TEST("ccitt.images") {
     // As a PDF's image: at its size, a quarter as large, cut, and with rows of another size than the filter's.
     const Image picture = MakeImage(200, 90);
     const std::string data = Encode(picture, Mode());
-    const auto decode = [](const std::string& bytes, const std::string& size, const std::string& parms, int level, rgui::gfx::Image& image) {
-        const std::string dict = " /Subtype /Image " + size + " /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << " + parms + " >>";
-        const auto file = rgui::pdf::PdfFile::Parse(rgui::pdftest::PagePdf("", "<< >>", 100, 100, {rgui::pdftest::Stream(bytes, dict)}), nullptr);
+    const auto decode = [](const std::string& bytes, const std::string& size, const std::string& parms, int level,
+                           rgui::gfx::Image& image) {
+        const std::string dict =
+            " /Subtype /Image " + size +
+            " /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << " + parms + " >>";
+        const auto file = rgui::pdf::PdfFile::Parse(
+            rgui::pdftest::PagePdf("", "<< >>", 100, 100, {rgui::pdftest::Stream(bytes, dict)}), nullptr);
         std::string reason;
         rgui::pdf::PageWork work;
         CHECK(rgui::pdf::DecodeImage(*file, {&file->Object(5), nullptr, {}, false}, image, &reason, level, work));
@@ -407,7 +413,9 @@ RGUI_TEST("ccitt.images") {
     rgui::gfx::Image image;
     CHECK_EQ(decode(data, "/Width 200 /Height 90", "/K -1 /Columns 200", 0, image), std::string());
     bool same = true;
-    for (size_t i = 0; i < image.pixels.size(); i++) same = same && (image.pixels[i] == 0xFF000000u) == (picture[i / 200][i % 200] != 0);
+    for (size_t i = 0; i < image.pixels.size(); i++) {
+        same = same && (image.pixels[i] == 0xFF000000u) == (picture[i / 200][i % 200] != 0);
+    }
     CHECK(same);
     rgui::gfx::Image quarter;
     CHECK_EQ(decode(data, "/Width 200 /Height 90", "/K -1 /Columns 200", 2, quarter), std::string());
@@ -417,6 +425,7 @@ RGUI_TEST("ccitt.images") {
     CHECK_EQ(decode(data, "/Width 400 /Height 45", "/K -1 /Columns 200", 0, wide), std::string());
     CHECK(wide.pixels == image.pixels);
     rgui::gfx::Image cut;
-    CHECK_EQ(decode(data.substr(0, data.size() / 2), "/Width 200 /Height 90", "/K -1 /Columns 200", 0, cut), std::string("damaged"));
+    CHECK_EQ(decode(data.substr(0, data.size() / 2), "/Width 200 /Height 90", "/K -1 /Columns 200", 0, cut),
+             std::string("damaged"));
     CHECK(cut.pixels[0] == image.pixels[0] && cut.pixels.back() == 0xFFFFFFFFu);
 }

@@ -226,9 +226,10 @@ constexpr StandardLine kB3[] = {{-256, 8, 8, N}, {0, 1, 0, N},     {1, 2, 0, N},
 constexpr StandardLine kB4[] = {{1, 1, 0, N}, {2, 2, 0, N}, {3, 3, 0, N}, {4, 4, 3, N}, {12, 5, 6, N}, {76, 5, 32, N}};
 constexpr StandardLine kB5[] = {{-255, 7, 8, N}, {1, 1, 0, N},  {2, 2, 0, N},     {3, 3, 0, N},
                                 {4, 4, 3, N},    {12, 5, 6, N}, {-256, 7, 32, L}, {76, 6, 32, N}};
-constexpr StandardLine kB6[] = {{-2048, 5, 10, N}, {-1024, 4, 9, N}, {-512, 4, 8, N},   {-256, 4, 7, N}, {-128, 5, 6, N},
-                                {-64, 5, 5, N},    {-32, 4, 5, N},   {0, 2, 7, N},      {128, 3, 7, N},  {256, 3, 8, N},
-                                {512, 4, 9, N},    {1024, 4, 10, N}, {-2049, 6, 32, L}, {2048, 6, 32, N}};
+constexpr StandardLine kB6[] = {{-2048, 5, 10, N}, {-1024, 4, 9, N}, {-512, 4, 8, N}, {-256, 4, 7, N},
+                                {-128, 5, 6, N},   {-64, 5, 5, N},   {-32, 4, 5, N},  {0, 2, 7, N},
+                                {128, 3, 7, N},    {256, 3, 8, N},   {512, 4, 9, N},  {1024, 4, 10, N},
+                                {-2049, 6, 32, L}, {2048, 6, 32, N}};
 constexpr StandardLine kB7[] = {{-1024, 4, 9, N}, {-512, 3, 8, N},  {-256, 4, 7, N},   {-128, 5, 6, N}, {-64, 5, 5, N},
                                 {-32, 4, 5, N},   {0, 4, 5, N},     {32, 5, 5, N},     {64, 5, 6, N},   {128, 4, 7, N},
                                 {256, 3, 8, N},   {512, 3, 9, N},   {1024, 3, 10, N},  {-1025, 5, 32, L},
@@ -243,10 +244,10 @@ constexpr StandardLine kB9[] = {{-31, 8, 4, N},   {-15, 9, 2, N},  {-11, 8, 2, N
                                 {7, 3, 5, N},     {39, 6, 2, N},   {43, 4, 5, N},   {75, 4, 6, N},    {139, 5, 7, N},
                                 {267, 5, 8, N},   {523, 6, 8, N},  {779, 7, 9, N},  {1291, 6, 11, N}, {-32, 9, 32, L},
                                 {3339, 9, 32, N}, {0, 2, 0, O}};
-constexpr StandardLine kB10[] = {{-21, 7, 4, N},  {-5, 8, 0, N},   {-4, 7, 0, N},    {-3, 5, 0, N},    {-2, 2, 2, N},
-                                 {2, 5, 0, N},    {3, 6, 0, N},    {4, 7, 0, N},     {5, 8, 0, N},     {6, 2, 6, N},
-                                 {70, 5, 5, N},   {102, 6, 5, N},  {134, 6, 6, N},   {198, 6, 7, N},   {326, 6, 8, N},
-                                 {582, 6, 9, N},  {1094, 6, 10, N}, {2118, 7, 11, N}, {-22, 8, 32, L},  {4166, 8, 32, N},
+constexpr StandardLine kB10[] = {{-21, 7, 4, N}, {-5, 8, 0, N},    {-4, 7, 0, N},    {-3, 5, 0, N},   {-2, 2, 2, N},
+                                 {2, 5, 0, N},   {3, 6, 0, N},     {4, 7, 0, N},     {5, 8, 0, N},    {6, 2, 6, N},
+                                 {70, 5, 5, N},  {102, 6, 5, N},   {134, 6, 6, N},   {198, 6, 7, N},  {326, 6, 8, N},
+                                 {582, 6, 9, N}, {1094, 6, 10, N}, {2118, 7, 11, N}, {-22, 8, 32, L}, {4166, 8, 32, N},
                                  {0, 2, 0, O}};
 constexpr StandardLine kB11[] = {{1, 1, 0, N},  {2, 2, 1, N},  {4, 4, 0, N},  {5, 4, 1, N},  {7, 5, 1, N},
                                  {9, 5, 2, N},  {13, 6, 2, N}, {17, 7, 2, N}, {21, 7, 3, N}, {29, 7, 4, N},
@@ -288,8 +289,9 @@ constexpr SortedLines Sorted(const StandardLine (&from)[kCount]) {
     return sorted;
 }
 
-constexpr SortedLines kSorted[15] = {Sorted(kB1), Sorted(kB2),  Sorted(kB3),  Sorted(kB4),  Sorted(kB5),  Sorted(kB6),  Sorted(kB7), Sorted(kB8),
-                                     Sorted(kB9), Sorted(kB10), Sorted(kB11), Sorted(kB12), Sorted(kB13), Sorted(kB14), Sorted(kB15)};
+constexpr SortedLines kSorted[15] = {Sorted(kB1),  Sorted(kB2),  Sorted(kB3),  Sorted(kB4),  Sorted(kB5),
+                                     Sorted(kB6),  Sorted(kB7),  Sorted(kB8),  Sorted(kB9),  Sorted(kB10),
+                                     Sorted(kB11), Sorted(kB12), Sorted(kB13), Sorted(kB14), Sorted(kB15)};
 
 template <size_t kCount>
 constexpr HuffTable Table(const StandardLine (&from)[kCount], int number) {

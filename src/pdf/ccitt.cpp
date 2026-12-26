@@ -214,7 +214,12 @@ void CcittBits::Refill() {
 }
 
 CcittReader::CcittReader(const uint8_t* data, size_t size, const CcittParams& params, int maxRows, PageWork& work)
-    : in_(data, size), size_(size), params_(params), columns_(static_cast<uint32_t>(params.columns)), maxRows_(maxRows), work_(work),
+    : in_(data, size),
+      size_(size),
+      params_(params),
+      columns_(static_cast<uint32_t>(params.columns)),
+      maxRows_(maxRows),
+      work_(work),
       needsEol_(params.endOfLine) {
     // Changes rise, so a row has no more than columns; a horizontal mode may write one more.
     for (Changes* changes : {&above_, &row_}) changes->at.resize(columns_ + 1 + kSentinels);
@@ -229,7 +234,8 @@ bool CcittReader::Pay(uint32_t step) {
     return step % kSteps != 0 || work_.Decode(kSteps * kCodeUnits);
 }
 
-// Fill bits and an end-of-line pattern, when the data stands at one. Zeros up to the data's end are read, and no pattern.
+// Fill bits and an end-of-line pattern, when the data stands at one. Zeros up to the data's end are read, and no
+// pattern.
 bool CcittReader::ReadEol() {
     if (in_.Peek(12) > 1 || in_.AtEnd()) return false;
     for (uint32_t step = 1; Pay(step); step++) {
@@ -393,7 +399,8 @@ bool CcittReader::Next() {
     if (rows_ > 0) std::swap(above_, row_);
     const bool good = (oneDimensional ? ReadLine1D() : ReadLine2D()) && !in_.PastEnd();
     if (!good) {
-        const bool goesOn = params_.endOfLine && params_.k >= 0 && broken_ < params_.damagedRowsBeforeError && SkipToEol();
+        const bool goesOn = params_.endOfLine && params_.k >= 0 && broken_ < params_.damagedRowsBeforeError &&
+                            SkipToEol();
         if (!goesOn) return End(true);
         eolRead_ = true;
         broken_++;
@@ -413,7 +420,8 @@ void CcittReader::Write(uint8_t* out) const {
     for (size_t i = 0; i < row_.count; i += 2) {
         const uint32_t start = row_.at[i], last = row_.at[i + 1] - 1;
         const uint32_t first = start >> 3, end = last >> 3;
-        const uint8_t head = static_cast<uint8_t>(0xFF >> (start & 7)), tail = static_cast<uint8_t>(0xFF << (7 - (last & 7)));
+        const uint8_t head = static_cast<uint8_t>(0xFF >> (start & 7)),
+                      tail = static_cast<uint8_t>(0xFF << (7 - (last & 7)));
         if (first == end) {
             out[first] ^= static_cast<uint8_t>(head & tail);
             continue;
@@ -429,8 +437,12 @@ namespace {
 class CcittRows final : public ImageRows {
 public:
     CcittRows(const uint8_t* data, size_t size, const CcittParams& params, const RowShape& shape, PageWork& work)
-        : reader_(data, size, params, std::numeric_limits<int>::max(), work), work_(work), line_((static_cast<size_t>(params.columns) + 7) / 8),
-          row_(shape.RowBytes()), given_(line_.size()), left_(shape.height) {
+        : reader_(data, size, params, std::numeric_limits<int>::max(), work),
+          work_(work),
+          line_((static_cast<size_t>(params.columns) + 7) / 8),
+          row_(shape.RowBytes()),
+          given_(line_.size()),
+          left_(shape.height) {
         width = shape.width;
         height = shape.height;
         components = shape.components;
@@ -480,7 +492,8 @@ private:
 
 } // namespace
 
-std::unique_ptr<ImageRows> OpenCcitt(const uint8_t* data, size_t size, const CcittParams& params, const RowShape& shape, PageWork& work) {
+std::unique_ptr<ImageRows> OpenCcitt(const uint8_t* data, size_t size, const CcittParams& params, const RowShape& shape,
+                                     PageWork& work) {
     return std::make_unique<CcittRows>(data, size, params, shape, work);
 }
 

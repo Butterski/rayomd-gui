@@ -20,7 +20,10 @@ class StoredRows final : public ImageRows {
 public:
     // The rows from `first` on.
     StoredRows(PdfData data, const RowShape& shape, int first = 0)
-        : data_(std::move(data)), rowBytes_(shape.RowBytes()), at_(static_cast<size_t>(first) * rowBytes_), left_(shape.height - first) {
+        : data_(std::move(data)),
+          rowBytes_(shape.RowBytes()),
+          at_(static_cast<size_t>(first) * rowBytes_),
+          left_(shape.height - first) {
         width = shape.width;
         height = shape.height;
         components = shape.components;
@@ -53,8 +56,15 @@ class FlateRows final : public ImageRows {
 public:
     enum class Predictor : uint8_t { None, Tiff, Png };
 
-    FlateRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const RowShape& shape, Predictor predictor, PageWork& work)
-        : file_(file), source_(source), data_(std::move(data)), shape_(shape), predictor_(predictor), rowBytes_(shape.RowBytes()), work_(work) {
+    FlateRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const RowShape& shape,
+              Predictor predictor, PageWork& work)
+        : file_(file),
+          source_(source),
+          data_(std::move(data)),
+          shape_(shape),
+          predictor_(predictor),
+          rowBytes_(shape.RowBytes()),
+          work_(work) {
         width = shape.width;
         height = shape.height;
         components = shape.components;
@@ -62,7 +72,8 @@ public:
         if (predictor != Predictor::None) rows_.resize((predictor == Predictor::Png ? 3 : 1) * rowBytes_);
         // The output may be longer than the image, which only the rows tell.
         const std::string_view bytes = data_.data.bytes;
-        broken_ = !reader_.Start(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), std::numeric_limits<size_t>::max(), 2 * (rowBytes_ + 1));
+        broken_ = !reader_.Start(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
+                                 std::numeric_limits<size_t>::max(), 2 * (rowBytes_ + 1));
     }
 
     const uint8_t* Next() override {
@@ -101,7 +112,8 @@ private:
         uint8_t* const second = up_ == base + 2 * rowBytes_ ? base + rowBytes_ : base + 2 * rowBytes_;
         const size_t pixelBytes = std::max<size_t>(1, static_cast<size_t>(components) * static_cast<size_t>(bits) / 8);
         const uint8_t* const next = stored + rowBytes_ + 1;
-        if (two ? !TinyPdf::Internal::UnfilterPngRows(stored[0], stored + 1, next[0], next + 1, up_, rowBytes_, pixelBytes, first, second)
+        if (two ? !TinyPdf::Internal::UnfilterPngRows(stored[0], stored + 1, next[0], next + 1, up_, rowBytes_,
+                                                      pixelBytes, first, second)
                 : !TinyPdf::Internal::UnfilterPngRow(stored[0], stored + 1, up_, rowBytes_, pixelBytes, first)) {
             return nullptr;
         }
@@ -115,7 +127,8 @@ private:
         if (!rest_) {
             DecodedStream whole;
             // Room for the image, and for what a filter before the last gives.
-            const size_t limit = std::min(kMaxWholeBytes, rowBytes_ * static_cast<size_t>(height) + 4 * data_.data.bytes.size());
+            const size_t limit = std::min(kMaxWholeBytes,
+                                          rowBytes_ * static_cast<size_t>(height) + 4 * data_.data.bytes.size());
             const bool read = DecodeSource(file_, source_, limit, work_, whole, nullptr, false);
             rest_ = std::make_unique<StoredRows>(read ? std::move(whole.data) : PdfData(), shape_, next_);
         }
@@ -145,18 +158,24 @@ private:
 
 bool DecodeSource(const PdfFile& file, const ImageSource& source, size_t limit, PageWork& work, DecodedStream& out,
                   std::string* reason, bool leaveFlate) {
-    return source.isInline ? DecodeInline(file, file.Resolve(*source.entry), source.inlineData, limit, work, out, reason, leaveFlate)
+    return source.isInline ? DecodeInline(file, file.Resolve(*source.entry), source.inlineData, limit, work, out,
+                                          reason, leaveFlate)
                            : DecodeStream(file, *source.entry, limit, work, out, reason, leaveFlate);
 }
 
-std::unique_ptr<ImageRows> OpenStreamRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const RowShape& shape,
-                                          PageWork& work, std::string* reason) {
+std::unique_ptr<ImageRows> OpenStreamRows(const PdfFile& file, const ImageSource& source, DecodedStream data,
+                                          const RowShape& shape, PageWork& work, std::string* reason) {
     if (data.codec == ImageCodec::None) return std::make_unique<StoredRows>(std::move(data.data), shape);
-    const auto number = [&](std::string_view key, int64_t fallback) { return data.parms ? file.Get(*data.parms, key).Int(fallback) : fallback; };
+    const auto number = [&](std::string_view key, int64_t fallback) {
+        return data.parms ? file.Get(*data.parms, key).Int(fallback) : fallback;
+    };
     const int64_t predictor = number("Predictor", 1);
     const bool predicted = predictor == 2 || predictor >= 10;
-    if (!predicted || (number("Colors", 1) == shape.components && number("BitsPerComponent", 8) == shape.bits && number("Columns", 1) == shape.width)) {
-        const auto kind = !predicted ? FlateRows::Predictor::None : predictor == 2 ? FlateRows::Predictor::Tiff : FlateRows::Predictor::Png;
+    if (!predicted || (number("Colors", 1) == shape.components && number("BitsPerComponent", 8) == shape.bits &&
+                       number("Columns", 1) == shape.width)) {
+        const auto kind = !predicted       ? FlateRows::Predictor::None
+                          : predictor == 2 ? FlateRows::Predictor::Tiff
+                                           : FlateRows::Predictor::Png;
         return std::make_unique<FlateRows>(file, source, std::move(data), shape, kind, work);
     }
     DecodedStream whole;

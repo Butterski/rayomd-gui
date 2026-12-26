@@ -449,7 +449,8 @@ RGUI_TEST("pdf.limits_images") {
     CHECK(second.pixels == page.pixels);
     std::printf("again: %.1f ms\n", ms);
 
-    // 17 distinct images of 2^26 units each, three for a byte inflated and one for a pixel made: 16 fit the page's 2^30.
+    // 17 distinct images of 2^26 units each, three for a byte inflated and one for a pixel made, and what a row and an
+    // image take: 15 fit the page's 2^30.
     std::string content, resources = "<< /XObject <<";
     std::vector<std::string> objects;
     for (int i = 0; i < 17; i++) {
@@ -463,7 +464,7 @@ RGUI_TEST("pdf.limits_images") {
     Print("17 4096^2 images", many, ms);
     CHECK(Has(many, "budget"));
     CHECK(many.decoded <= RenderLimits::kDecode);
-    CHECK_EQ(many.images, uint32_t(16));
+    CHECK_EQ(many.images, uint32_t(15));
     CHECK(ms < 10000 * kSlow);
 
     // DecodeImage itself: every row is paid for, and nothing comes of an image that is not paid whole.
@@ -479,7 +480,7 @@ RGUI_TEST("pdf.limits_images") {
         CHECK_EQ(reason, std::string("budget"));
         CHECK(work.stop == rgui::pdf::PageWork::Stop::Decode && out.pixels.empty());
         rgui::pdf::PageWork enough;
-        enough.decode = 4 * 64 * 64;
+        enough.decode = 10000 + 64 * (4 * 64 + 100);  // the image, its rows
         CHECK(rgui::pdf::DecodeImage(*file, source, out, &reason, 3, enough));
         CHECK_EQ(enough.decode, uint64_t(0));
         CHECK(out.width == 8 && out.height == 8 && (out.pixels[0] & 0xFF) == 1);

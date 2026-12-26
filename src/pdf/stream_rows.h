@@ -6,8 +6,8 @@
 //
 // Data that ends early gives the rows it has, the last with zeros for what it lacks, and sets `damaged`.
 // Flate data that breaks is decoded once more by the engine, which keeps what comes before the damage
-// to the byte. The engine inflates up to 288 KB at a time, about a millisecond, in which nobody looks at the
-// cancel flag.
+// to the byte. The engine inflates up to 288 KB at a time, 0.1 to 0.5 ms, in which nobody looks at the
+// cancel flag; nor does anybody in what is decoded whole.
 #pragma once
 
 #include "pdf/filters.h"
@@ -42,12 +42,14 @@ struct RowShape {
     int components = 1;
     int bits = 8;
 
-    size_t RowBytes() const { return (static_cast<size_t>(width) * static_cast<size_t>(components) * static_cast<size_t>(bits) + 7) / 8; }
+    size_t RowBytes() const {
+        return (static_cast<size_t>(width) * static_cast<size_t>(components) * static_cast<size_t>(bits) + 7) / 8;
+    }
 };
 
 // The rows of `source`, whose `data` DecodeSource left at a Flate or at none. nullptr, with `reason`, when
 // they cannot be read. `file`, `work` and what `source` points to outlive the rows.
-std::unique_ptr<ImageRows> OpenStreamRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const RowShape& shape,
-                                          PageWork& work, std::string* reason);
+std::unique_ptr<ImageRows> OpenStreamRows(const PdfFile& file, const ImageSource& source, DecodedStream data,
+                                          const RowShape& shape, PageWork& work, std::string* reason);
 
 } // namespace rgui::pdf

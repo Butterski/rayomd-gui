@@ -56,8 +56,8 @@ int FuzzColor(const uint8_t* data, size_t size) {
     const std::string samples(kPixels * 2 * pdf::ColorSpace::kMaxComponents, size > 0 ? static_cast<char>(data[size / 2]) : '\x5A');
     for (const int bits : {1, 2, 4, 8, 16}) {
         uint32_t pixels[kPixels];
-        pdf::PixelRows rows(space, bits, nullptr);
         work = fresh();
+        pdf::PixelRows rows(space, bits, nullptr, nullptr, work);
         if (!rows.Row(reinterpret_cast<const uint8_t*>(samples.data()), kPixels, pixels, work)) continue;
         for (const uint32_t pixel : pixels) {
             if (pixel >> 24 != 255) Fail("a pixel that is not opaque");

@@ -74,7 +74,8 @@ struct Budget {
 
 // Sizes `b` to width x height, every pixel `value`. TooLarge past kMaxPixels.
 Status Allocate(Bitmap& b, int64_t width, int64_t height, uint32_t value, Budget& budget);
-// Combines `src` into `dst` with its top left pixel at (x, y); parts outside `dst` are ignored. False once the work stops.
+// Combines `src` into `dst` with its top left pixel at (x, y); parts outside `dst` are ignored. False once the work
+// stops.
 bool Combine(Bitmap& dst, const View& src, int64_t x, int64_t y, CombineOp op, Budget& budget);
 
 // ---------------------------------------------------------------- MQ arithmetic decoder (annex E)
@@ -148,9 +149,10 @@ public:
         return d;
     }
 
-    // How many of the next `most` decisions by `cx` are its more probable symbol for certain and leave its state and the
-    // interval's size as they are but for the subtraction: takes them at once. Each of them needs Chigh >= Qe before
-    // it and A >= 0x8000 behind it, and takes Qe off both (this decoder's C falls with the more probable symbol).
+    // How many of the next `most` decisions by `cx` are its more probable symbol for certain and leave its state and
+    // the interval's size as they are but for the subtraction: takes them at once. Each of them needs Chigh >= Qe
+    // before it and A >= 0x8000 behind it, and takes Qe off both (this decoder's C falls with the more probable
+    // symbol).
     RAYOMD_HOT_INLINE uint32_t TakeProbable(Context cx, uint32_t most) {
         const uint32_t qe = kQeTable[cx >> 1].qe;
         const uint32_t room = std::min(a_ - 0x8000, c_ >> 16);
@@ -409,6 +411,7 @@ Status DecodeText(const TextParams& params, MqDecoder& mq, IntDecoders& ints, Co
 // ---------------------------------------------------------------- the page
 
 // The first page's bitmap, 1 for black. Ok, with `damaged`, for what the segments before a broken one made of it.
-Status DecodePage(const uint8_t* data, size_t size, const Jbig2Globals* globals, PageWork& work, Bitmap& page, bool& damaged);
+Status DecodePage(const uint8_t* data, size_t size, const Jbig2Globals* globals, PageWork& work, Bitmap& page,
+                  bool& damaged);
 
 } // namespace rgui::pdf::jbig2

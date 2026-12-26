@@ -33,9 +33,9 @@ std::shared_ptr<const Jbig2Globals> ReadJbig2Globals(std::string data, PageWork&
 // What they hold, for a cache.
 size_t BytesOf(const Jbig2Globals& globals);
 
-// An image's rows from JBIG2 data, decoded here, with `globals` or nullptr. The filter's bytes are taken as they come where
-// its rows have another size than the image's. nullptr, with `reason`, for what gives no page.
-std::unique_ptr<ImageRows> OpenJbig2(const uint8_t* data, size_t size, const Jbig2Globals* globals, const RowShape& shape,
-                                     PageWork& work, std::string* reason);
+// An image's rows from JBIG2 data, decoded here, with `globals` or nullptr. The filter's bytes are taken as they come
+// where its rows have another size than the image's. nullptr, with `reason`, for what gives no page.
+std::unique_ptr<ImageRows> OpenJbig2(const uint8_t* data, size_t size, const Jbig2Globals* globals,
+                                     const RowShape& shape, PageWork& work, std::string* reason);
 
 } // namespace rgui::pdf

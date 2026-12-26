@@ -30,7 +30,9 @@ int FuzzCcitt(const uint8_t* data, size_t size) {
         rows++;
         // White behind the last column.
         const int behind = static_cast<int>(row.size()) * 8 - params.columns;
-        if (((row.back() ^ (params.blackIs1 ? 0 : 0xFF)) & ((1 << behind) - 1)) != 0) Fail("CcittReader wrote behind a row");
+        if (((row.back() ^ (params.blackIs1 ? 0 : 0xFF)) & ((1 << behind) - 1)) != 0) {
+            Fail("CcittReader wrote behind a row");
+        }
     }
     if (rows > kRows || reader.Next()) Fail("CcittReader rows");
     if (reader.BytesUsed() > size - 5) Fail("CcittReader read more than there is");

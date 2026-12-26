@@ -152,7 +152,8 @@ private:
     Status Place(const Header& h, Bitmap& region, const RegionInfo& info, bool immediate);
     Status Store(const Stored& s);
     Stored* Find(uint32_t number);
-    Status UserTable(const std::vector<const Stored*>& tables, size_t& next, OwnHuffTable& out, const HuffTable*& table);
+    Status UserTable(const std::vector<const Stored*>& tables, size_t& next, OwnHuffTable& out,
+                     const HuffTable*& table);
 
     Budget budget_;
     std::vector<uint32_t> references_;
@@ -370,7 +371,8 @@ Status Decoder::Place(const Header& h, Bitmap& region, const RegionInfo& info, b
         const Status status = GrowPage(int64_t(info.y) + region.height);
         if (status != Status::Ok) return status;
     }
-    return Combine(page_, ViewOf(region), info.x, info.y, static_cast<CombineOp>(op), budget_) ? Status::Ok : Status::TooLarge;
+    return Combine(page_, ViewOf(region), info.x, info.y, static_cast<CombineOp>(op), budget_) ? Status::Ok
+                                                                                               : Status::TooLarge;
 }
 
 Status Decoder::UserTable(const std::vector<const Stored*>& tables, size_t& next, OwnHuffTable& out,
@@ -563,7 +565,9 @@ Status Decoder::SymbolDictionary(const Header& h, const uint8_t* d, size_t n) {
                         reader.Align();
                     } else {
                         id = DecodeIaid(mq_, ints_.iaid.data(), codeLength);
-                        if (!DecodeInt(mq_, ints_.iardx, rdx) || !DecodeInt(mq_, ints_.iardy, rdy)) return Status::Corrupt;
+                        if (!DecodeInt(mq_, ints_.iardx, rdx) || !DecodeInt(mq_, ints_.iardy, rdy)) {
+                            return Status::Corrupt;
+                        }
                     }
                     if (id >= symbols_.size()) return Status::Corrupt;
                     RefinementParams rp;
@@ -883,7 +887,9 @@ Status Decoder::HalftoneRegion(const Header& h, const uint8_t* d, size_t n) {
                 status = DecodeGeneric(mq_, generic_.data(), gp, plane, budget_);
             }
             if (status != Status::Ok) return status;
-            if (j != bits - 1 && !Combine(plane, ViewOf(previous), 0, 0, CombineOp::Xor, budget_)) return Status::TooLarge;
+            if (j != bits - 1 && !Combine(plane, ViewOf(previous), 0, 0, CombineOp::Xor, budget_)) {
+                return Status::TooLarge;
+            }
             for (uint32_t m = 0; m < gridHeight; m++) {
                 if (!budget_.Spend(gridWidth)) return Status::TooLarge;
                 const uint8_t* row = plane.data.data() + size_t(m) * plane.stride;
@@ -981,7 +987,9 @@ Status Decoder::RefinementRegion(const Header& h, const uint8_t* d, size_t n) {
         if (!havePage_) return Status::Corrupt;
         Status status = Allocate(reference_, info.width, info.height, 0, budget_);
         if (status != Status::Ok) return status;
-        if (!Combine(reference_, ViewOf(page_), -int64_t(info.x), -int64_t(info.y), CombineOp::Replace, budget_)) return Status::TooLarge;
+        if (!Combine(reference_, ViewOf(page_), -int64_t(info.x), -int64_t(info.y), CombineOp::Replace, budget_)) {
+            return Status::TooLarge;
+        }
         rp.reference = ViewOf(reference_);
     }
     Status status = Allocate(region_, info.width, info.height, 0, budget_);
@@ -1010,7 +1018,8 @@ namespace {
 
 class Jbig2Rows final : public ImageRows {
 public:
-    Jbig2Rows(jbig2::Bitmap page, bool broken, const RowShape& shape) : page_(std::move(page)), row_(shape.RowBytes()), left_(shape.height) {
+    Jbig2Rows(jbig2::Bitmap page, bool broken, const RowShape& shape)
+        : page_(std::move(page)), row_(shape.RowBytes()), left_(shape.height) {
         width = shape.width;
         height = shape.height;
         components = shape.components;
@@ -1040,7 +1049,8 @@ private:
 
 } // namespace
 
-jbig2::Status jbig2::DecodePage(const uint8_t* data, size_t size, const Jbig2Globals* globals, PageWork& work, Bitmap& page, bool& damaged) {
+jbig2::Status jbig2::DecodePage(const uint8_t* data, size_t size, const Jbig2Globals* globals, PageWork& work,
+                                Bitmap& page, bool& damaged) {
     Decoder decoder(work);
     if (globals) decoder.Begin(globals->dictionaries);
     const Status status = decoder.ReadStream(data, size);
@@ -1055,7 +1065,8 @@ std::shared_ptr<const Jbig2Globals> ReadJbig2Globals(std::string data, PageWork&
     auto globals = std::make_shared<Jbig2Globals>();
     globals->data = std::move(data);
     jbig2::Decoder decoder(work);
-    const jbig2::Status status = decoder.ReadStream(reinterpret_cast<const uint8_t*>(globals->data.data()), globals->data.size());
+    const jbig2::Status status = decoder.ReadStream(reinterpret_cast<const uint8_t*>(globals->data.data()),
+                                                    globals->data.size());
     // A page has no place among them.
     if (status != jbig2::Status::Ok || decoder.HasPage()) return nullptr;
     globals->dictionaries = decoder.Take();
@@ -1064,8 +1075,9 @@ std::shared_ptr<const Jbig2Globals> ReadJbig2Globals(std::string data, PageWork&
 
 size_t BytesOf(const Jbig2Globals& globals) {
     const jbig2::Dictionaries& all = globals.dictionaries;
-    size_t bytes = sizeof globals + globals.data.size() + all.stored.size() * sizeof(jbig2::Stored) + all.exports.size() * sizeof(uint32_t) +
-                   all.pool.pixels.size() + all.pool.symbols.size() * sizeof(jbig2::SymbolRef);
+    size_t bytes = sizeof globals + globals.data.size() + all.stored.size() * sizeof(jbig2::Stored) +
+                   all.exports.size() * sizeof(uint32_t) + all.pool.pixels.size() +
+                   all.pool.symbols.size() * sizeof(jbig2::SymbolRef);
     for (const jbig2::Stored& s : all.stored) {
         if (s.contexts) bytes += s.contexts->generic.size() + s.contexts->refinement.size();
         if (s.region) bytes += s.region->data.size();
@@ -1073,14 +1085,17 @@ size_t BytesOf(const Jbig2Globals& globals) {
     return bytes;
 }
 
-std::unique_ptr<ImageRows> OpenJbig2(const uint8_t* data, size_t size, const Jbig2Globals* globals, const RowShape& shape,
-                                     PageWork& work, std::string* reason) {
+std::unique_ptr<ImageRows> OpenJbig2(const uint8_t* data, size_t size, const Jbig2Globals* globals,
+                                     const RowShape& shape, PageWork& work, std::string* reason) {
     jbig2::Bitmap page;
     bool damaged = false;
     const jbig2::Status status = jbig2::DecodePage(data, size, globals, work, page, damaged);
     if (status == jbig2::Status::Ok) return std::make_unique<Jbig2Rows>(std::move(page), damaged, shape);
     if (reason) {
-        *reason = work.Stopped() ? "budget" : status == jbig2::Status::Unsupported ? "filter:JBIG2Decode" : status == jbig2::Status::TooLarge ? "size" : "damaged";
+        *reason = work.Stopped()                         ? "budget"
+                  : status == jbig2::Status::Unsupported ? "filter:JBIG2Decode"
+                  : status == jbig2::Status::TooLarge    ? "size"
+                                                         : "damaged";
     }
     return nullptr;
 }

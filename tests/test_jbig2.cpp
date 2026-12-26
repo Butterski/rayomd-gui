@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The JBIG2 decoder: the arithmetic decoder and Huffman tables on the sequences of T.88 annexes B and H, the
-// stream of annex H (Huffman and MMR, arithmetic, refinement), then streams of the tests' own encoder in every template,
-// AT position, reference corner and operator, limits, damage, and images of a PDF that share their globals.
+// stream of annex H (Huffman and MMR, arithmetic, refinement), then streams of the tests' own encoder in every
+// template, AT position, reference corner and operator, limits, damage, and images of a PDF that share their globals.
 #include "runner.h"
 
 #include "jbig2_encoder.h"
@@ -28,7 +28,8 @@ struct Info {
 };
 
 // The filter's bytes: 0 for black, 1 behind a row.
-Result Run(const std::string& data, Info& info, std::string& rows, const std::string& globals = "", uint64_t work = uint64_t(1) << 28) {
+Result Run(const std::string& data, Info& info, std::string& rows, const std::string& globals = "",
+           uint64_t work = uint64_t(1) << 28) {
     rgui::pdf::PageWork budget;
     budget.decode = work;
     info = Info();
@@ -36,8 +37,13 @@ Result Run(const std::string& data, Info& info, std::string& rows, const std::st
     const auto shared = globals.empty() ? nullptr : rgui::pdf::ReadJbig2Globals(globals, budget);
     if (!globals.empty() && !shared) return Result::Corrupt;
     Bitmap page;
-    const Status status = DecodePage(reinterpret_cast<const uint8_t*>(data.data()), data.size(), shared.get(), budget, page, info.damaged);
-    if (status != Status::Ok) return status == Status::Corrupt ? Result::Corrupt : status == Status::TooLarge ? Result::TooLarge : Result::Unsupported;
+    const Status status = DecodePage(reinterpret_cast<const uint8_t*>(data.data()), data.size(), shared.get(), budget,
+                                     page, info.damaged);
+    if (status != Status::Ok) {
+        return status == Status::Corrupt    ? Result::Corrupt
+               : status == Status::TooLarge ? Result::TooLarge
+                                            : Result::Unsupported;
+    }
     info.width = page.width;
     info.height = page.height;
     for (const uint8_t byte : page.data) rows += static_cast<char>(~byte);
@@ -189,7 +195,8 @@ RGUI_TEST("jbig2.huffman") {
     std::vector<HuffLine> lines;
     OwnHuffTable codes;
     CHECK(ReadSymbolCodes(r, 32, lines, codes) == Status::Ok && r.Position() == 27);
-    const int expected[32] = {0, 0, 0, 9, 6, 6, 6, 6, 3, 4, 4, 4, 4, 4, 4, 0, 7, 9, 8, 7, 5, 5, 5, 5, 5, 5, 3, 6, 7, 4, 7, 7};
+    const int expected[32] = {0, 0, 0, 9, 6, 6, 6, 6, 3, 4, 4, 4, 4, 4, 4, 0,
+                              7, 9, 8, 7, 5, 5, 5, 5, 5, 5, 3, 6, 7, 4, 7, 7};
     for (int i = 0; i < 32; i++) CHECK(lines[size_t(i)].prefixLength == expected[i]);
 }
 
@@ -227,7 +234,8 @@ RGUI_TEST("jbig2.annex_h") {
 RGUI_TEST("jbig2.generic") {
     // Every template, with and without TPGDON, AT pixels nominal, near (inside the row windows)
     // and far (read from the bitmap); the region at (3, 4) of an 80 x 50 page.
-    const int atSets[3][8] = {{3, -1, -3, -1, 2, -2, -2, -2}, {7, -1, -8, -2, -8, 0, 5, -2}, {20, -3, -9, 0, 0, -5, 100, -1}};
+    const int atSets[3][8] = {
+        {3, -1, -3, -1, 2, -2, -2, -2}, {7, -1, -8, -2, -8, 0, 5, -2}, {20, -3, -9, 0, 0, -5, 100, -1}};
     int tested = 0;
     for (int templ = 0; templ < 4; templ++)
         for (int tpgdon = 0; tpgdon < 2; tpgdon++)
@@ -484,7 +492,8 @@ RGUI_TEST("jbig2.text") {
                         Image r(img.width + 2, img.height - 1);
                         for (int y = 0; y < r.height; y++)
                             for (int x = 0; x < r.width; x++) r.Set(x, y, img.Get(x, y) ^ ((x + y) % 9 == 0 ? 1u : 0u));
-                        EncodeInt(e, iardw, 2), EncodeInt(e, iardh, -1), EncodeInt(e, iardx, -1), EncodeInt(e, iardy, 1);
+                        EncodeInt(e, iardw, 2), EncodeInt(e, iardh, -1), EncodeInt(e, iardx, -1),
+                            EncodeInt(e, iardy, 1);
                         EncodeRefinement(e, gr, r, img, 0, false, rat, 0, 0);
                         img = r;
                     }
@@ -820,10 +829,13 @@ RGUI_TEST("jbig2.images") {
     // Two images of a file that refer to one stream of globals, which is decoded once.
     const std::string file = Hex(kAnnexH);
     const std::string globals = file.substr(0x0D, 0x30 - 0x0D);
-    const std::string dict = " /Subtype /Image /Width 64 /Height 56 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 7 0 R >>";
+    const std::string dict =
+        " /Subtype /Image /Width 64 /Height 56 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode "
+        "/DecodeParms << /JBIG2Globals 7 0 R >>";
     const auto pdf = rgui::pdf::PdfFile::Parse(
         rgui::pdftest::PagePdf("", "<< >>", 100, 100,
-                               {rgui::pdftest::Stream(file.substr(0x30, 0x190 - 0x30), dict), rgui::pdftest::Stream(file.substr(0x190, 0x2AA - 0x190), dict),
+                               {rgui::pdftest::Stream(file.substr(0x30, 0x190 - 0x30), dict),
+                                rgui::pdftest::Stream(file.substr(0x190, 0x2AA - 0x190), dict),
                                 rgui::pdftest::Stream(rgui::pdftest::Compress(globals), " /Filter /FlateDecode")}),
         nullptr);
     const std::string expected = Hex(kAnnexHPage);
@@ -832,12 +844,14 @@ RGUI_TEST("jbig2.images") {
     for (size_t i = 0; i < 2; i++) {
         rgui::pdf::PageWork work;
         std::string reason;
-        const auto image = cache.Load(*pdf, {&pdf->Object(static_cast<int>(5 + i)), nullptr, {}, false}, &reason, 0, work);
+        const auto image = cache.Load(*pdf, {&pdf->Object(static_cast<int>(5 + i)), nullptr, {}, false}, &reason, 0,
+                                      work);
         CHECK(image != nullptr && reason.empty());
         if (!image) return;
         bool same = true;
         for (size_t p = 0; p < image->pixels.size(); p++) {
-            same = same && (image->pixels[p] == 0xFF000000u) == ((static_cast<uint8_t>(expected[p / 8]) >> (7 - p % 8) & 1) != 0);
+            same = same && (image->pixels[p] == 0xFF000000u) ==
+                               ((static_cast<uint8_t>(expected[p / 8]) >> (7 - p % 8) & 1) != 0);
         }
         CHECK(same);
         paid[i] = rgui::pdf::PageWork::kUnlimited - work.decode;
@@ -847,7 +861,11 @@ RGUI_TEST("jbig2.images") {
     rgui::gfx::Image bare;
     std::string reason;
     rgui::pdf::PageWork work;
-    const auto alone = rgui::pdf::PdfFile::Parse(rgui::pdftest::PagePdf("", "<< >>", 100, 100, {rgui::pdftest::Stream(file.substr(0x30, 0x190 - 0x30), dict.substr(0, dict.find("/DecodeParms")))}), nullptr);
+    const auto alone = rgui::pdf::PdfFile::Parse(
+        rgui::pdftest::PagePdf(
+            "", "<< >>", 100, 100,
+            {rgui::pdftest::Stream(file.substr(0x30, 0x190 - 0x30), dict.substr(0, dict.find("/DecodeParms")))}),
+        nullptr);
     CHECK(rgui::pdf::DecodeImage(*alone, {&alone->Object(5), nullptr, {}, false}, bare, &reason, 0, work));
     CHECK_EQ(reason, std::string("damaged"));
 }

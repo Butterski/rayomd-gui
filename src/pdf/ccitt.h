@@ -124,8 +124,9 @@ private:
     bool damaged_ = false;
 };
 
-// An image's rows from CCITT data, which `work`, too, outlives. The filter's bytes are taken as they come where its rows
-// have another size than the image's.
-std::unique_ptr<ImageRows> OpenCcitt(const uint8_t* data, size_t size, const CcittParams& params, const RowShape& shape, PageWork& work);
+// An image's rows from CCITT data, which `work`, too, outlives. The filter's bytes are taken as they come where its
+// rows have another size than the image's.
+std::unique_ptr<ImageRows> OpenCcitt(const uint8_t* data, size_t size, const CcittParams& params, const RowShape& shape,
+                                     PageWork& work);
 
 } // namespace rgui::pdf

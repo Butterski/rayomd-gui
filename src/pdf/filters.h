@@ -28,7 +28,7 @@ struct PdfData {
     std::shared_ptr<const std::string> owner;
 };
 
-enum class ImageCodec : uint8_t { None, Flate, Dct, Jpx, Jbig2, Ccitt };  // Flate: only where it was asked for
+enum class ImageCodec : uint8_t { None, Rows, Dct, Jpx, Jbig2, Ccitt };  // Rows: a Flate left to whoever reads its rows
 
 struct DecodedStream {
     PdfData data;

@@ -91,8 +91,9 @@ size_t EndOfRun(const uint8_t* a, const uint8_t* b, size_t from, size_t size, ui
     const __m128i all = _mm_set1_epi8(static_cast<char>(value));
     size_t i = from;
     for (; i + 16 <= size; i += 16) {
-        const __m128i same = _mm_and_si128(_mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i)), all),
-                                           _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i)), all));
+        const __m128i same = _mm_and_si128(
+            _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i)), all),
+            _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i)), all));
         const int mask = _mm_movemask_epi8(same);
         if (mask != 0xFFFF) return i + static_cast<size_t>(__builtin_ctz(~static_cast<unsigned>(mask)));
     }
@@ -107,10 +108,11 @@ bool NominalAt(int t, const int* at) {
 }
 
 // Decodes `out`'s rows, top to bottom. Corrupt when the decoder ran out of data first (the rows from there on stay 0).
-// Where the rows above and the pixels before are blank for a way, or black, one context decides every pixel: with nominal AT
-// pixels these are taken together, as many as the arithmetic decoder gives without a new byte or state.
+// Where the rows above and the pixels before are blank for a way, or black, one context decides every pixel: with
+// nominal AT pixels these are taken together, as many as the arithmetic decoder gives without a new byte or state.
 template <int T, bool kNominal>
-Status GenericRows(MqDecoder& decoder, Context* contexts, const GenericParams& params, const AtPixel* at, int atCount, Bitmap& out, Budget& budget) {
+Status GenericRows(MqDecoder& decoder, Context* contexts, const GenericParams& params, const AtPixel* at, int atCount,
+                   Bitmap& out, Budget& budget) {
     constexpr uint32_t kAllSet = T == 0 ? 0xFFFFu : T == 1 ? 0x1FFFu : 0x3FFu;
     MqDecoder mq = decoder;  // in registers
     const uint32_t width = out.width;
@@ -154,12 +156,15 @@ Status GenericRows(MqDecoder& decoder, Context* contexts, const GenericParams& p
             uint32_t byte = 0;
             uint32_t k = 0;
             const uint32_t before = NominalContext<T>(w0, w1, w2), value = before & 1u;
-            if (kNominal && skipRow == nullptr && before == (value != 0 ? kAllSet : 0u) && (contexts[before] & 1u) == value) {
+            if (kNominal && skipRow == nullptr && before == (value != 0 ? kAllSet : 0u) &&
+                (contexts[before] & 1u) == value) {
                 if (xb >= runEnd) runEnd = EndOfRun(above1, above2, xb, stride, value != 0 ? 0xFF : 0x00);
-                // The context stays the same up to the last byte of the run, whose pixels see the byte behind it; behind the row
-                // everything is blank.
+                // The context stays the same up to the last byte of the run, whose pixels see the byte behind it;
+                // behind the row everything is blank.
                 const uint32_t from = static_cast<uint32_t>(xb * 8);
-                const uint32_t runs = runEnd == stride && value == 0 ? width : static_cast<uint32_t>(runEnd > xb ? runEnd - 1 : xb) * 8;
+                const uint32_t runs = runEnd == stride && value == 0
+                                          ? width
+                                          : static_cast<uint32_t>(runEnd > xb ? runEnd - 1 : xb) * 8;
                 const uint32_t end = std::min(runs, from + kPaidPixels);
                 uint32_t x = from;
                 bool same = true;
@@ -226,7 +231,9 @@ Status GenericRows(MqDecoder& decoder, Context* contexts, const GenericParams& p
 
 Status Allocate(Bitmap& b, int64_t width, int64_t height, uint32_t value, Budget& budget) {
     if (width < 0 || height < 0) return Status::Corrupt;
-    if (width > 0xFFFFFFFFll || height > 0xFFFFFFFFll || uint64_t(width) * uint64_t(height) > kMaxPixels) return Status::TooLarge;
+    if (width > 0xFFFFFFFFll || height > 0xFFFFFFFFll || uint64_t(width) * uint64_t(height) > kMaxPixels) {
+        return Status::TooLarge;
+    }
     b.width = static_cast<uint32_t>(width);
     b.height = static_cast<uint32_t>(height);
     b.stride = (size_t(width) + 7) / 8;
@@ -306,7 +313,8 @@ Status SymbolPool::Append(const View& src, uint32_t x, uint32_t width, Budget& b
         }
         const uint8_t* s = src.data + size_t(row) * src.stride;
         for (size_t b = 0; b < stride; b++) {
-            uint32_t v = (x & 7) == 0 && (x >> 3) + b < src.stride ? s[(x >> 3) + b] : Get8(s, src.stride, int64_t(x) + int64_t(b) * 8);
+            uint32_t v = (x & 7) == 0 && (x >> 3) + b < src.stride ? s[(x >> 3) + b]
+                                                                   : Get8(s, src.stride, int64_t(x) + int64_t(b) * 8);
             if (b + 1 == stride) v &= lastMask;
             d[size_t(row) * stride + b] = static_cast<uint8_t>(v);
         }
@@ -348,7 +356,9 @@ Status DecodeGeneric(MqDecoder& mq, Context* contexts, const GenericParams& para
 Status DecodeMmr(const uint8_t* data, size_t size, Bitmap& out, size_t& used, Budget& budget) {
     used = 0;
     if (out.width == 0 || out.height == 0) return Status::Ok;
-    if (out.width > static_cast<uint32_t>(kMaxCcittColumns) || out.height > static_cast<uint32_t>(kMaxCcittColumns)) return Status::TooLarge;
+    if (out.width > static_cast<uint32_t>(kMaxCcittColumns) || out.height > static_cast<uint32_t>(kMaxCcittColumns)) {
+        return Status::TooLarge;
+    }
     CcittParams params;
     params.k = -1;
     params.columns = static_cast<int>(out.width);
@@ -398,7 +408,9 @@ Status RefinementRows(MqDecoder& mq, Context* contexts, const RefinementParams& 
         uint32_t r1 = load(ref1, start) << 8 | load(ref1, start + 8);
         uint32_t r2 = load(ref2, start) << 8 | load(ref2, start + 8);
         for (uint32_t x = 0; x < out.width; x++) {
-            if (x % kPaidPixels == 0 && !budget.Spend(kPixelWork * std::min(kPaidPixels, out.width - x))) return Status::TooLarge;
+            if (x % kPaidPixels == 0 && !budget.Spend(kPixelWork * std::min(kPaidPixels, out.width - x))) {
+                return Status::TooLarge;
+            }
             if ((x & 7) == 0 && x != 0) {
                 const size_t next = (size_t(x) >> 3) + 1;
                 if (above != nullptr && next < stride) c1 |= above[next];
@@ -450,7 +462,8 @@ Status DecodeRefinement(MqDecoder& mq, Context* contexts, const RefinementParams
     if (out.width == 0 || out.height == 0) return Status::Ok;
     if (params.templateId != 0) return RefinementRows<1, false>(mq, contexts, params, out, budget);
     const bool nominal = params.at[0] == -1 && params.at[1] == -1 && params.at[2] == -1 && params.at[3] == -1;
-    return nominal ? RefinementRows<0, true>(mq, contexts, params, out, budget) : RefinementRows<0, false>(mq, contexts, params, out, budget);
+    return nominal ? RefinementRows<0, true>(mq, contexts, params, out, budget)
+                   : RefinementRows<0, false>(mq, contexts, params, out, budget);
 }
 
 // ---------------------------------------------------------------- text regions
@@ -547,7 +560,8 @@ Status DecodeText(const TextParams& p, MqDecoder& mq, IntDecoders& ints, Context
                 rp.reference = symbol;
                 rp.dx = FloorHalf(rdw) + rdx;
                 rp.dy = FloorHalf(rdh) + rdy;
-                status = Allocate(scratch.refined, int64_t(symbol.width) + rdw, int64_t(symbol.height) + rdh, 0, budget);
+                status = Allocate(scratch.refined, int64_t(symbol.width) + rdw, int64_t(symbol.height) + rdh, 0,
+                                  budget);
                 if (status != Status::Ok) return status;
                 if (huffman) {
                     // An arithmetic-coded refinement over the next `size` bytes (6.4.11 step 7).

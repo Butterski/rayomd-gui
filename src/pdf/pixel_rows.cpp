@@ -15,8 +15,12 @@ constexpr uint32_t kStep = 1u << 18;
 
 } // namespace
 
-PixelRows::PixelRows(std::shared_ptr<const ColorSpace> space, int bits, const double* decode, const int* key)
-    : space_(std::move(space)), components_(static_cast<size_t>(space_->Components())), bits_(bits), decode_(2 * components_) {
+PixelRows::PixelRows(std::shared_ptr<const ColorSpace> space, int bits, const double* decode, const int* key,
+                     PageWork& work)
+    : space_(std::move(space)),
+      components_(static_cast<size_t>(space_->Components())),
+      bits_(bits),
+      decode_(2 * components_) {
     using Family = ColorSpace::Family;
     std::vector<double> usual(2 * components_);
     space_->DefaultDecode(bits, usual.data());
@@ -36,27 +40,37 @@ PixelRows::PixelRows(std::shared_ptr<const ColorSpace> space, int bits, const do
         // A pair out of the codes' range keys nothing: 1 to 0.
         const int* const pair = key + (i & ~size_t(1));
         const int last = (1 << bits) - 1;
-        const int bound = pair[0] > last || pair[1] < 0 || pair[0] > pair[1] ? (i & 1 ? 0 : 1) : std::clamp(key[i], 0, last) >> (bits == 16 ? 8 : 0);
+        const int bound = pair[0] > last || pair[1] < 0 || pair[0] > pair[1]
+                              ? (i & 1 ? 0 : 1)
+                              : std::clamp(key[i], 0, last) >> (bits == 16 ? 8 : 0);
         key_.push_back(static_cast<uint8_t>(bound));
     }
-    if (components_ == 1) {
+    if (components_ == 1 && bits >= 8 && space_->Kind() == Family::Gray && decode_ == usual && key_.empty()) {
+        way_ = Way::Gray;
+    } else if (components_ == 1) {
         table_.resize(count);
-        for (size_t code = 0; code < count; code++) {
+        for (size_t code = 0; code < count && work.Decode(space_->Cost()); code++) {
             const double v = value(0, code);
             const uint8_t stored = static_cast<uint8_t>(code);
             table_[code] = !key_.empty() && Keyed(&stored) ? 0 : space_->Rgb(&v);
         }
-        const bool gray = bits >= 8 && space_->Kind() == Family::Gray && decode_ == usual && key_.empty();
-        way_ = gray ? Way::Gray : Way::Table;
+        const size_t each = 8 / static_cast<size_t>(std::min(bits, 8));
+        if (bits == 2 || bits == 4) packed_.resize(256 * each);
+        for (size_t i = 0; i < packed_.size(); i++) {
+            packed_[i] = table_[i / each >> (each - 1 - i % each) * static_cast<size_t>(bits) & (count - 1)];
+        }
     } else if (space_->Kind() == Family::Rgb || space_->Kind() == Family::Cmyk) {
         way_ = space_->Kind() == Family::Rgb ? Way::Rgb : Way::Cmyk;
         plain_ = bits >= 8 && decode_ == usual;
         inverted_ = bits >= 8 && !plain_;
-        for (size_t i = 0; i < components_ && inverted_; i++) inverted_ = decode_[2 * i] == 1 && decode_[2 * i + 1] == 0;
+        for (size_t i = 0; i < components_ && inverted_; i++) {
+            inverted_ = decode_[2 * i] == 1 && decode_[2 * i + 1] == 0;
+        }
         bytes_.resize(plain_ || inverted_ ? 0 : components_ * count);
         for (size_t i = 0; i < bytes_.size(); i++) bytes_[i] = ToByte(value(i / count, i % count));
     } else {
         way_ = Way::Any;
+        for (size_t i = 0; i < components_; i++) step_.push_back((decode_[2 * i + 1] - decode_[2 * i]) / most);
         known_.resize(components_ <= sizeof(Known::codes) ? kKnown : 0);
     }
 }
@@ -83,14 +97,13 @@ uint32_t PixelRows::Color(const uint8_t* codes, uint64_t& units) {
     Known* known = nullptr;
     uint64_t packed = 0;
     if (!known_.empty()) {
-        std::memcpy(&packed, codes, components_);
+        for (size_t i = 0; i < components_; i++) packed = packed << 8 | codes[i];
         // Fewer than eight bytes never have the codes an empty entry has; of eight, all full.
         known = &known_[packed * 0x9E3779B97F4A7C15ull >> 54];
         if (known->codes == packed && packed != ~uint64_t(0)) return known->pixel;
     }
-    const double most = static_cast<double>((1 << std::min(bits_, 8)) - 1);
     double c[ColorSpace::kMaxComponents];
-    for (size_t j = 0; j < components_; j++) c[j] = decode_[2 * j] + codes[j] * (decode_[2 * j + 1] - decode_[2 * j]) / most;
+    for (size_t i = 0; i < components_; i++) c[i] = decode_[2 * i] + codes[i] * step_[i];
     const uint32_t pixel = space_->Rgb(c);
     units += space_->Cost();
     if (known) *known = {packed, pixel};
@@ -145,7 +158,20 @@ bool PixelRows::Row(const uint8_t* packed, size_t pixels, uint32_t* out, PageWor
     const gfx::ImageKernels& kernels = gfx::ActiveKernels().image;
     if (const uint32_t* const colors = BitColors()) {
         kernels.bitsToPixels(packed, colors, out, pixels);
-        return work.Decode(pixels / 4);
+        return work.Decode(pixels / 4 + kRowUnits);
+    }
+    if (!packed_.empty()) {
+        const size_t each = 8 / static_cast<size_t>(bits_), whole = pixels / each;
+        const uint32_t* const colors = packed_.data();
+        if (each == 2) {
+            for (size_t i = 0; i < whole; i++) std::memcpy(out + 2 * i, colors + 2 * packed[i], 2 * sizeof(uint32_t));
+        } else {
+            for (size_t i = 0; i < whole; i++) std::memcpy(out + 4 * i, colors + 4 * packed[i], 4 * sizeof(uint32_t));
+        }
+        if (whole * each < pixels) {
+            std::copy_n(&packed_[packed[whole] * each], pixels - whole * each, out + whole * each);
+        }
+        return work.Decode(pixels + kRowUnits);
     }
     if (bits_ != 8) {
         codes_.resize(pixels * components_);
@@ -154,7 +180,7 @@ bool PixelRows::Row(const uint8_t* packed, size_t pixels, uint32_t* out, PageWor
     }
     if (way_ != Way::Any) {
         Fast(packed, pixels, out);
-        return work.Decode(pixels);
+        return work.Decode(pixels + kRowUnits);
     }
     const size_t step = std::max<size_t>(1, kStep / Cost());
     for (size_t i = 0; i < pixels;) {

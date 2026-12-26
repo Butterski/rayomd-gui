@@ -89,8 +89,8 @@ public:
 
     // `source` at `level`: from the cache, reduced from a finer level in the cache, or decoded now
     // (DecodeImage); kept when it fits, but for an inline image, which has no hash of its own.
-    // Nullptr, with `reason`, when it does not decode; failures are not kept. `kept` (may be nullptr)
-    // tells whether the cache holds the image handed out.
+    // What a picture lacks is said each time. Nullptr, with `reason`, when it does not decode; failures are not kept.
+    // `kept` (may be nullptr) tells whether the cache holds the image handed out.
     std::shared_ptr<const gfx::Image> Load(const PdfFile& file, const ImageSource& source, std::string* reason, int level,
                                            PageWork& work, bool* kept = nullptr);
 
@@ -113,7 +113,12 @@ private:
         }
     };
 
-    LruCache<Key, gfx::Image, KeyHasher> cache_;
+    struct Kept {
+        gfx::Image image;
+        std::string lacks;  // the reason DecodeImage gives with a picture; empty for a whole one
+    };
+
+    LruCache<Key, Kept, KeyHasher> cache_;
     Jbig2GlobalsCache globals_;
 };
 

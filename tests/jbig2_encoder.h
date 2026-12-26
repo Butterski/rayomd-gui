@@ -226,8 +226,8 @@ inline const std::vector<Pixel> kGenericTemplates[4] = {
 constexpr uint32_t kSltp[4] = {0x9B25, 0x0795, 0x00E5, 0x0195};
 
 // 6.2.5.7 in reverse. `skip` (may be null) marks pixels not coded (they must be 0).
-inline void EncodeGeneric(MqEncoder& e, std::vector<Context>& cx, const Image& img, int templ, bool tpgdon, const int* at,
-                   const Image* skip = nullptr) {
+inline void EncodeGeneric(MqEncoder& e, std::vector<Context>& cx, const Image& img, int templ, bool tpgdon,
+                          const int* at, const Image* skip = nullptr) {
     uint32_t ltp = 0;
     for (int y = 0; y < img.height; y++) {
         if (tpgdon) {
@@ -331,7 +331,8 @@ inline void Segment(std::string& out, uint32_t number, uint32_t type, const std:
     out += data;
 }
 
-inline std::string GenericData(const Image& img, uint32_t x, uint32_t y, uint32_t op, int templ, bool tpgdon, const int* at) {
+inline std::string GenericData(const Image& img, uint32_t x, uint32_t y, uint32_t op, int templ, bool tpgdon,
+                               const int* at) {
     std::string d = RegionInfo(uint32_t(img.width), uint32_t(img.height), x, y, op);
     d += static_cast<char>(templ << 1 | (tpgdon ? 8 : 0));
     for (int i = 0; i < (templ == 0 ? 8 : 2); i++) d += static_cast<char>(at[i]);
@@ -360,8 +361,8 @@ inline void Draw(Image& page, const Image& src, int64_t x, int64_t y, uint32_t o
 
 // A symbol dictionary segment's data (arithmetic, template `templ`, nominal AT), coding `symbols`
 // in height classes of their order (each class one height), exporting all of them.
-inline std::string SymbolDictionary(const std::vector<Image>& symbols, int templ, std::vector<Context>& gb, uint32_t flags = 0,
-                             uint32_t numInputs = 0) {
+inline std::string SymbolDictionary(const std::vector<Image>& symbols, int templ, std::vector<Context>& gb,
+                                    uint32_t flags = 0, uint32_t numInputs = 0) {
     std::string d;
     Put16(d, flags | uint32_t(templ) << 10);
     const int at[8] = {templ <= 1 ? 3 : 2, -1, -3, -1, 2, -2, -2, -2};

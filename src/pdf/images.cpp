@@ -19,6 +19,8 @@ namespace {
 // What stands for the rows an image and a mask lack.
 constexpr uint32_t kWhite = 0xFFFFFFFFu, kBlack = 0xFF000000u;
 constexpr int kMaxSide = 65535;
+// What an image costs beside its rows, in units of PageWork::Decode: its dictionary, its buffers, a place in the lists.
+constexpr uint64_t kImageUnits = 10000;
 
 bool Fail(std::string* reason, std::string what) {
     if (reason) *reason = std::move(what);
@@ -30,12 +32,16 @@ bool FailEmpty(const PageWork& work, std::string* reason) {
     return Fail(reason, work.Stopped() ? "budget" : "damaged");
 }
 
-bool ReadSize(const PdfFile& file, const ImageSource& source, int& width, int& height) {
+struct Size {
+    int width = 0, height = 0;
+    bool operator==(const Size& o) const { return width == o.width && height == o.height; }
+};
+
+// The size an image's dictionary gives; 0 by 0 for none and one too large.
+Size ReadSize(const PdfFile& file, const ImageSource& source) {
     const int64_t w = ImageEntry(file, source, "Width", "W").Int(0), h = ImageEntry(file, source, "Height", "H").Int(0);
-    if (w <= 0 || h <= 0 || w > kMaxSide || h > kMaxSide) return false;
-    width = static_cast<int>(w);
-    height = static_cast<int>(h);
-    return true;
+    if (w <= 0 || h <= 0 || w > kMaxSide || h > kMaxSide) return {};
+    return {static_cast<int>(w), static_cast<int>(h)};
 }
 
 enum class Role : uint8_t { Image, SoftMask, StencilMask };
@@ -56,6 +62,19 @@ std::optional<Mask> MaskOf(const PdfFile& file, const ImageSource& source) {
     return std::nullopt;
 }
 
+struct Sizes {
+    Size own, mask;              // the mask's: 0 by 0 without one that has a size
+    std::optional<Mask> source;  // the mask
+};
+
+bool ReadSizes(const PdfFile& file, const ImageSource& source, Sizes& out) {
+    out.own = ReadSize(file, source);
+    if (out.own.width == 0) return false;
+    out.source = MaskOf(file, source);
+    if (out.source) out.mask = ReadSize(file, out.source->source);
+    return true;
+}
+
 // The numbers of an array of `count`; none for any other value.
 std::vector<double> Numbers(const PdfFile& file, const PdfValue& value, size_t count) {
     const auto items = value.Array();
@@ -67,7 +86,9 @@ std::vector<double> Numbers(const PdfFile& file, const PdfValue& value, size_t c
 }
 
 bool TooLarge(int width, int height, int shift) {
-    return static_cast<uint64_t>(gfx::ReducedSize(width, shift)) * static_cast<uint64_t>(gfx::ReducedSize(height, shift)) > kMaxDrawnPixels;
+    return static_cast<uint64_t>(gfx::ReducedSize(width, shift)) *
+               static_cast<uint64_t>(gfx::ReducedSize(height, shift)) >
+           kMaxDrawnPixels;
 }
 
 // What an image's dictionary says of its samples.
@@ -80,23 +101,28 @@ struct Samples {
     int opacity = 0;                          // /SMaskInData, where it counts
 };
 
-bool ReadSamples(const PdfFile& file, const ImageSource& source, Role role, ImageCodec codec, PageWork& work, Samples& out,
-                 std::string* reason) {
+bool ReadSamples(const PdfFile& file, const ImageSource& source, Role role, ImageCodec codec, PageWork& work,
+                 Samples& out, std::string* reason) {
     static const PdfValue kNone{};
+    // The data of these says of itself what it is, and has eight bits a sample.
+    const bool own = codec == ImageCodec::Dct || codec == ImageCodec::Jpx;
     out.stencil = role == Role::StencilMask || (role == Role::Image && IsStencil(file, source));
     const PdfValue& named = ImageEntry(file, source, "ColorSpace", "CS");
     if (out.stencil) {
         out.space = ColorSpace::Device(1);
-    } else if (!named.IsNull() || (codec != ImageCodec::Dct && codec != ImageCodec::Jpx)) {
+    } else if (!named.IsNull() || !own) {
         out.space = ColorSpace::Read(file, named, source.resources ? *source.resources : kNone, work, reason);
         if (!out.space) return false;
         if (out.space->Kind() == ColorSpace::Family::Pattern) return Fail(reason, "colorspace:Pattern");
     }
-    const int64_t bits = out.stencil ? 1 : ImageEntry(file, source, "BitsPerComponent", "BPC").Int(8);
+    const int64_t bits = out.stencil ? 1 : own ? 8 : ImageEntry(file, source, "BitsPerComponent", "BPC").Int(8);
     if (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16) return Fail(reason, "bpc");
     out.shape.bits = static_cast<int>(bits);
     out.shape.components = out.space ? out.space->Components() : 0;
-    if (!ReadSize(file, source, out.shape.width, out.shape.height)) return Fail(reason, "size");
+    const Size size = ReadSize(file, source);
+    if (size.width == 0) return Fail(reason, "size");
+    out.shape.width = size.width;
+    out.shape.height = size.height;
     const PdfValue& dict = file.Resolve(*source.entry);
     const bool bare = role == Role::Image && !out.stencil && !source.isInline && !file.Get(dict, "SMask").IsStream();
     if (bare && codec == ImageCodec::Jpx) {
@@ -141,14 +167,17 @@ void Cover(uint32_t* pixels, const uint32_t* mask, const std::optional<uint32_t>
     }
 }
 
-std::shared_ptr<const Jbig2Globals> LoadGlobals(const PdfFile& file, const PdfValue& entry, Jbig2GlobalsCache* cache, PageWork& work) {
+std::shared_ptr<const Jbig2Globals> LoadGlobals(const PdfFile& file, const PdfValue& entry, Jbig2GlobalsCache* cache,
+                                                PageWork& work) {
     PdfHash hash;
     if (cache) {
         hash = file.ValueHash(entry);
         if (auto found = cache->Find(hash)) return found;
     }
     DecodedStream data;
-    if (!DecodeStream(file, entry, kMaxWholeBytes, work, data, nullptr) || data.codec != ImageCodec::None) return nullptr;
+    if (!DecodeStream(file, entry, kMaxWholeBytes, work, data, nullptr) || data.codec != ImageCodec::None) {
+        return nullptr;
+    }
     auto globals = ReadJbig2Globals(std::string(data.data.bytes), work);
     return globals && cache ? cache->Insert(hash, globals, BytesOf(*globals)) : globals;
 }
@@ -157,7 +186,8 @@ std::shared_ptr<const Jbig2Globals> LoadGlobals(const PdfFile& file, const PdfVa
 class Picture {
 public:
     // Opens `source`, some of whose `level` halvings its codec may make.
-    bool Open(const PdfFile& file, const ImageSource& source, Role role, int level, Jbig2GlobalsCache* globals, PageWork& work, std::string* reason);
+    bool Open(const PdfFile& file, const ImageSource& source, Role role, int level, Jbig2GlobalsCache* globals,
+              PageWork& work, std::string* reason);
 
     int Width() const { return rows_->width; }
     int Height() const { return rows_->height; }
@@ -171,8 +201,8 @@ public:
     bool Read(int level, gfx::Image& out, PageWork& work, std::string* reason);
 
 private:
-    bool OpenRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const Samples& samples, int level, Jbig2GlobalsCache* globals,
-                  PageWork& work, std::string* reason);
+    bool OpenRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const Samples& samples, int level,
+                  Jbig2GlobalsCache* globals, PageWork& work, std::string* reason);
 
     PdfData data_;  // what the codec's rows read
     std::unique_ptr<ImageRows> rows_;
@@ -184,21 +214,27 @@ private:
     int applied_ = 0;  // halvings the codec makes
 };
 
-bool Picture::OpenRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const Samples& samples, int level,
-                       Jbig2GlobalsCache* globals, PageWork& work, std::string* reason) {
+bool Picture::OpenRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const Samples& samples,
+                       int level, Jbig2GlobalsCache* globals, PageWork& work, std::string* reason) {
     // Three colours of a codec are pixels at once.
     const bool rgb = (!samples.space || samples.space->Kind() == ColorSpace::Family::Rgb) && samples.decode.empty() &&
                      samples.key.empty();
     switch (data.codec) {
         case ImageCodec::None:
-        case ImageCodec::Flate: rows_ = OpenStreamRows(file, source, std::move(data), samples.shape, work, reason); break;
+        case ImageCodec::Rows:
+            rows_ = OpenStreamRows(file, source, std::move(data), samples.shape, work, reason);
+            break;
         case ImageCodec::Dct: {
             JpegUse use;
             use.colors = rgb ? JpegColors::Rgb : JpegColors::Samples;
             use.scaleShift = applied_ = std::min(level, 3);
-            if (data.parms) use.transform = static_cast<int>(std::clamp<int64_t>(file.Get(*data.parms, "ColorTransform").Int(-1), -1, 1));
+            if (data.parms) {
+                use.transform = static_cast<int>(
+                    std::clamp<int64_t>(file.Get(*data.parms, "ColorTransform").Int(-1), -1, 1));
+            }
             data_ = std::move(data.data);
-            rows_ = OpenJpeg(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), use, work, reason);
+            rows_ = OpenJpeg(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), use, work,
+                             reason);
             break;
         }
         case ImageCodec::Jpx: {
@@ -218,25 +254,28 @@ bool Picture::OpenRows(const PdfFile& file, const ImageSource& source, DecodedSt
             const PdfValue* const entry = data.parms ? file.Resolve(*data.parms).Find("JBIG2Globals") : nullptr;
             if (entry && !(shared = LoadGlobals(file, *entry, globals, work))) return FailEmpty(work, reason);
             data_ = std::move(data.data);
-            rows_ = OpenJbig2(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), shared.get(), samples.shape, work, reason);
+            rows_ = OpenJbig2(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), shared.get(),
+                              samples.shape, work, reason);
             break;
         }
         case ImageCodec::Ccitt: {
             const CcittParams params = data.parms ? ReadCcittParams(file, *data.parms) : CcittParams();
             if (params.columns < 1) return Fail(reason, "size");
             data_ = std::move(data.data);
-            rows_ = OpenCcitt(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), params, samples.shape, work);
+            rows_ = OpenCcitt(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), params,
+                              samples.shape, work);
             break;
         }
     }
     return rows_ != nullptr;
 }
 
-bool Picture::Open(const PdfFile& file, const ImageSource& source, Role role, int level, Jbig2GlobalsCache* globals, PageWork& work,
-                   std::string* reason) {
+bool Picture::Open(const PdfFile& file, const ImageSource& source, Role role, int level, Jbig2GlobalsCache* globals,
+                   PageWork& work, std::string* reason) {
     DecodedStream data;
     Samples samples;
-    if (!DecodeSource(file, source, kMaxWholeBytes, work, data, reason, true) || !ReadSamples(file, source, role, data.codec, work, samples, reason) ||
+    if (!DecodeSource(file, source, kMaxWholeBytes, work, data, reason, true) ||
+        !ReadSamples(file, source, role, data.codec, work, samples, reason) ||
         !OpenRows(file, source, std::move(data), samples, level, globals, work, reason)) {
         return false;
     }
@@ -260,8 +299,11 @@ bool Picture::Open(const PdfFile& file, const ImageSource& source, Role role, in
         samples_ = PixelRows::Stencil(decode.empty() || decode[0] <= decode[1] ? 0 : 1);
         missing_ = 0;
     } else {
-        if (samples.stencil) decode = decode.empty() ? std::vector<double>{1, 0} : std::vector<double>{1 - decode[0], 1 - decode[1]};
-        samples_.emplace(space_, rows_->bits, decode.empty() ? nullptr : decode.data(), samples.key.empty() ? nullptr : samples.key.data());
+        if (samples.stencil) {
+            decode = decode.empty() ? std::vector<double>{1, 0} : std::vector<double>{1 - decode[0], 1 - decode[1]};
+        }
+        samples_.emplace(space_, rows_->bits, decode.empty() ? nullptr : decode.data(),
+                         samples.key.empty() ? nullptr : samples.key.data(), work);
     }
     opaque_ = opaque_ && missing_ != 0 && samples.key.empty();
     return true;
@@ -272,7 +314,7 @@ bool Picture::Next(uint32_t* out, PageWork& work) {
     if (samples_) {
         const uint8_t* const row = rows_->Next();
         if (!row || !samples_->Row(row, width, out, work)) return false;
-    } else if (!rows_->NextPixels(out) || !work.Decode(width)) {
+    } else if (!rows_->NextPixels(out) || !work.Decode(width + PixelRows::kRowUnits)) {
         return false;
     }
     if (rows_->opacity != ImageRows::Opacity::None) {
@@ -290,7 +332,9 @@ bool AllOpaque(const gfx::Image& image, PageWork& work) {
     constexpr size_t kStep = size_t(1) << 16;
     for (size_t at = 0; at < image.pixels.size(); at += kStep) {
         const size_t count = std::min(kStep, image.pixels.size() - at);
-        if (gfx::ActiveKernels().image.commonBits(image.pixels.data() + at, count) >> 24 != 255 || !work.Poll()) return false;
+        if (gfx::ActiveKernels().image.commonBits(image.pixels.data() + at, count) >> 24 != 255 || !work.Poll()) {
+            return false;
+        }
     }
     return true;
 }
@@ -300,11 +344,12 @@ bool Picture::Read(int level, gfx::Image& out, PageWork& work, std::string* reas
     if (TooLarge(width, height, shift)) return Fail(reason, "size");
     int read = 0;
     const auto fill = [&](auto& reducer) {
-        while (read > 0 && read < height && work.Decode(static_cast<uint64_t>(out.width)) && reducer.FillRow(missing_)) {}
+        while (read > 0 && read < height && work.Decode(static_cast<uint64_t>(out.width)) &&
+               reducer.FillRow(missing_)) {}
     };
     if (const uint32_t* const colors = samples_ ? samples_->BitColors() : nullptr; colors && shift > 0) {
         gfx::BitReducer reducer(width, height, shift, colors, out);
-        const uint64_t units = static_cast<uint64_t>(width) / 16 + 1;
+        const uint64_t units = static_cast<uint64_t>(width) / 8 + PixelRows::kRowUnits;
         for (; read < height; read++) {
             const uint8_t* const row = rows_->Next();
             if (!row || !work.Decode(units)) break;
@@ -378,8 +423,8 @@ gfx::Image Stretched(gfx::Image&& image, int width, int height, PageWork& work) 
 }
 
 // An image and a mask of one size, read together, so that what is reduced is premultiplied.
-bool ReadTogether(Picture& colors, Picture& mask, const std::optional<uint32_t>& matte, int level, gfx::Image& out, PageWork& work,
-                  std::string* reason) {
+bool ReadTogether(Picture& colors, Picture& mask, const std::optional<uint32_t>& matte, int level, gfx::Image& out,
+                  PageWork& work, std::string* reason) {
     const int width = colors.Width(), height = colors.Height();
     if (TooLarge(width, height, level)) return Fail(reason, "size");
     gfx::Reducer reducer(width, height, level, out);
@@ -399,6 +444,28 @@ bool ReadTogether(Picture& colors, Picture& mask, const std::optional<uint32_t>&
         if (!work.Decode(grays.size())) return FailEmpty(work, reason);
     }
     return true;
+}
+
+// The same of two of different sizes: each at a level of its own, then as large as they are drawn.
+bool ReadApart(Picture& colors, int colorsLevel, Picture& mask, int maskLevel, const std::optional<uint32_t>& matte,
+               Size drawn, gfx::Image& out, PageWork& work, std::string* reason) {
+    if (TooLarge(drawn.width, drawn.height, 0)) return Fail(reason, "size");
+    gfx::Image grays;
+    if (!colors.Read(colorsLevel, out, work, reason) || !mask.Read(maskLevel, grays, work, reason)) return false;
+    out = Stretched(std::move(out), drawn.width, drawn.height, work);
+    grays = Stretched(std::move(grays), drawn.width, drawn.height, work);
+    const size_t across = static_cast<size_t>(drawn.width);
+    for (size_t at = 0; at < out.pixels.size() && work.Decode(across); at += across) {
+        Cover(out.pixels.data() + at, grays.pixels.data() + at, matte, across);
+    }
+    return true;
+}
+
+// The colour that the image under `mask` was blended with, if any.
+std::optional<uint32_t> ReadMatte(const PdfFile& file, const Mask& mask, const ColorSpace& space) {
+    const PdfValue& blended = file.Get(file.Resolve(*mask.source.entry), "Matte");
+    const std::vector<double> color = Numbers(file, blended, static_cast<size_t>(space.Components()));
+    return color.empty() ? std::nullopt : std::optional<uint32_t>(space.Rgb(color.data()));
 }
 
 } // namespace
@@ -422,7 +489,9 @@ gfx::Image ReduceImage(const gfx::Image& image, int shift, PageWork* work) {
     gfx::Image out;
     out.opaque = image.opaque;
     gfx::Reducer reducer(image.width, image.height, shift, out);
-    for (int y = 0; y < image.height && (!work || work->Poll()); y++) reducer.Add(image.pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(image.width));
+    for (int y = 0; y < image.height && (!work || work->Poll()); y++) {
+        reducer.Add(image.pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(image.width));
+    }
     return out;
 }
 
@@ -437,32 +506,31 @@ bool IsStencil(const PdfFile& file, const ImageSource& source) {
 }
 
 bool ImageSize(const PdfFile& file, const ImageSource& source, int& width, int& height) {
-    if (!ReadSize(file, source, width, height)) return false;
-    int across = 0, down = 0;
-    if (const auto mask = MaskOf(file, source); mask && ReadSize(file, mask->source, across, down)) {
-        width = std::max(width, across);
-        height = std::max(height, down);
-    }
+    Sizes sizes;
+    if (!ReadSizes(file, source, sizes)) return false;
+    width = std::max(sizes.own.width, sizes.mask.width);
+    height = std::max(sizes.own.height, sizes.mask.height);
     return true;
 }
 
 bool DecodeImage(const PdfFile& file, const ImageSource& source, gfx::Image& out, std::string* reason, int level,
                  PageWork& work, Jbig2GlobalsCache* globals) {
+    if (!work.Decode(kImageUnits)) return FailEmpty(work, reason);
     level = std::clamp(level, 0, kMaxImageLevel);
-    int width = 0, height = 0, ownWidth = 0, ownHeight = 0;
-    if (!ImageSize(file, source, width, height) || !ReadSize(file, source, ownWidth, ownHeight)) return Fail(reason, "size");
-    width = gfx::ReducedSize(width, level);
-    height = gfx::ReducedSize(height, level);
+    Sizes sizes;
+    if (!ReadSizes(file, source, sizes)) return Fail(reason, "size");
+    const Size drawn = {gfx::ReducedSize(std::max(sizes.own.width, sizes.mask.width), level),
+                        gfx::ReducedSize(std::max(sizes.own.height, sizes.mask.height), level)};
 
     // The mask first: an image without one reads its data at another level.
     Picture colors, alpha;
-    const std::optional<Mask> mask = MaskOf(file, source);
-    int maskWidth = 0, maskHeight = 0;
-    bool masked = mask && ReadSize(file, mask->source, maskWidth, maskHeight);
-    const bool same = masked && ownWidth == maskWidth && ownHeight == maskHeight;
-    const int maskLevel = same ? 0 : ImageLevel(maskWidth, maskHeight, width, height);
-    masked = masked && alpha.Open(file, mask->source, mask->role, maskLevel, globals, work, nullptr);
-    const int ownLevel = same && masked ? 0 : std::min(level, ImageLevel(ownWidth, ownHeight, width, height));
+    const bool same = sizes.own == sizes.mask;
+    const int maskLevel = same ? 0 : ImageLevel(sizes.mask.width, sizes.mask.height, drawn.width, drawn.height);
+    const bool masked = sizes.mask.width > 0 &&
+                        alpha.Open(file, sizes.source->source, sizes.source->role, maskLevel, globals, work, nullptr);
+    const int ownLevel = same && masked ? 0
+                                        : std::min(level, ImageLevel(sizes.own.width, sizes.own.height, drawn.width,
+                                                                     drawn.height));
     const bool opened = !work.Stopped() && colors.Open(file, source, Role::Image, ownLevel, globals, work, reason);
     if (work.Stopped()) return FailEmpty(work, reason);
     if (!opened) return false;
@@ -470,25 +538,16 @@ bool DecodeImage(const PdfFile& file, const ImageSource& source, gfx::Image& out
     gfx::Image image;
     if (!masked) {
         if (!colors.Read(ownLevel, image, work, reason)) return false;
-        if (mask) Fail(reason, "smask");
+        if (sizes.source) Fail(reason, "smask");
     } else {
-        std::optional<uint32_t> matte;
-        const ColorSpace& space = colors.Space();
-        const PdfValue& blended = file.Get(file.Resolve(*mask->source.entry), "Matte");
-        const std::vector<double> color = Numbers(file, blended, static_cast<size_t>(space.Components()));
-        if (!color.empty()) matte = space.Rgb(color.data());
+        const std::optional<uint32_t> matte = ReadMatte(file, *sizes.source, colors.Space());
         if (same && colors.Width() == alpha.Width() && colors.Height() == alpha.Height()) {
             if (!ReadTogether(colors, alpha, matte, level, image, work, reason)) return false;
         } else {
-            if (TooLarge(width, height, 0)) return Fail(reason, "size");
-            gfx::Image grays;
-            const int left = same ? level : 0;  // both opened whole, but the codec has another size than the dictionary
-            if (!colors.Read(ownLevel + left, image, work, reason) || !alpha.Read(maskLevel + left, grays, work, reason)) return false;
-            image = Stretched(std::move(image), width, height, work);
-            grays = Stretched(std::move(grays), width, height, work);
-            const size_t across = static_cast<size_t>(width);
-            for (size_t at = 0; at < image.pixels.size() && work.Decode(across); at += across) {
-                Cover(image.pixels.data() + at, grays.pixels.data() + at, matte, across);
+            // Of one size by their dictionaries, but not by their data: nothing of the level is taken yet.
+            const int left = same ? level : 0;
+            if (!ReadApart(colors, ownLevel + left, alpha, maskLevel + left, matte, drawn, image, work, reason)) {
+                return false;
             }
         }
         image.opaque = AllOpaque(image, work);
@@ -504,28 +563,38 @@ std::shared_ptr<const gfx::Image> ImageCache::Load(const PdfFile& file, const Im
     level = std::clamp(level, 0, kMaxImageLevel);
     if (kept) *kept = !source.isInline;
     PdfHash hash;
-    std::shared_ptr<gfx::Image> image;
+    std::shared_ptr<Kept> made;
+    const auto handOut = [&](const std::shared_ptr<const Kept>& from) {
+        if (!from->lacks.empty()) Fail(reason, from->lacks);
+        return std::shared_ptr<const gfx::Image>(from, &from->image);
+    };
     if (!source.isInline) {
         hash = file.ValueHash(*source.entry);
-        if (auto found = cache_.Find({hash, level})) return found;
+        if (const auto found = cache_.Find({hash, level})) return handOut(found);
         // A finer level kept: reduced from it, no decoding.
-        for (int finer = level - 1; finer >= 0 && !image; finer--) {
+        for (int finer = level - 1; finer >= 0 && !made; finer--) {
             const auto fine = cache_.Find({hash, finer});
-            if (fine) image = std::make_shared<gfx::Image>(ReduceImage(*fine, level - finer, &work));
+            if (fine) made = std::make_shared<Kept>(Kept{ReduceImage(fine->image, level - finer, &work), fine->lacks});
         }
         if (work.Stopped()) {
             Fail(reason, "budget");
             return nullptr;
         }
     }
-    if (!image) {
-        image = std::make_shared<gfx::Image>();
-        if (!DecodeImage(file, source, *image, reason, level, work, &globals_)) return nullptr;
+    if (!made) {
+        made = std::make_shared<Kept>();
+        std::string why;
+        const bool decoded = DecodeImage(file, source, made->image, &why, level, work, &globals_);
+        if (!decoded) {
+            Fail(reason, std::move(why));
+            return nullptr;
+        }
+        made->lacks = std::move(why);
     }
-    if (source.isInline) return image;
-    image->id = hash.lo ^ (static_cast<uint64_t>(level) << 56);
-    const size_t bytes = gfx::HeldBytes(image->pixels) + sizeof(gfx::Image);
-    return cache_.Insert({hash, level}, std::move(image), bytes, kept);
+    if (source.isInline) return handOut(made);
+    made->image.id = hash.lo ^ (static_cast<uint64_t>(level) << 56);
+    const size_t bytes = gfx::HeldBytes(made->image.pixels) + sizeof(Kept);
+    return handOut(cache_.Insert({hash, level}, std::move(made), bytes, kept));
 }
 
 ImageCache& SharedImageCache() {

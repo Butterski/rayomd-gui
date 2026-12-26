@@ -48,12 +48,18 @@ Filters::Params ReadParams(const PdfFile& file, const PdfValue& parms) {
 
 // Undoes TIFF's predictor, which the engine leaves to images. False for a shape no image has.
 bool UndoTiffPredictor(const Filters::Params& params, std::string& data) {
-    if (params.colors < 1 || params.colors > 32 || params.columns < 1 || params.bitsPerComponent < 1 || params.bitsPerComponent > 16) return false;
+    if (params.colors < 1 || params.colors > 32 || params.columns < 1 || params.bitsPerComponent < 1 ||
+        params.bitsPerComponent > 16) {
+        return false;
+    }
     const size_t samples = static_cast<size_t>(params.colors) * static_cast<size_t>(params.columns);
     const size_t rowBytes = (samples * static_cast<size_t>(params.bitsPerComponent) + 7) / 8;
     uint8_t* const bytes = reinterpret_cast<uint8_t*>(&data[0]);
     for (size_t start = 0; start < data.size(); start += rowBytes) {
-        if (!UndoTiffRow(bytes + start, std::min(rowBytes, data.size() - start), params.colors, params.bitsPerComponent)) return false;
+        if (!UndoTiffRow(bytes + start, std::min(rowBytes, data.size() - start), params.colors,
+                         params.bitsPerComponent)) {
+            return false;
+        }
     }
     return true;
 }
@@ -89,7 +95,7 @@ bool UndoAll(const PdfFile& file, const PdfValue& filters, const PdfValue& parms
         }
         const Filters::Kind kind = Filters::KindOf(name);
         if (leaveFlate && kind == Filters::Kind::Flate && i + 1 == count) {
-            out.codec = ImageCodec::Flate;
+            out.codec = ImageCodec::Rows;
             out.parms = own;
             return true;
         }
@@ -114,7 +120,8 @@ bool DecodeStream(const PdfFile& file, const PdfValue& stream, size_t limit, Pag
     if (!file.RawStream(stream, raw)) return Fail(reason, "stream");
     static const PdfValue kNone{};
     out.data.bytes = raw.data;
-    return UndoAll(file, raw.filter ? *raw.filter : kNone, raw.decodeParms ? *raw.decodeParms : kNone, limit, work, out, reason, leaveFlate);
+    return UndoAll(file, raw.filter ? *raw.filter : kNone, raw.decodeParms ? *raw.decodeParms : kNone, limit, work, out,
+                   reason, leaveFlate);
 }
 
 bool DecodeInline(const PdfFile& file, const PdfValue& dict, std::string_view data, size_t limit, PageWork& work,
