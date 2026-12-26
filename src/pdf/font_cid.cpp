@@ -317,6 +317,7 @@ void CidFont::Read(const PdfFile& file, const PdfValue& dict, const PdfValue& ci
                    PageWork& work, FontCache* cache) {
     what_ = ReadGlyphs(file, dict, cidFont, index, work, cache);
     if (!what_.empty()) source_ = nullptr;
+    plain_ = source_ && !vertical_;
 }
 
 // The CMap in the file that parts the codes and gives their CIDs.

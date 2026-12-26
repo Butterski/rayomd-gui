@@ -233,6 +233,7 @@ void SimpleFont::Read(const PdfFile& file, const PdfValue& dict, const text::Fon
     const PdfValue& descriptor = file.Get(dict, "FontDescriptor");
     if (!PayLookups(descriptor, work)) {
         what_ = "font:budget";
+        plain_ = false;
         return;
     }
     const int64_t flags = file.Get(descriptor, "Flags").Int(0);
@@ -260,6 +261,7 @@ void SimpleFont::Read(const PdfFile& file, const PdfValue& dict, const text::Fon
         }
     }
     for (double& width : widths_) width = std::max(width, 0.0);
+    plain_ = what_.empty();
 }
 
 } // namespace

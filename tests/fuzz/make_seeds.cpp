@@ -2,7 +2,7 @@
 // rgui-fuzz-seeds <source dir> <out dir>: the starting corpus of every harness, in
 // <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few export
 // variants), the font programs embedded in them plus two system fonts, the JPEG test data and the JPEGs inside
-// the PDFs, functions, colour spaces, shadings, transparency groups and images, fonts of PDF files, the bundled
+// the PDFs, functions, colour spaces, shadings, transparency groups, tiles and images, fonts of PDF files, the bundled
 // Omarchy themes and the theme fixtures, an EPUB and a DOCX the engine builds, EPUB chapters and style sheets,
 // pictures of every type, fontconfig files, a settings file, Markdown for the editor's helpers, DOCX bodies, the
 // XKB keymaps and Compose fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder,
@@ -399,6 +399,30 @@ void Shadings() {
                                       "/Pattern << /P << /PatternType 2 /Matrix [0.5 0 0 0.5 9 9] /Shading 5 0 R >> >> >> >>",
                                       StreamOf("", content), shading};
         Write("pdf", name + ".pdf", PdfOf(bodies));
+    }
+}
+
+// Pages with Type 3 glyphs, tiling patterns and text as a clip.
+void Tiles() {
+    const char* const steps[] = {"/XStep 9 /YStep 11", "/XStep -5 /YStep 4.5 /Matrix [0.8 0.6 -0.6 0.8 3 1]",
+                                 "/XStep 0.3 /YStep 30 /Matrix [0 1 -1 0 0 0]"};
+    int number = 0;
+    for (const char* const step : steps) {
+        const std::string plain = number % 2 == 1 ? "2" : "1";
+        const std::string content = "/U cs 0 0.4 1 /P scn 0 0 48 30 re f /U CS 1 0 0 /P SCN 4 w 3 40 40 6 re S /M gs 0 0.5 0 rg BT /T 12 Tf "
+                                    "2 30 Td (abc) Tj 0.8 0.6 -0.6 0.8 9 4 Tm (ba) Tj ET BT 7 Tr /F 20 Tf 5 5 Td (fj) Tj ET 0 0 48 48 re f";
+        const std::string bodies[] = {
+            "<< /Pages 2 0 R >>", "<< /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /MediaBox [0 0 48 48] /Contents 4 0 R /Resources 5 0 R >>", StreamOf("", content),
+            "<< /Pattern << /P 6 0 R >> /ColorSpace << /U [/Pattern /DeviceRGB] >> /ExtGState << /M << /BM /Multiply /ca 0.8 >> >> "
+            "/Font << /T 7 0 R /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+            StreamOf("/PatternType 1 /TilingType 1 /BBox [0 0 9 9] /PaintType " + plain + " " + step + " /Resources 5 0 R",
+                     "1 0 0 rg 0 0 6 6 re f 0 1 0 RG 0 9 m 9 0 l S q BT /T 4 Tf 1 1 Td (a) Tj ET"),
+            "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FontBBox [0 0 1000 900] /FirstChar 97 /Widths [1000 900 500] "
+            "/Encoding << /Differences [97 /a /b /c] >> /CharProcs << /a 8 0 R /b 9 0 R /c 8 0 R >> /Resources 5 0 R >>",
+            StreamOf("", "1000 0 0 0 800 800 d1 1 0 0 rg 0 0 800 800 re 200 200 400 400 re f*"),
+            StreamOf("", "900 0 d0 0 0 700 500 re f 0.2 0.9 0 rg 100 100 300 900 re f /Pattern cs /P scn 0 0 90 90 re f")};
+        Write("pdf", "tiles-" + std::to_string(++number) + ".pdf", PdfOf(bodies));
     }
 }
 
@@ -803,6 +827,7 @@ int main(int argc, char** argv) {
     Jbig2();
     Jpx(source);
     Shadings();
+    Tiles();
     Groups();
     Packages(source);
     Themes(source);

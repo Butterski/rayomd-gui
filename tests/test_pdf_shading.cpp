@@ -501,7 +501,7 @@ RGUI_TEST("pdf.shading_patterns") {
     }
     // What is not drawn is named.
     Render(PagePdf("/Pattern cs /T scn 0 0 9 9 re f /X scn 0 0 9 9 re f /E scn", resources, 100, 100, {form}), 100, stats);
-    CHECK((stats.unknown == std::vector<std::string>{"pattern:tiling", "pattern:missing", "pattern:ExtGState"}));
+    CHECK((stats.unknown == std::vector<std::string>{"pattern:missing", "pattern:ExtGState"}));
 }
 
 // The rows of a page drawn by themselves are those of the whole page.

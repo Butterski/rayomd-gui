@@ -11,7 +11,7 @@ namespace {
 
 class Undrawn final : public PdfFont {
 public:
-    explicit Undrawn(std::string what) : what_(std::move(what)) {}
+    explicit Undrawn(std::string what) : what_(std::move(what)) { plain_ = false; }
     bool Next(std::string_view, size_t&, PdfGlyph&) const override { return false; }
     const text::GlyphSource* Source() const override { return nullptr; }
     std::string_view Unsupported() const override { return what_; }

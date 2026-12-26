@@ -13,6 +13,7 @@ list(APPEND RGUI_CORE_SOURCES
     gfx/png_write.cpp
     gfx/raster.cpp
     gfx/reduce.cpp
+    gfx/shader.cpp
     gfx/stroke.cpp
     gfx/svgpath.cpp
     gfx/x86_64/accumulate.S

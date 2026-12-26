@@ -153,7 +153,7 @@ bool RenderRows(const PdfFile& file, int page, const PdfRect& box, int widthPx, 
         if (read && asGroup) {
             interpreter.RunAsGroup(content, resources);
         } else if (read) {
-            interpreter.Run(content, resources, 0);
+            interpreter.Run(content, resources);
         } else {
             st.AddUnknown(error.empty() ? "contents" : error);
         }

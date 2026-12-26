@@ -25,7 +25,6 @@ public:
     }
     const text::GlyphSource* Source() const override { return nullptr; }
     const Type3Font* Type3() const override { return &data_; }
-    std::string_view Unsupported() const override { return "font:Type3"; }
     size_t Bytes() const override { return sizeof(*this); }
 
 private:
@@ -43,6 +42,7 @@ uint32_t IdOf(const PdfHash& hash) {
 }
 
 void StreamFont::Read(const PdfFile& file, const PdfValue& dict, const PdfValue& entry, PageWork& work) {
+    plain_ = false;
     data_.id = IdOf(file.ValueHash(entry));
     double m[6] = {0.001, 0, 0, 0.001, 0, 0};
     const auto matrix = file.Get(dict, "FontMatrix").Array();
@@ -52,6 +52,13 @@ void StreamFont::Read(const PdfFile& file, const PdfValue& dict, const PdfValue&
     data_.matrix = {m[0], m[1], m[2], m[3], m[4], m[5]};
     ReadWidths(file, dict, 0, widths_);
     for (double& width : widths_) width = width * m[0] * 1000;
+    PdfRect box;
+    if (file.Rect(file.Get(dict, "FontBBox"), box) && box.x1 > box.x0 && box.y1 > box.y0) {
+        data_.box[0] = box.x0;
+        data_.box[1] = box.y0;
+        data_.box[2] = box.x1;
+        data_.box[3] = box.y1;
+    }
     if (const PdfValue& resources = file.Get(dict, "Resources"); resources.IsDict()) data_.resources = &resources;
 
     SimpleEncoding encoding;

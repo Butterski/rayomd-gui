@@ -30,6 +30,9 @@ public:
     void AddRect(float x, float y, float w, float h);
     void AddRoundRect(float x, float y, float w, float h, float r);
 
+    // `path` under `m` after what is here.
+    void Append(const Path& path, const Matrix& m);
+
     void Clear();
     bool Empty() const { return verbs_.empty(); }
     const std::vector<Verb>& Verbs() const { return verbs_; }

@@ -61,13 +61,18 @@ public:
     virtual const text::GlyphSource* Source() const = 0;
     // The glyph streams of a Type 3 font.
     virtual const Type3Font* Type3() const { return nullptr; }
+    // Whether text in it is outlines set along a line. Else Unsupported, Type3 or Vertical tells why not.
+    bool Plain() const { return plain_; }
     // Whether lines run downwards (PdfGlyph::originX and originY count).
     virtual bool Vertical() const { return false; }
-    // For an unsupported font, what the renderer reports ("font:Type3",
-    // "font:no-substitute:Helvetica", ...); empty otherwise.
+    // For an unsupported font, what the renderer reports ("font:no-substitute:Helvetica", ...); empty
+    // otherwise.
     virtual std::string_view Unsupported() const { return {}; }
     // Memory the font holds, for the cache's budget.
     virtual size_t Bytes() const = 0;
+
+protected:
+    bool plain_ = true;
 };
 
 class FontCache;

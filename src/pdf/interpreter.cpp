@@ -47,24 +47,26 @@ Interpreter::Interpreter(const PdfFile& file, const RenderEnvironment& env, Rend
     gs_.fill.space = gs_.stroke.space = ColorSpace::Device(1).get();
 }
 
-void Interpreter::Run(std::string_view content, const PdfValue& resources, int depth) {
+void Interpreter::Run(std::string_view content, const PdfValue& resources) {
     // What a page may run again and again is paid by the byte: blanks and comments are no operators to count.
-    if (depth > 0 && !work_.Pay(content.size())) {
+    if (depth_ > 0 && !work_.Pay(content.size())) {
         halt_ = kStopped;
         return;
     }
+    halt_ = gs_.HasEffects() || uncolored_ ? kEffects : kRunning;
+    resources_ = &resources;
     ContentLexer lexer(content);
-    Loop<false>(lexer, resources, depth);
-    if (halt_ == kEffects) Loop<true>(lexer, resources, depth);
+    if (halt_ == kRunning) Loop<false>(lexer);
+    if (halt_ == kEffects) Loop<true>(lexer);
 }
 
 // The operators from where `lexer` is, to the end or a halt: a blend mode or mask that an operator sets
 // ends the plain loop, whose operators need not look for one, and starts the other, which goes to the end.
 template <bool kWithEffects>
-void Interpreter::Loop(ContentLexer& lexer, const PdfValue& resources, int depth) {
+void Interpreter::Loop(ContentLexer& lexer) {
     std::string_view op;
     Operands operands;
-    const bool indexed = depth == 0 && band_ && (band_->skip || fill_);
+    const bool indexed = depth_ == 0 && band_ && (band_->skip || fill_);
     size_t next = 0;   // the first of band_->skip not passed yet
     while (kWithEffects ? halt_ != kStopped : !halt_) {
         const size_t at = lexer.Offset();
@@ -81,15 +83,50 @@ void Interpreter::Loop(ContentLexer& lexer, const PdfValue& resources, int depth
         }
         if (indexed && fill_ && op.size() == 1 && op[0] == 'q') OpenGroup(at);
         if constexpr (kWithEffects) {
-            WithEffects(op, operands, lexer, resources, depth);
+            WithEffects(op, operands, lexer);
         } else {
-            Operator(op, operands, lexer, resources, depth);
+            Operator(op, operands, lexer);
         }
         if (indexed && fill_) CloseGroups(lexer.Offset());
         // A limit of the canvas, the rasterizer or the stroker ran out (RenderPage names it).
         if (work_.Stopped()) halt_ = kStopped;
     }
     if (kWithEffects && halt_ != kStopped) halt_ = kRunning;
+}
+
+// Content within other content runs in a state of its own that it cannot restore past.
+void Interpreter::Enter(Nest& nest, const PdfValue* content) {
+    stack_.push_back(gs_);
+    nest.floor = std::exchange(floor_, stack_.size());
+    nest.ignored = std::exchange(ignoredSaves_, 0);
+    nest.tm = tm_;
+    nest.tlm = tlm_;
+    nest.base = base_;
+    SwapPath(nest.path);
+    std::swap(nest.textClip, textClip_);
+    nest.resources = resources_;
+    nest.content = content;
+    nest.outer = std::exchange(nest_, &nest);
+    depth_++;
+}
+
+// Back to the state before it: past every save it left open, then its own.
+void Interpreter::Leave(Nest& nest) {
+    while (stack_.size() >= floor_) {
+        gs_ = stack_.back();
+        stack_.pop_back();
+    }
+    floor_ = nest.floor;
+    ignoredSaves_ = nest.ignored;
+    PopClipsTo(gs_.clips);
+    tm_ = nest.tm;
+    tlm_ = nest.tlm;
+    base_ = nest.base;
+    SwapPath(nest.path);
+    std::swap(nest.textClip, textClip_);
+    resources_ = nest.resources;
+    nest_ = nest.outer;
+    depth_--;
 }
 
 // ---- the groups of a band's BandIndex -------------------------------------------------
@@ -199,27 +236,26 @@ bool Interpreter::Numbers(const Operands& ops, size_t n, double* out) {
 // The entry `name` of the resource category `category`, resolved, and its entry as written
 // (a reference: what caches hash); null when absent. Dictionaries are searched from their start, that of
 // the resource by whoever reads it: large ones are paid for.
-const PdfValue& Interpreter::Resource(const PdfValue& resources, std::string_view category, std::string_view name,
-                                      const PdfValue** entry) {
+const PdfValue& Interpreter::Resource(std::string_view category, std::string_view name, const PdfValue** entry) {
     constexpr size_t kSearches = 12, kUnitsAnEntry = 5;  // a cache miss now and then
     constexpr size_t kFew = 200;                         // entries, in the cache: about half a microsecond
     static const PdfValue kNone{};
-    const PdfValue& dict = file_.Get(resources, category);
+    const PdfValue& dict = file_.Get(*resources_, category);
     const PdfValue* const found = dict.Find(name);
     const PdfValue& value = found ? file_.Resolve(*found) : kNone;
     if (entry) *entry = found;
-    const size_t entries = resources.Entries().size() + dict.Entries().size() + kSearches * value.Entries().size();
+    const size_t entries = resources_->Entries().size() + dict.Entries().size() + kSearches * value.Entries().size();
     if (entries > kFew) work_.Pay(kUnitsAnEntry * entries);
     return value;
 }
 
 // The colour space `value` names or is; nullptr, and noted, for one that cannot be read.
-const ColorSpace* Interpreter::SpaceOf(const PdfValue& value, const PdfValue& resources) {
-    const PdfValue& known = value.IsName() ? Resource(resources, "ColorSpace", value.Name()) : value;
+const ColorSpace* Interpreter::SpaceOf(const PdfValue& value) {
+    const PdfValue& known = value.IsName() ? Resource("ColorSpace", value.Name()) : value;
     const auto found = spaces_.find(&known);
     if (!known.IsNull() && found != spaces_.end()) return found->second.get();
     std::string reason;
-    std::shared_ptr<const ColorSpace> space = ColorSpace::Read(file_, value, resources, work_, &reason);
+    std::shared_ptr<const ColorSpace> space = ColorSpace::Read(file_, value, *resources_, work_, &reason);
     if (!space) stats_.AddUnknown(reason);
     const ColorSpace* const read = space.get();
     // What is no resource is a device space, which nobody frees.
@@ -227,9 +263,9 @@ const ColorSpace* Interpreter::SpaceOf(const PdfValue& value, const PdfValue& re
     return read;
 }
 
-const PdfFont* Interpreter::FontOf(const PdfValue& resources, std::string_view name) {
+const PdfFont* Interpreter::FontOf(std::string_view name) {
     const PdfValue* entry = nullptr;
-    const PdfValue& dict = Resource(resources, "Font", name, &entry);
+    const PdfValue& dict = Resource("Font", name, &entry);
     if (!entry || !dict.IsDict()) {
         stats_.AddUnknown("font:missing");
         return nullptr;
@@ -301,6 +337,14 @@ void Interpreter::Clip(const gfx::Path& path, gfx::FillRule rule) {
     stats_.maskBytes = std::max<uint64_t>(stats_.maskBytes, canvas_.MaskBytes());
 }
 
+// The outlines of a text object's glyphs as the clip, in device space, where they were taken together.
+void Interpreter::ClipText() {
+    const Matrix ctm = std::exchange(gs_.ctm, Matrix());
+    Clip(textClip_, gfx::FillRule::NonZero);
+    gs_.ctm = ctm;
+    textClip_.Clear();
+}
+
 void Interpreter::SetDash(const PdfValue& array, double phase) {
     gs_.line.dash.clear();
     const auto& items = file_.Resolve(array).Array();
@@ -356,8 +400,8 @@ void Interpreter::ExtGState(const PdfValue& dict) {
 
 // ---- colour --------------------------------------------------------------------------
 
-void Interpreter::SetColorSpace(Ink& ink, const PdfValue& name, const PdfValue& resources) {
-    ink.space = SpaceOf(name, resources);
+void Interpreter::SetColorSpace(Ink& ink, const PdfValue& name) {
+    ink.space = SpaceOf(name);
     ink.pattern = nullptr;
     ink.paintable = ink.space && ink.space->Kind() != ColorSpace::Family::Pattern;
     if (!ink.paintable) return;
@@ -384,8 +428,8 @@ void Interpreter::SetColor(Ink& ink, int components, const Operands& ops) {
 }
 
 // sc, scn, SC, SCN: components of the current space, or a pattern's name.
-void Interpreter::SetColorComponents(Ink& ink, const Operands& ops, const PdfValue& resources) {
-    if (!ops.empty() && ops.back().IsName()) return SetPattern(ink, ops.back().Name(), resources);
+void Interpreter::SetColorComponents(Ink& ink, const Operands& ops) {
+    if (!ops.empty() && ops.back().IsName()) return SetPattern(ink, ops);
     double c[ColorSpace::kMaxComponents];
     if (!ink.space || ink.space->Kind() == ColorSpace::Family::Pattern ||
         !Numbers(ops, static_cast<size_t>(ink.space->Components()), c)) {
@@ -501,7 +545,10 @@ bool Interpreter::Upright(const Matrix& m) {
 // A glyph's em box grown to [-2, 3] em, mapped, grown by 32 px, is what it may touch (what
 // RasterizeGlyph keeps of a glyph lies within 1.5 em + 32 px of its origin). Along a string only the
 // origin moves. Where the box is not finite no glyph is seen.
-Interpreter::GlyphRun Interpreter::RunOf(const Matrix& fontToText, bool fill, bool stroke) const {
+Interpreter::GlyphRun Interpreter::RunOf(const Matrix& fontToText, bool fill, bool stroke) {
+    // The cells of a pattern may hold text themselves: they are drawn before a glyph of this lies in s_.
+    if (fill && gs_.fill.pattern) PaintOf(gs_.fill);
+    if (stroke && gs_.stroke.pattern) PaintOf(gs_.stroke);
     GlyphRun run{fontToText.Multiply(tm_).Multiply(gs_.ctm), Kept::No, kInfinity, kInfinity, -kInfinity, -kInfinity};
     const Matrix& m = run.trm;
     if (!Finite(m.a + m.b + m.c + m.d)) return run;
@@ -519,14 +566,14 @@ Interpreter::GlyphRun Interpreter::RunOf(const Matrix& fontToText, bool fill, bo
     return run;
 }
 
-// A string shown in a band. Text whose matrices do not tilt it (tm_.b and the CTM's b are 0) nor run down
+// A string shown in a band. Text whose matrices do not tilt it (tm_.b and the CTM's b are 0)
 // keeps the device y of each corner of its em box, to the bit, as it advances: those rows are
 // noted for the BandIndex being filled (a stroke or a tilt counts as anywhere), and true when
 // GlyphVisible culls every glyph a filled string shows from here, its box wholly above or
 // below the clip. Another band of a tall page then costs the string no glyph matrices.
 __attribute__((noinline)) bool Interpreter::BandText(const Matrix& fontToText, bool fill, bool stroke, bool source) {
     double y0 = -kInfinity, y1 = kInfinity;
-    bool rows = tm_.b == 0 && gs_.ctm.b == 0 && !gs_.font->Vertical();
+    bool rows = tm_.b == 0 && gs_.ctm.b == 0;
     if (rows) {
         const Matrix trm = fontToText.Multiply(tm_).Multiply(gs_.ctm);
         for (int i = 0; i < 4 && rows; i++) {
@@ -547,17 +594,6 @@ __attribute__((noinline)) bool Interpreter::BandText(const Matrix& fontToText, b
     if (!rows || !fill || stroke || !source) return false;
     const RectI clip = canvas_.ClipBounds();
     return !(y1 + 32 >= clip.y0 && y0 - 32 <= clip.y1);
-}
-
-// Pays for a glyph shown; false once the page is stopped.
-inline bool Interpreter::CountGlyph() {
-    if (++stats_.glyphs > RenderLimits::kGlyphs) {
-        stats_.AddUnknown("budget");
-        halt_ = kStopped;
-    } else if (!work_.Poll()) {
-        halt_ = kStopped;
-    }
-    return !halt_;
 }
 
 // A glyph's bitmap with its pen in the pixel that x is in, on the row next to y.
@@ -616,19 +652,14 @@ void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, con
 void Interpreter::ShowText(std::string_view bytes) {
     const PdfFont* font = gs_.font;
     if (!font) return;
-    if (!font->Unsupported().empty()) {
-        stats_.AddUnknown(font->Unsupported());
-        return SkipText(*font, bytes);
-    }
+    if (!font->Plain() || gs_.mode > 3) return ShowOther(*font, bytes);
     const text::GlyphSource* source = font->Source();
     const Matrix fontToText{gs_.fontSize * gs_.hscale, 0, 0, gs_.fontSize, 0, gs_.rise};
-    const int mode = gs_.mode & 3;
-    const bool fill = (mode == 0 || mode == 2) && gs_.fill.Paints();
-    const bool stroke = (mode == 1 || mode == 2) && gs_.stroke.Paints();
+    const bool fill = (gs_.mode == 0 || gs_.mode == 2) && gs_.fill.Paints();
+    const bool stroke = (gs_.mode == 1 || gs_.mode == 2) && gs_.stroke.Paints();
     if (band_ && BandText(fontToText, fill, stroke, source != nullptr)) return SkipText(*font, bytes);
     const bool draws = (fill || stroke) && source;
     GlyphRun run = RunOf(fontToText, fill, stroke);
-    if (font->Vertical()) return ShowDownwards(*font, bytes, fontToText, run, fill, stroke);
     size_t at = 0;
     PdfGlyph g;
     while (!halt_ && font->Next(bytes, at, g)) {
@@ -637,19 +668,39 @@ void Interpreter::ShowText(std::string_view bytes) {
     }
 }
 
-// ShowText's loop for a vertical font.
-__attribute__((noinline)) void Interpreter::ShowDownwards(const PdfFont& font, std::string_view bytes, const Matrix& fontToText,
-                                                          GlyphRun& run, bool fill, bool stroke) {
-    const text::GlyphSource* source = font.Source();
+// ShowText for fonts that are not plain, and for text that becomes a clip.
+__attribute__((noinline)) void Interpreter::ShowOther(const PdfFont& font, std::string_view bytes) {
+    if (!font.Unsupported().empty()) {
+        stats_.AddUnknown(font.Unsupported());
+        return SkipText(font, bytes);
+    }
+    if (const Type3Font* const glyphs = font.Type3()) return ShowType3(font, *glyphs, bytes);
+    const text::GlyphSource* const source = font.Source();
+    const Matrix fontToText{gs_.fontSize * gs_.hscale, 0, 0, gs_.fontSize, 0, gs_.rise};
+    const int mode = gs_.mode & 3;
+    const bool fill = (mode == 0 || mode == 2) && gs_.fill.Paints();
+    const bool stroke = (mode == 1 || mode == 2) && gs_.stroke.Paints();
+    const bool clips = gs_.mode > 3, down = font.Vertical();
+    if (fill_ && (fill || stroke || clips)) NoteRows(-kInfinity, kInfinity);
+    GlyphRun run = RunOf(fontToText, fill, stroke);
     size_t at = 0;
     PdfGlyph g;
     while (!halt_ && font.Next(bytes, at, g)) {
-        if ((fill || stroke) && source && g.shown) {
-            const Matrix fromOrigin = Matrix::Translate(-g.originX / 1000.0, -g.originY / 1000.0).Multiply(fontToText);
-            DrawGlyph(*source, g.glyph, fromOrigin, run, fill, stroke);
+        if (g.shown && source) {
+            Matrix place = fontToText;
+            if (down) place = Matrix::Translate(-g.originX / 1000.0, -g.originY / 1000.0).Multiply(place);
+            if (fill || stroke) DrawGlyph(*source, g.glyph, place, run, fill, stroke);
+            if (clips) AddToClip(*source, g.glyph, place);
         }
-        Advance(g, true);
+        Advance(g, down);
     }
+}
+
+// The outline of a glyph into the clip that the text object ends with.
+void Interpreter::AddToClip(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText) {
+    if (!source.GlyphPath(glyph, s_.glyphPath, &work_) || s_.glyphPath.Empty()) return;
+    if (!work_.Take(work_.geometry, s_.glyphPath.Points().size(), PageWork::Stop::Geometry)) return;
+    textClip_.Append(s_.glyphPath, source.UnitsToEm(glyph).Multiply(fontToText).Multiply(tm_).Multiply(gs_.ctm));
 }
 
 // ShowText's loop for text that is not seen, as BandText found or in a font that is not drawn: each
@@ -669,7 +720,7 @@ void Interpreter::MoveLine(double tx, double ty) {
 }
 
 // False for an operator that is none of text.
-bool Interpreter::TextOperator(std::string_view op, const Operands& ops, const PdfValue& resources) {
+bool Interpreter::TextOperator(std::string_view op, const Operands& ops) {
     double v[6];
     if (Is(op, "Tc")) {
         if (Numbers(ops, 1, v)) gs_.charSpacing = v[0];
@@ -685,7 +736,7 @@ bool Interpreter::TextOperator(std::string_view op, const Operands& ops, const P
         if (Numbers(ops, 1, v) && v[0] >= 0 && v[0] <= 7) gs_.mode = static_cast<uint8_t>(v[0]);
     } else if (Is(op, "Tf")) {
         if (ops.size() == 2 && ops[0].IsName() && ops[1].IsNumber() && Finite(ops[1].Number())) {
-            gs_.font = FontOf(resources, ops[0].Name());
+            gs_.font = FontOf(ops[0].Name());
             gs_.fontSize = ops[1].Number();
         }
     } else if (Is(op, "Td")) {
@@ -707,7 +758,7 @@ bool Interpreter::TextOperator(std::string_view op, const Operands& ops, const P
             if (item.IsString()) {
                 ShowText(item.String());
             } else if (item.IsNumber() && Finite(item.Number())) {
-                MoveBack(item.Number(), gs_.font && gs_.font->Vertical());
+                MoveBack(item.Number(), Downwards());
             }
         }
     } else if (Is(op, "'")) {
@@ -729,8 +780,7 @@ bool Interpreter::TextOperator(std::string_view op, const Operands& ops, const P
 
 // ---- dispatch ------------------------------------------------------------------------
 
-void Interpreter::Operator(std::string_view op, const Operands& ops, const ContentLexer& lexer, const PdfValue& resources,
-                           int depth) {
+void Interpreter::Operator(std::string_view op, const Operands& ops, const ContentLexer& lexer) {
     double v[6];
     if (op.empty()) return;
     switch (op[0]) {
@@ -747,7 +797,7 @@ void Interpreter::Operator(std::string_view op, const Operands& ops, const Conte
             }
             if (Is(op, "c")) return PathOperator('c', ops);
             if (Is(op, "cs")) {
-                if (ops.size() == 1 && ops[0].IsName()) SetColorSpace(gs_.fill, ops[0], resources);
+                if (ops.size() == 1 && ops[0].IsName()) SetColorSpace(gs_.fill, ops[0]);
                 return;
             }
             break;
@@ -781,6 +831,7 @@ void Interpreter::Operator(std::string_view op, const Operands& ops, const Conte
                 if (ops.size() == 2 && ops[0].IsArray() && ops[1].IsNumber()) SetDash(ops[0], ops[1].Number());
                 return;
             }
+            if (Is(op, "d0") || Is(op, "d1")) return;  // what ShowType3 has read
             break;
         case 'r':
             if (Is(op, "ri")) return;
@@ -796,7 +847,7 @@ void Interpreter::Operator(std::string_view op, const Operands& ops, const Conte
         case 'g':
             if (Is(op, "g")) return SetColor(gs_.fill, 1, ops);
             if (Is(op, "gs")) {
-                if (ops.size() == 1 && ops[0].IsName()) ExtGState(Resource(resources, "ExtGState", ops[0].Name()));
+                if (ops.size() == 1 && ops[0].IsName()) ExtGState(Resource("ExtGState", ops[0].Name()));
                 return;
             }
             break;
@@ -811,20 +862,20 @@ void Interpreter::Operator(std::string_view op, const Operands& ops, const Conte
             break;
         case 'C':
             if (Is(op, "CS")) {
-                if (ops.size() == 1 && ops[0].IsName()) SetColorSpace(gs_.stroke, ops[0], resources);
+                if (ops.size() == 1 && ops[0].IsName()) SetColorSpace(gs_.stroke, ops[0]);
                 return;
             }
             break;
         case 's':
-            if (Is(op, "sc") || Is(op, "scn")) return SetColorComponents(gs_.fill, ops, resources);
+            if (Is(op, "sc") || Is(op, "scn")) return SetColorComponents(gs_.fill, ops);
             if (Is(op, "s")) return Paint(true, false, gfx::FillRule::NonZero, true);
             if (Is(op, "sh")) {
-                if (ops.size() == 1 && ops[0].IsName()) Shade(ops[0].Name(), resources);
+                if (ops.size() == 1 && ops[0].IsName()) Shade(ops[0].Name());
                 return;
             }
             break;
         case 'S':
-            if (Is(op, "SC") || Is(op, "SCN")) return SetColorComponents(gs_.stroke, ops, resources);
+            if (Is(op, "SC") || Is(op, "SCN")) return SetColorComponents(gs_.stroke, ops);
             if (Is(op, "S")) return Paint(false, false, gfx::FillRule::NonZero, true);
             break;
         case 'm':
@@ -850,7 +901,7 @@ void Interpreter::Operator(std::string_view op, const Operands& ops, const Conte
             }
             if (Is(op, "BDC") || Is(op, "BMC") || Is(op, "BX")) return;
             if (Is(op, "BI")) {
-                if (ops.size() == 1) DrawImage({&ops[0], &resources, lexer.InlineImageData(), true});
+                if (ops.size() == 1) DrawImage({&ops[0], resources_, lexer.InlineImageData(), true});
                 return;
             }
             break;
@@ -873,13 +924,14 @@ void Interpreter::Operator(std::string_view op, const Operands& ops, const Conte
             // matrices as it found them (BandIndex).
             if (Is(op, "ET")) {
                 tm_ = tlm_ = Matrix();
+                if (!textClip_.Empty()) ClipText();
                 return;
             }
             if (Is(op, "EMC") || Is(op, "EX")) return;
             break;
         case 'D':
             if (Is(op, "Do")) {
-                if (ops.size() == 1 && ops[0].IsName()) Do(ops[0].Name(), resources, depth);
+                if (ops.size() == 1 && ops[0].IsName()) Do(ops[0].Name());
                 return;
             }
             if (Is(op, "DP")) return;
@@ -887,7 +939,7 @@ void Interpreter::Operator(std::string_view op, const Operands& ops, const Conte
         case 'T':
         case '\'':
         case '"':
-            if (TextOperator(op, ops, resources)) return;
+            if (TextOperator(op, ops)) return;
             break;
         default: break;
     }

@@ -65,32 +65,13 @@ struct Format {
     double decode[4 + 2 * ColorSpace::kMaxComponents] = {};
 };
 
-class MeshShader final : public gfx::Shader {
-public:
-    // Covers `area`; `nothing` where no triangle is, too.
-    MeshShader(const RectI& area, uint32_t nothing) : area_(area), nothing_(nothing) {
-        gfx::Fill(pixels_, static_cast<size_t>(area.Width()) * static_cast<size_t>(area.Height()), nothing);
-    }
-
-    uint32_t* Pixels() { return pixels_.data(); }
-    size_t Bytes() const override { return pixels_.capacity() * sizeof(uint32_t); }
-    void Row(int y, int x0, int n, uint32_t* out) const override {
-        const int from = std::clamp(area_.x0 - x0, 0, n), to = std::clamp(area_.x1 - x0, from, n);
-        if (y < area_.y0 || y >= area_.y1 || from == to) {
-            std::fill(out, out + n, nothing_);
-            return;
-        }
-        std::fill(out, out + from, nothing_);
-        const uint32_t* const row = pixels_.data() + static_cast<ptrdiff_t>(y - area_.y0) * area_.Width();
-        std::copy(row + (x0 + from - area_.x0), row + (x0 + to - area_.x0), out + from);
-        std::fill(out + to, out + n, nothing_);
-    }
-
-private:
-    RectI area_;
-    uint32_t nothing_;
-    gfx::PixelVector pixels_;
-};
+// The pixels of a mesh, `nothing` where no triangle is.
+std::unique_ptr<gfx::PictureShader> Blank(const RectI& area, uint32_t nothing) {
+    const size_t count = static_cast<size_t>(area.Width()) * static_cast<size_t>(area.Height());
+    gfx::PixelVector pixels;
+    gfx::Fill(pixels, count, nothing);
+    return std::make_unique<gfx::PictureShader>(area, std::move(pixels), nothing);
+}
 
 // Reads a mesh's data and draws its triangles.
 class MeshReader {
@@ -453,12 +434,12 @@ public:
         const auto within = [](double v, int low, int high) { return static_cast<int>(Within(v, low, high)); };
         const RectI part{within(x0, area.x0, area.x1), within(y0, area.y0, area.y1), within(x1 + 1, area.x0, area.x1),
                          within(y1 + 1, area.y0, area.y1)};
-        if (part.Empty()) return nothing != 0 ? std::make_unique<MeshShader>(RectI{}, nothing) : nullptr;
+        if (part.Empty()) return nothing != 0 ? Blank(RectI{}, nothing) : nullptr;
         const uint64_t pixels = static_cast<uint64_t>(part.Width()) * static_cast<uint64_t>(part.Height());
         std::shared_ptr<const ShadingColors::Steps> steps;
         if (colors_.Stepped()) steps = colors_.StepsOver(x1 - x0 + y1 - y0, 0, work);
         if ((colors_.Stepped() && !steps) || !work.Take(work.pixels, pixels, PageWork::Stop::Pixels)) return nullptr;
-        auto shader = std::make_unique<MeshShader>(part, nothing);
+        auto shader = Blank(part, nothing);
         MeshReader(data_.bytes, format_, colors_, steps.get(), toDevice, part, shader->Pixels(), work).Draw();
         return shader;
     }

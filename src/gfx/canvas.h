@@ -93,6 +93,9 @@ public:
     void DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t color);
     void DrawMask(const uint8_t* alpha, int stride, RectI dst, const Paint& paint);
 
+    // Premultiplied pixels over what is there, times `opacity`: dst's row r starts at pixels + r * stride.
+    void DrawPixels(const uint32_t* pixels, int stride, RectI dst, uint8_t opacity);
+
     // Clips: a rectangle intersects the current clip; a path is rasterized into an 8-bit mask
     // over its bounds within the current clip, times any mask already there. A path that is an
     // upright rectangle gives the same coverage without a mask, wherever its edges lie. PopClip
@@ -116,7 +119,7 @@ public:
     // False, nothing begun, where there is nothing to cover, past kMaxLayers or 4 times the surface's
     // pixels and 4 M held by all, and without budget: a layer costs the pixels it covers and
     // something a row, its end twice the pixels, from BlendMode::Hue on eight times.
-    enum class Layer : uint8_t { Isolated, OnBackdrop, Mask };
+    enum class Layer : uint8_t { Isolated, OnBackdrop, Mask, Tile };
     static constexpr size_t kMaxLayers = 16;
     bool BeginLayer(const RectI& bounds, Layer kind);
     // Draws the layer on what it lies on, under the clip there, times `opacity` and `mask` (nullptr:
@@ -125,7 +128,12 @@ public:
     // Makes the layer a mask instead: the luminosity of its pixels over the opaque `ground`, or their
     // alpha; through `transfer`, 256 bytes, when given. mask.outside stays.
     void EndLayerAsMask(bool luminosity, uint32_t ground, const uint8_t* transfer, MaskPlane& mask);
-    // The surface's rectangle, whatever layer is drawn into.
+    // A layer that lies on nothing: a surface of its own, of any size, which begins clear and is the one
+    // SurfaceBounds tells of. EndTile gives its pixels, premultiplied, a row `width` long. Limits and costs
+    // are those of layers.
+    bool BeginTile(int width, int height);
+    void EndTile(PixelVector& pixels);
+    // The surface's rectangle, whatever layer is drawn into; within a tile the tile's.
     const RectI& SurfaceBounds() const;
 
     // The budget every later drawing call spends (gfx/budget.h; nullptr: unlimited): fills and

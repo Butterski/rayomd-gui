@@ -13,6 +13,7 @@
 #include "gfx/path.h"
 #include "gfx/png_write.h"
 #include "gfx/raster.h"
+#include "gfx/shader.h"
 #include "gfx/stroke.h"
 #include "gfx/svgpath.h"
 
@@ -1625,6 +1626,87 @@ RGUI_TEST("gfx.canvas_layers") {
     CHECK_EQ(held, 6);
     for (; held > 0; --held) canvas.EndLayer(BlendMode::Normal, 255, nullptr);
     CHECK_EQ(large.At(500, 500), kBlue);
+}
+
+// A tile is a surface of its own; its pixels go on others, and on its shaders.
+RGUI_TEST("gfx.canvas_tiles") {
+    constexpr uint32_t kRed = 0xFFFF0000u, kWhite = 0xFFFFFFFFu;
+    Pixels px(20, 20, kWhite);
+    Canvas canvas(px.surface);
+    canvas.PushClipPath(MaskRect(2.5f, 2, 9, 9), {}, FillRule::NonZero);
+    CHECK(canvas.BeginTile(30, 25));  // larger than the page, and past its clip
+    CHECK(canvas.SurfaceBounds() == (RectI{0, 0, 30, 25}) && canvas.ClipBounds() == canvas.SurfaceBounds());
+    canvas.FillRect({28, 20, 40, 40}, kRed);
+    CHECK(canvas.BeginLayer({0, 0, 40, 40}, Canvas::Layer::Isolated));
+    canvas.FillRect({0, 0, 1, 1}, 0x80800000u);
+    canvas.EndLayer(BlendMode::Normal, 255, nullptr);
+    PixelVector tile;
+    canvas.EndTile(tile);
+    CHECK(tile.size() == 30 * 25 && tile[0] == 0x80800000u && tile[1] == 0);
+    CHECK(tile[20 * 30 + 28] == kRed && tile[20 * 30 + 27] == 0);
+    CHECK(canvas.SurfaceBounds() == (RectI{0, 0, 20, 20}) && canvas.ClipBounds() == (RectI{2, 2, 12, 11}));
+    CHECK(std::count(px.data.begin(), px.data.end(), kWhite) == 400);
+    // Drawn within the clip, half of it at its edge, and at half.
+    const std::vector<uint32_t> square(6 * 6, kRed);
+    canvas.DrawPixels(square.data(), 6, {0, 0, 6, 5}, 255);
+    CHECK(px.At(3, 2) == kRed && px.At(5, 4) == kRed);
+    CHECK(px.At(1, 3) == kWhite && px.At(6, 3) == kWhite && px.At(4, 5) == kWhite);
+    CHECK_EQ(px.At(2, 3), 0xFFFF7F7Fu);
+    canvas.DrawPixels(square.data(), 6, {6, 6, 12, 12}, 128);
+    CHECK_EQ(px.At(7, 7), 0xFFFF7F7Fu);
+    CHECK(px.At(7, 11) == kWhite);
+    WorkBudget budget;
+    budget.pixels = 100;
+    canvas.SetBudget(&budget);
+    CHECK(!canvas.BeginTile(30, 25) && budget.Stopped());
+}
+
+// Copies of a tile begin at the pixels nearest to where they lie, for every row and column alike.
+RGUI_TEST("gfx.tile_shaders") {
+    for (const double step : {1.0, 1.5, 2.25, 7.4, 12.0}) {
+        for (const double first : {0.0, 0.3, -5.6, 100.5, 1e30, -1e300}) {
+            const int width = -static_cast<int>(RayoMd::ExactMath::Floor(-step)) + 1;
+            PixelVector tile(static_cast<size_t>(width * width));
+            for (int i = 0; i < width * width; ++i) tile[static_cast<size_t>(i)] = static_cast<uint32_t>(i);
+            const TileSteps steps(first, step);
+            const TileShader shader(std::move(tile), width, steps, steps);
+            const auto within = [&](int at) {  // the last copy that begins at or before `at`
+                int start = -1000;
+                for (int k = -200; k < 200; ++k) {
+                    const int next = static_cast<int>(RayoMd::ExactMath::Floor(steps.origin + k * step + 0.5));
+                    if (next <= at) start = std::max(start, next);
+                }
+                return at - start;
+            };
+            bool ok = true;
+            for (const int y : {-7, 0, 1, 30}) {
+                uint32_t row[60], parts[60];
+                shader.Row(y, -9, 60, row);
+                for (int at = 0; at < 60; at += 7) shader.Row(y, at - 9, std::min(7, 60 - at), parts + at);
+                for (int i = 0; i < 60; ++i) {
+                    ok = ok && row[i] == static_cast<uint32_t>(within(y) * width + within(i - 9)) && parts[i] == row[i];
+                }
+            }
+            CHECK(ok);
+        }
+    }
+    // Turned: the same, mixed between centres and around its sides.
+    WorkBudget budget;
+    PixelVector dots{0xFFFFFFFFu, 0, 0, 0, 0, 0, 0, 0};
+    const TurnedTileShader turned(std::move(dots), 4, 2, {0, 1, 1, 0, 0.5, 0}, budget);
+    uint32_t row[4];
+    turned.Row(-4, 0, 4, row);  // u = y + 1/2 + 1/2, v = x + 1/2
+    CHECK(row[0] == 0x7F7F7F7Fu && row[1] == 0 && row[2] == 0x7F7F7F7Fu && row[3] == 0);
+    budget.pixels = 1;
+    turned.Row(-4, 0, 4, row);
+    CHECK(row[0] == 0 && budget.Stopped());
+    // A picture, and nothing around it.
+    PixelVector four{1, 2, 3, 4};
+    const PictureShader picture({5, 5, 7, 7}, std::move(four), 9);
+    picture.Row(6, 4, 4, row);
+    CHECK(row[0] == 9 && row[1] == 3 && row[2] == 4 && row[3] == 9);
+    picture.Row(7, 4, 4, row);
+    CHECK(row[1] == 9 && row[2] == 9);
 }
 
 // Once the budget is spent the canvas draws nothing more.

@@ -2,7 +2,8 @@
 // Draws the operators of a page's content (ISO 32000-1 sections 8 and 9) on a canvas: the inside of
 // renderer.h, which says what is drawn. interpreter.cpp has the operators, the graphics state,
 // paths, clips and text, everything a page of text runs through; interpreter_xobject.cpp images,
-// forms and shadings; interpreter_effects.cpp blend modes, soft masks and transparency groups.
+// forms and shadings; interpreter_effects.cpp blend modes, soft masks and transparency groups;
+// interpreter_tiles.cpp Type 3 glyphs and tiling patterns.
 #pragma once
 
 #include "gfx/canvas.h"
@@ -27,12 +28,42 @@
 
 namespace rgui::pdf {
 
-// A shading pattern where the content that names it puts it.
+// A pattern where the content that names it puts it: a shading, or a cell again and again.
 struct PlacedPattern {
     const Shading* shading = nullptr;
+    const PdfValue* cell = nullptr;       // the entry of the cell's stream
+    uint32_t color = 0;                   // of a cell without colours of its own, else 0
     gfx::Matrix toDevice;
     std::unique_ptr<gfx::Shader> shader;  // made when it is first painted with
     bool placed = false;                  // `shader` is there, or there is nothing to paint
+    gfx::RectI known;                     // the pixels `shader` is right for
+};
+
+// A glyph of a Type 3 font drawn once, at a size, in a colour and at quarters of a pixel.
+struct GlyphTile {
+    enum class Kind : uint8_t { Mask, Picture, Colored, InPlace };
+    Kind kind = Kind::InPlace;       // Colored: it has a tile for each colour; InPlace: none, it is run
+    gfx::RectI place;                // from the pixel the pen is in
+    std::vector<uint8_t> alpha;      // a Mask's rows
+    gfx::PixelVector pixels;         // a Picture's
+
+    size_t Bytes() const { return sizeof(*this) + alpha.capacity() + pixels.capacity() * sizeof(uint32_t); }
+};
+
+struct TileKey {
+    uint32_t font = 0;               // Type3Font::id
+    uint32_t fill = 0, stroke = 0;   // colours, 0 for a Mask
+    float a = 0, d = 0;              // pixels a unit of the glyph
+    uint8_t code = 0;
+    uint8_t phase = 0;               // text::GlyphKey's
+
+    bool operator==(const TileKey& o) const {
+        return font == o.font && fill == o.fill && stroke == o.stroke && a == o.a && d == o.d && code == o.code &&
+               phase == o.phase;
+    }
+};
+struct TileKeyHash {
+    size_t operator()(const TileKey& key) const;
 };
 
 // What a path or text is filled or stroked with.
@@ -133,18 +164,63 @@ public:
     bool NeedsGroup() const { return needsGroup_; }
     void RunAsGroup(std::string_view content, const PdfValue& resources);
 
-    // Content at form depth `depth`. The page's (depth 0) in a band with a BandIndex: the groups
-    // the index knows to lie outside the band are passed over; or, filling it, every group is
-    // noted.
-    void Run(std::string_view content, const PdfValue& resources, int depth);
+    // The content of the page or, from within, of a form and the like. The page's in a band with a
+    // BandIndex: the groups the index knows to lie outside the band are passed over; or, filling it,
+    // every group is noted.
+    void Run(std::string_view content, const PdfValue& resources);
 
 private:
     using Matrix = gfx::Matrix;
     using RectI = gfx::RectI;
     using Operands = std::vector<PdfValue>;
+    // By their dictionaries, base_ or the CTM, and the colour of a pattern that has none.
+    using PlaceKey = std::tuple<const PdfValue*, double, double, double, double, double, double, uint32_t>;
+    static PlaceKey KeyOf(const PdfValue& dict, const Matrix& m, uint32_t color = 0) {
+        return {&dict, m.a, m.b, m.c, m.d, m.e, m.f, color};
+    }
+    // Made on a page with the first effect.
+    struct Effects {
+        std::map<PlaceKey, SoftMask> masks;
+        uint64_t planeBytes = 0;  // of `masks`
+        std::unordered_map<const PdfValue*, uint32_t> modes;  // ModesOf, by resources
+    };
 
     template <bool kWithEffects>
-    void Loop(ContentLexer& lexer, const PdfValue& resources, int depth);
+    void Loop(ContentLexer& lexer);
+
+    // The path under construction with all that belongs to it.
+    struct PathState {
+        gfx::Path path;
+        bool hasCurrent = false;
+        double curX = 0, curY = 0, startX = 0, startY = 0;
+        bool pendingClip = false;
+        gfx::FillRule clipRule = gfx::FillRule::NonZero;
+    };
+    // What content within other content leaves as it was.
+    struct Nest {
+        size_t floor = 0, ignored = 0;
+        Matrix tm, tlm, base;
+        PathState path;
+        gfx::Path textClip;
+        const PdfValue* resources = nullptr;
+        const PdfValue* content = nullptr;  // the stream that runs in it
+        const Nest* outer = nullptr;
+    };
+    void Enter(Nest& nest, const PdfValue* content);
+    void Leave(Nest& nest);
+    // Whether the stream may not run here: too deep in others, or within itself, which could double at every
+    // level. Named, both.
+    bool TooDeep(const PdfValue& content);
+    // The same for content that is drawn apart from the page: a mask, a tile. It begins with a page's
+    // state, and with none of the patterns placed on the page.
+    struct Aside : Nest {
+        std::map<PlaceKey, PlacedPattern> patterns;
+        uint64_t heldShaderBytes = 0;
+        std::vector<BandIndex::Group>* fill = nullptr;
+        bool isolated = false, blind = false, uncolored = false;
+    };
+    void Enter(Aside& aside, const PdfValue* content);
+    void Leave(Aside& aside);
 
     // ---- the groups of a band's BandIndex
     bool Pass(ContentLexer& lexer, size_t at, size_t& next) const;
@@ -156,10 +232,10 @@ private:
 
     // ---- operands and resources
     static bool Numbers(const Operands& ops, size_t n, double* out);
-    const PdfValue& Resource(const PdfValue& resources, std::string_view category, std::string_view name,
-                             const PdfValue** entry = nullptr);
-    const ColorSpace* SpaceOf(const PdfValue& value, const PdfValue& resources);
-    const PdfFont* FontOf(const PdfValue& resources, std::string_view name);
+    // Of the content that runs.
+    const PdfValue& Resource(std::string_view category, std::string_view name, const PdfValue** entry = nullptr);
+    const ColorSpace* SpaceOf(const PdfValue& value);
+    const PdfFont* FontOf(std::string_view name);
     bool Content(const PdfValue& entry, PdfData& out);
 
     // ---- graphics state
@@ -173,10 +249,10 @@ private:
     void SetJoin(int64_t v);
     void SetMiter(double v);
     void ExtGState(const PdfValue& dict);
-    void SetColorSpace(Ink& ink, const PdfValue& name, const PdfValue& resources);
+    void SetColorSpace(Ink& ink, const PdfValue& name);
     void SetColor(Ink& ink, int components, const Operands& ops);
-    void SetColorComponents(Ink& ink, const Operands& ops, const PdfValue& resources);
-    void SetPattern(Ink& ink, std::string_view name, const PdfValue& resources);
+    void SetColorComponents(Ink& ink, const Operands& ops);
+    void SetPattern(Ink& ink, const Operands& ops);
     gfx::Paint PaintOf(const Ink& ink);
     void Mix(Ink& ink, const double* c);
 
@@ -187,14 +263,6 @@ private:
     void Paint(bool close, bool fill, gfx::FillRule rule, bool stroke);
     void PathOperator(char op, const Operands& ops);
     void SetCurrent(double x, double y, bool start);
-    // The path under construction with all that belongs to it.
-    struct PathState {
-        gfx::Path path;
-        bool hasCurrent = false;
-        double curX = 0, curY = 0, startX = 0, startY = 0;
-        bool pendingClip = false;
-        gfx::FillRule clipRule = gfx::FillRule::NonZero;
-    };
     void SwapPath(PathState& other);
 
     // ---- text
@@ -211,7 +279,7 @@ private:
         Kept kept;
         double x0, y0, x1, y1;
     };
-    GlyphRun RunOf(const Matrix& fontToText, bool fill, bool stroke) const;
+    GlyphRun RunOf(const Matrix& fontToText, bool fill, bool stroke);
     void DrawGlyph(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText, GlyphRun& run, bool fill,
                    bool stroke);
     void SetDown(const text::GlyphBitmap* bitmap, double x, double y);
@@ -220,25 +288,26 @@ private:
     void SkipText(const PdfFont& font, std::string_view bytes);
     void Advance(const PdfGlyph& glyph, bool down);
     void MoveBack(double thousandths, bool down);
-    void ShowDownwards(const PdfFont& font, std::string_view bytes, const Matrix& fontToText, GlyphRun& run, bool fill,
-                       bool stroke);
+    bool Downwards() const { return gs_.font && !gs_.font->Plain() && gs_.font->Vertical(); }
+    void ShowOther(const PdfFont& font, std::string_view bytes);
+    void AddToClip(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText);
+    void ClipText();
     void MoveLine(double tx, double ty);
-    bool TextOperator(std::string_view op, const Operands& ops, const PdfValue& resources);
+    bool TextOperator(std::string_view op, const Operands& ops);
 
     // ---- blend modes, masks and groups (interpreter_effects.cpp)
     void SetMask(const PdfValue& mask);
     void SetBlend(const PdfValue& mode);
-    void WithEffects(std::string_view op, const Operands& ops, const ContentLexer& lexer, const PdfValue& resources,
-                     int depth);
+    void WithEffects(std::string_view op, const Operands& ops, const ContentLexer& lexer);
     struct Touched {
         RectI box;
         bool ownMask = false;  // an image's, which takes the place of the state's
     };
-    Touched Touches(std::string_view op, const Operands& ops, const PdfValue& resources);
+    Touched Touches(std::string_view op, const Operands& ops);
     RectI PathBox(bool stroke);
     RectI TextBox(std::string_view op, const Operands& ops);
-    std::shared_ptr<const gfx::MaskPlane> PlaneOf(SoftMask* mask, const RectI& box, int depth);
-    void MakePlane(const SoftMask& mask, gfx::MaskPlane& plane, const RectI& within, int depth);
+    std::shared_ptr<const gfx::MaskPlane> PlaneOf(SoftMask* mask, const RectI& box);
+    void MakePlane(const SoftMask& mask, gfx::MaskPlane& plane, const RectI& within);
     uint32_t ModesOf(const PdfValue& resources, int depth);
     uint32_t ModesIn(const PdfValue& resources, int depth);
     // A group while it is drawn.
@@ -252,21 +321,31 @@ private:
         uint8_t opacity = 255;
         std::shared_ptr<const gfx::MaskPlane> mask;
     };
-    void BeginGroup(const PdfValue& dict, const PdfValue& resources, int depth, Group& group);
+    void BeginGroup(const PdfValue& dict, const PdfValue& resources, Group& group);
     void EndGroup(const Group& group);
 
     // ---- XObjects and shadings (interpreter_xobject.cpp)
-    void Do(std::string_view name, const PdfValue& resources, int depth);
+    void Do(std::string_view name);
     void DrawImage(const ImageSource& source);
     std::shared_ptr<const gfx::Image> DecodedImage(const ImageSource& source, int level);
     void DrawSampled(const std::shared_ptr<const gfx::Image>& image, const Matrix& m, uint8_t opacity);
     bool OutsideClip(const Matrix& m) const;
-    void DrawForm(const PdfValue& form, const PdfValue& entry, const PdfValue& resources, int depth);
-    const Shading* ShadingOf(const PdfValue* entry, const PdfValue& resources);
-    void Shade(std::string_view name, const PdfValue& resources);
-    const gfx::Shader* ShaderOf(PlacedPattern& pattern);
+    void DrawForm(const PdfValue& form, const PdfValue& entry);
+    const Shading* ShadingOf(const PdfValue* entry);
+    void Shade(std::string_view name);
 
-    void Operator(std::string_view op, const Operands& ops, const ContentLexer& lexer, const PdfValue& resources, int depth);
+    // ---- patterns and Type 3 glyphs (interpreter_tiles.cpp)
+    const gfx::Shader* ShaderOf(PlacedPattern& pattern);
+    void ShowType3(const PdfFont& font, const Type3Font& glyphs, std::string_view bytes);
+    void DrawType3(const Type3Font& font, uint8_t code, const Matrix& toDevice);
+    std::shared_ptr<const GlyphTile> TileOf(const Type3Font& font, const TileKey& key);
+    std::shared_ptr<const GlyphTile> MakeGlyphTile(const Type3Font& font, const TileKey& key);
+    void RunGlyph(const Type3Font& font, uint8_t code, std::string_view content, const Matrix& toDevice, const TileKey* tile);
+    std::unique_ptr<gfx::Shader> MakeTiles(PlacedPattern& pattern, const RectI& area);
+    bool RunCells(const PlacedPattern& pattern, const PdfRect& box, const double (&step)[2], const Matrix& toTile, int width,
+                  int height, gfx::PixelVector& out);
+
+    void Operator(std::string_view op, const Operands& ops, const ContentLexer& lexer);
 
     const PdfFile& file_;
     const RenderEnvironment& env_;
@@ -280,6 +359,9 @@ private:
     GState gs_;
     Matrix base_;               // the space patterns lie in: the page's, or that of the form being run
     std::vector<GState> stack_;
+    const PdfValue* resources_ = nullptr;  // of the content that runs
+    int depth_ = 0;                        // of content within content; the page's is 0
+    const Nest* nest_ = nullptr;           // the innermost; nullptr in the page's own content
     size_t floor_ = 0;          // saves a Q may not restore past (the running form's)
     size_t ignoredSaves_ = 0;   // q beyond kMaxSaves, matched by Qs that do nothing
     uint32_t clipDepth_ = 0;
@@ -302,6 +384,7 @@ private:
     bool isolated_ = false;    // what is drawn on is a layer that began with nothing, or the page as a group
     bool blind_ = false;       // it is such a layer though its group should see what is under it
     bool needsGroup_ = false;
+    bool uncolored_ = false;   // operators of colour do nothing: a glyph or a pattern that takes the ink's
     gfx::Path path_;
     bool hasCurrent_ = false;
     double curX_ = 0, curY_ = 0, startX_ = 0, startY_ = 0;
@@ -309,19 +392,13 @@ private:
     gfx::FillRule clipRule_ = gfx::FillRule::NonZero;
     Matrix tm_;
     Matrix tlm_;
+    gfx::Path textClip_;        // of the text object, in device space
+    std::unordered_map<TileKey, std::shared_ptr<const GlyphTile>, TileKeyHash> glyphTiles_;  // the page's
+    size_t glyphTileBytes_ = 0;
     std::unordered_map<const PdfValue*, std::shared_ptr<const PdfFont>> fonts_;
     std::unordered_map<const PdfValue*, std::shared_ptr<const ColorSpace>> spaces_;
     std::unordered_map<const PdfValue*, std::unique_ptr<const Shading>> shadings_;
-    // By their dictionaries and base_, or the CTM.
-    using PlaceKey = std::tuple<const PdfValue*, double, double, double, double, double, double>;
-    static PlaceKey KeyOf(const PdfValue& dict, const Matrix& m) { return {&dict, m.a, m.b, m.c, m.d, m.e, m.f}; }
     std::map<PlaceKey, PlacedPattern> patterns_;
-    // Made on a page with the first effect.
-    struct Effects {
-        std::map<PlaceKey, SoftMask> masks;
-        uint64_t planeBytes = 0;  // of `masks`
-        std::unordered_map<const PdfValue*, uint32_t> modes;  // ModesOf, by resources
-    };
     std::unique_ptr<Effects> effects_;
     Effects& TheEffects() {
         if (!effects_) effects_ = std::make_unique<Effects>();
@@ -335,6 +412,17 @@ inline gfx::Paint Interpreter::PaintOf(const Ink& ink) {
     if (!ink.pattern) return gfx::Paint::Solid(ink.Premultiplied());
     const gfx::Shader* const shader = ShaderOf(*ink.pattern);
     return shader ? gfx::Paint::Shaded(*shader, ink.alpha) : gfx::Paint::Solid(0);
+}
+
+// Pays for a glyph shown; false once the page is stopped.
+inline bool Interpreter::CountGlyph() {
+    if (++stats_.glyphs > RenderLimits::kGlyphs) {
+        stats_.AddUnknown("budget");
+        halt_ = kStopped;
+    } else if (!work_.Poll()) {
+        halt_ = kStopped;
+    }
+    return !halt_;
 }
 
 // Moves the text matrix past `glyph`, along the line or down it.

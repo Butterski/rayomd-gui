@@ -332,7 +332,7 @@ RGUI_TEST("pdf.soft_masks") {
     CHECK(At(image, 20, 20) == 0xFF0000 && At(image, 50, 50) == 0xFFFFFF && At(image, 5, 5) == 0xFFFFFF);
     // Within itself, and without a group to draw: something, and an end.
     const std::string itself = "<< /ExtGState << /G << /SMask << /S /Alpha /G 5 0 R >> >> >> >>";
-    masked("/S /Luminosity", Form("/G gs 1 g 0 0 50 50 re f", "/Resources " + itself));
+    Page("/G gs 0 g 0 0 100 100 re f", itself, {Form("/G gs 1 g 0 0 50 50 re f", "/Resources " + itself)}, "form-depth ");
     image = Page("/G gs 0 g 0 0 100 100 re f", "<< /ExtGState << /G << /SMask << /S /Alpha >> >> >> >>");
     CHECK_EQ(At(image, 50, 50), 0xFFFFFFu);
 }

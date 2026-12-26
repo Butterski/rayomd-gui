@@ -82,11 +82,15 @@ RectF Path::Bounds() const {
     return {x0, y0, x1 - x0, y1 - y0};
 }
 
+void Path::Append(const Path& path, const Matrix& m) {
+    verbs_.insert(verbs_.end(), path.verbs_.begin(), path.verbs_.end());
+    for (const PointF& p : path.points_) points_.push_back(m.Apply(p));
+}
+
 Path Path::Transformed(const Matrix& m) const {
     Path out;
-    out.verbs_ = verbs_;
     out.points_.reserve(points_.size());
-    for (const PointF& p : points_) out.points_.push_back(m.Apply(p));
+    out.Append(*this, m);
     return out;
 }
 

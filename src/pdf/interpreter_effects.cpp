@@ -57,6 +57,12 @@ bool ModeOf(const PdfFile& file, const PdfValue& value, gfx::BlendMode& mode) {
     return false;
 }
 
+// What sets or paints a colour of its own, which content that has none leaves out.
+bool IsColor(std::string_view op) {
+    constexpr std::string_view kOps[] = {"g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN", "sh"};
+    return std::find(std::begin(kOps), std::end(kOps), op) != std::end(kOps);
+}
+
 // A box in device space that grows by points.
 struct Reached {
     double x0 = kInfinity, y0 = kInfinity, x1 = -kInfinity, y1 = -kInfinity;
@@ -110,17 +116,17 @@ void Interpreter::SetMask(const PdfValue& mask) {
 // ---- what is drawn with an effect ----------------------------------------------------
 
 // An operator in content that has set an effect: what draws draws through a layer, if one is on now.
-void Interpreter::WithEffects(std::string_view op, const Operands& ops, const ContentLexer& lexer, const PdfValue& resources,
-                              int depth) {
+void Interpreter::WithEffects(std::string_view op, const Operands& ops, const ContentLexer& lexer) {
     halt_ = kRunning;
+    if (uncolored_ && IsColor(op)) return;
     Touched touched;
-    if (gs_.HasEffects()) touched = Touches(op, ops, resources);
+    if (gs_.HasEffects()) touched = Touches(op, ops);
     SoftMask* const through = touched.ownMask ? nullptr : gs_.mask;
     if (touched.box.Empty() || (!through && gs_.blend == gfx::BlendMode::Normal)) {
-        Operator(op, ops, lexer, resources, depth);
+        Operator(op, ops, lexer);
         return;
     }
-    const std::shared_ptr<const gfx::MaskPlane> mask = PlaneOf(through, touched.box, depth);
+    const std::shared_ptr<const gfx::MaskPlane> mask = PlaneOf(through, touched.box);
     // A clip set by the same operator is not the layer's.
     gfx::Path clip;
     const bool clips = pendingClip_;
@@ -128,13 +134,13 @@ void Interpreter::WithEffects(std::string_view op, const Operands& ops, const Co
     pendingClip_ = false;
     const bool layered = canvas_.BeginLayer(touched.box, gfx::Canvas::Layer::Isolated);
     if (!layered && !work_.Stopped()) stats_.AddUnknown("group-budget");
-    Operator(op, ops, lexer, resources, depth);
+    Operator(op, ops, lexer);
     if (layered) canvas_.EndLayer(gs_.blend, 255, mask.get());
     if (clips) Clip(clip, clipRule_);
 }
 
 // The pixels `op` may draw something of its own on. A form does not: its operators do, or its group.
-Interpreter::Touched Interpreter::Touches(std::string_view op, const Operands& ops, const PdfValue& resources) {
+Interpreter::Touched Interpreter::Touches(std::string_view op, const Operands& ops) {
     Touched touched;
     const auto is = [op](std::string_view name) { return op == name; };
     if (is("f") || is("F") || is("f*")) return {PathBox(false)};
@@ -143,11 +149,8 @@ Interpreter::Touched Interpreter::Touches(std::string_view op, const Operands& o
     if (is("sh")) return {canvas_.ClipBounds()};
     if (is("Do")) {
         if (ops.size() != 1 || !ops[0].IsName()) return touched;
-        const PdfValue& object = Resource(resources, "XObject", ops[0].Name());
-        if (!file_.Get(object, "Subtype").IsName("Image")) {
-            halt_ = kEffects;  // for the loop of the form
-            return touched;
-        }
+        const PdfValue& object = Resource("XObject", ops[0].Name());
+        if (!file_.Get(object, "Subtype").IsName("Image")) return touched;
         touched.ownMask = file_.Get(object, "SMask").IsStream();
     } else if (!is("BI")) {
         return touched;
@@ -183,7 +186,21 @@ gfx::RectI Interpreter::TextBox(std::string_view op, const Operands& ops) {
         gs_.charSpacing = ops[1].Number();
     }
     const Matrix fontToText{gs_.fontSize * gs_.hscale, 0, 0, gs_.fontSize, 0, gs_.rise};
-    const bool down = gs_.font && gs_.font->Vertical();
+    const bool down = Downwards();
+    // Around where a glyph stands, in ems: a Type 3 font says so itself, or its glyphs may be anywhere.
+    double around[4] = {-3, -3, 3, 3};
+    if (const Type3Font* const font = gs_.font ? gs_.font->Type3() : nullptr) {
+        const double* const b = font->box;
+        if (b[0] == b[2]) return canvas_.ClipBounds();
+        for (int i = 0; i < 4; i++) {
+            double x = 0, y = 0;
+            font->matrix.Apply(b[i & 1 ? 2 : 0], b[i & 2 ? 3 : 1], x, y);
+            around[0] = std::min(around[0], x);
+            around[1] = std::min(around[1], y);
+            around[2] = std::max(around[2], x);
+            around[3] = std::max(around[3], y);
+        }
+    }
     Reached reached;
     const auto show = [&](std::string_view bytes) {
         const Matrix em = fontToText.Multiply(tm_).Multiply(gs_.ctm);
@@ -196,7 +213,8 @@ gfx::RectI Interpreter::TextBox(std::string_view op, const Operands& ops) {
             Advance(glyph, down);
         }
         for (int i = 0; i < 4 && origins.x0 <= origins.x1; i++) {
-            const double x = i & 1 ? 3 : -3, y = i & 2 ? 3 : -3, dx = em.a * x + em.c * y, dy = em.b * x + em.d * y;
+            const double x = around[i & 1 ? 2 : 0], y = around[i & 2 ? 3 : 1];
+            const double dx = em.a * x + em.c * y, dy = em.b * x + em.d * y;
             reached.Add(origins.x0 + dx, origins.y0 + dy);
             reached.Add(origins.x1 + dx, origins.y1 + dy);
         }
@@ -224,13 +242,13 @@ gfx::RectI Interpreter::TextBox(std::string_view op, const Operands& ops) {
 
 // What `mask` lets through in `box`; nullptr for no mask and within itself. Most masks are for one drawing:
 // a mask is made for the pixels it is first asked for, and for the whole page when that is not enough.
-std::shared_ptr<const gfx::MaskPlane> Interpreter::PlaneOf(SoftMask* mask, const RectI& box, int depth) {
+std::shared_ptr<const gfx::MaskPlane> Interpreter::PlaneOf(SoftMask* mask, const RectI& box) {
     if (!mask || mask->making || box.Empty()) return nullptr;
     if (mask->plane && box.Intersect(mask->known) == box) return mask->plane;
     mask->known = mask->plane ? canvas_.SurfaceBounds() : box;
     auto plane = std::make_shared<gfx::MaskPlane>();
     mask->making = true;
-    MakePlane(*mask, *plane, mask->known, depth);
+    MakePlane(*mask, *plane, mask->known);
     mask->making = false;
     Effects& effects = TheEffects();
     if (mask->plane) effects.planeBytes -= mask->plane->alpha.size();
@@ -244,22 +262,24 @@ std::shared_ptr<const gfx::MaskPlane> Interpreter::PlaneOf(SoftMask* mask, const
     return mask->plane;
 }
 
-void Interpreter::MakePlane(const SoftMask& mask, gfx::MaskPlane& plane, const RectI& within, int depth) {
+void Interpreter::MakePlane(const SoftMask& mask, gfx::MaskPlane& plane, const RectI& within) {
     const bool luminosity = file_.Get(*mask.dict, "S").IsName("Luminosity");
     const PdfValue* const entry = mask.dict->Find("G");
     const PdfValue& form = file_.Get(*mask.dict, "G");
+    const PdfValue* const resources = std::exchange(resources_, &file_.Get(form, "Resources"));
     // What the group lies on: /BC in its colour space, else black.
     uint32_t ground = 0xFF000000u;
     const PdfValue& backdrop = file_.Get(*mask.dict, "BC");
     if (luminosity && backdrop.IsArray()) {
         const PdfValue& named = file_.Get(file_.Get(form, "Group"), "CS");
         const ColorSpace* const space = named.IsNull() ? ColorSpace::Device(static_cast<int>(backdrop.Array().size())).get()
-                                                       : SpaceOf(named, file_.Get(form, "Resources"));
+                                                       : SpaceOf(named);
         double c[ColorSpace::kMaxComponents];
         if (space && space->Components() > 0 && file_.Numbers(backdrop, c, static_cast<size_t>(space->Components()))) {
             ground = space->Rgb(c);
         }
     }
+    resources_ = resources;
     // /TR, as a table of bytes.
     uint8_t transfer[256];
     const PdfValue& function = file_.Get(*mask.dict, "TR");
@@ -295,16 +315,11 @@ void Interpreter::MakePlane(const SoftMask& mask, gfx::MaskPlane& plane, const R
         return;
     }
     // The group in a state of its own, as a page's.
-    const bool isolated = std::exchange(isolated_, true), blind = std::exchange(blind_, false);
-    GState state = std::move(gs_);
-    gs_ = GState();
+    Aside aside;
+    Enter(aside, nullptr);
     gs_.ctm = mask.ctm;
-    gs_.fill.space = gs_.stroke.space = ColorSpace::Device(1).get();
-    gs_.clips = clipDepth_;
-    DrawForm(form, *entry, file_.Get(form, "Resources"), depth + 1);
-    gs_ = std::move(state);
-    isolated_ = isolated;
-    blind_ = blind;
+    DrawForm(form, *entry);
+    Leave(aside);
     canvas_.EndLayerAsMask(luminosity, ground, curve ? transfer : nullptr, plane);
 }
 
@@ -314,7 +329,7 @@ void Interpreter::RunAsGroup(std::string_view content, const PdfValue& resources
     isolated_ = true;
     const bool layered = canvas_.BeginLayer(canvas_.SurfaceBounds(), gfx::Canvas::Layer::Isolated);
     if (!layered && !work_.Stopped()) stats_.AddUnknown("group-budget");
-    Run(content, resources, 0);
+    Run(content, resources);
     PopClipsTo(0);
     if (layered) canvas_.EndLayer(gfx::BlendMode::Normal, 255, nullptr);
 }
@@ -357,7 +372,7 @@ bool Interpreter::WantsGroup(const PdfValue& resources) {
 
 // Starts the group `dict` of a form, whose box is the clip now: what the graphics state asks of drawing it
 // asks of the group as a whole. There is a layer only where it changes something.
-void Interpreter::BeginGroup(const PdfValue& dict, const PdfValue& resources, int depth, Group& group) {
+void Interpreter::BeginGroup(const PdfValue& dict, const PdfValue& resources, Group& group) {
     const bool isolated = file_.Get(dict, "I").Bool();
     if (file_.Get(dict, "K").Bool()) stats_.AddUnknown("group:knockout");
     group.begun = true;
@@ -366,8 +381,7 @@ void Interpreter::BeginGroup(const PdfValue& dict, const PdfValue& resources, in
     group.blind = blind_;
     group.blend = gs_.blend;
     group.opacity = gs_.fill.alpha;
-    group.mask = PlaneOf(gs_.mask, canvas_.ClipBounds(), depth);
-    halt_ = work_.Stopped() ? kStopped : kRunning;
+    group.mask = PlaneOf(gs_.mask, canvas_.ClipBounds());
     gs_.fill.alpha = gs_.stroke.alpha = 255;
     gs_.blend = gfx::BlendMode::Normal;
     gs_.mask = nullptr;

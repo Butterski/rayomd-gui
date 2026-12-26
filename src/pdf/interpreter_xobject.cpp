@@ -9,22 +9,21 @@ namespace {
 
 using RayoMd::ExactMath::Sqrt;
 
-constexpr int kMaxFormDepth = 16;
 // Resampled images a rendering thread keeps (an image page re-renders by blending only).
 constexpr size_t kSampledBytes = 32u << 20;
 
 } // namespace
 
-void Interpreter::Do(std::string_view name, const PdfValue& resources, int depth) {
+void Interpreter::Do(std::string_view name) {
     const PdfValue* entry = nullptr;
-    const PdfValue& object = Resource(resources, "XObject", name, &entry);
+    const PdfValue& object = Resource("XObject", name, &entry);
     const std::string_view subtype = file_.Get(object, "Subtype").Name();
     if (!entry || !object.IsStream()) {
         stats_.AddUnknown("xobject:missing");
     } else if (subtype == "Image") {
-        DrawImage({entry, &resources, {}, false});
+        DrawImage({entry, resources_, {}, false});
     } else if (subtype == "Form") {
-        DrawForm(object, *entry, resources, depth);
+        DrawForm(object, *entry);
     } else {
         stats_.AddUnknown("xobject:" + std::string(subtype.empty() ? "?" : subtype));
     }
@@ -151,24 +150,16 @@ bool Interpreter::OutsideClip(const Matrix& m) const {
     return x1 + 1 < clip.x0 || x0 - 1 > clip.x1 || y1 + 1 < clip.y0 || y0 - 1 > clip.y1;
 }
 
-void Interpreter::DrawForm(const PdfValue& form, const PdfValue& entry, const PdfValue& resources, int depth) {
-    if (depth >= kMaxFormDepth) {
-        stats_.AddUnknown("form-depth");
-        return;
-    }
+void Interpreter::DrawForm(const PdfValue& form, const PdfValue& entry) {
+    if (TooDeep(form)) return;
     PdfData content;
     if (!Content(entry, content)) return;
-    // The form runs in a state of its own that it cannot restore past.
-    stack_.push_back(gs_);
-    const size_t floor = floor_;
-    const size_t ignored = ignoredSaves_;
-    floor_ = stack_.size();
-    ignoredSaves_ = 0;
-    const Matrix tm = tm_, tlm = tlm_, base = base_;
+    Nest nest;
+    Enter(nest, &form);
     double m[6] = {1, 0, 0, 1, 0, 0};
     PdfRect box;
     bool boxed = false;
-    const PdfValue* inner = &resources;
+    const PdfValue* inner = nest.resources;
     const PdfValue* group = nullptr;
     for (const PdfDictEntry& e : form.Entries()) {
         switch (e.key.size()) {
@@ -192,30 +183,16 @@ void Interpreter::DrawForm(const PdfValue& form, const PdfValue& entry, const Pd
         Clip(clip, gfx::FillRule::NonZero);
     }
     Group layer;
-    if (group && file_.Get(*group, "S").IsName("Transparency")) BeginGroup(*group, *inner, depth, layer);
-    // So is the path under construction, with the clip that it is to become.
-    PathState path;
-    SwapPath(path);
-    Run(content.bytes, *inner, depth + 1);
+    if (group && file_.Get(*group, "S").IsName("Transparency")) BeginGroup(*group, *inner, layer);
+    Run(content.bytes, *inner);
     if (layer.begun) EndGroup(layer);
-    SwapPath(path);
-    // Back to the state before the form: past every save the form left open, then its own.
-    while (stack_.size() >= floor_) {
-        gs_ = stack_.back();
-        stack_.pop_back();
-    }
-    floor_ = floor;
-    ignoredSaves_ = ignored;
-    PopClipsTo(gs_.clips);
-    tm_ = tm;
-    tlm_ = tlm;
-    base_ = base;
+    Leave(nest);
 }
 
-// ---- shadings and patterns -----------------------------------------------------------
+// ---- shadings ------------------------------------------------------------------------
 
 // The shading `entry` is or refers to, read once a page; nullptr, and noted, for none that can be drawn.
-const Shading* Interpreter::ShadingOf(const PdfValue* entry, const PdfValue& resources) {
+const Shading* Interpreter::ShadingOf(const PdfValue* entry) {
     const PdfValue* const dict = entry ? &file_.Resolve(*entry) : nullptr;
     if (!dict || !dict->IsDict()) {
         stats_.AddUnknown("shading:missing");
@@ -224,7 +201,7 @@ const Shading* Interpreter::ShadingOf(const PdfValue* entry, const PdfValue& res
     const auto found = shadings_.find(dict);
     if (found != shadings_.end()) return found->second.get();
     std::unique_ptr<const Shading> shading;
-    const ColorSpace* const space = SpaceOf(file_.Get(*dict, "ColorSpace"), resources);
+    const ColorSpace* const space = SpaceOf(file_.Get(*dict, "ColorSpace"));
     if (space && space->Components() > 0 && space->Kind() != ColorSpace::Family::Pattern) {
         std::string reason;
         shading = Shading::Read(file_, *entry, *space, env_.streams, work_, &reason);
@@ -234,62 +211,14 @@ const Shading* Interpreter::ShadingOf(const PdfValue* entry, const PdfValue& res
 }
 
 // sh: the shading over all of the clip.
-void Interpreter::Shade(std::string_view name, const PdfValue& resources) {
+void Interpreter::Shade(std::string_view name) {
     if (fill_) NoteRows(-kInfinity, kInfinity);  // anywhere, for a band's index
     const PdfValue* entry = nullptr;
-    Resource(resources, "Shading", name, &entry);
-    const Shading* const shading = ShadingOf(entry, resources);
+    Resource("Shading", name, &entry);
+    const Shading* const shading = ShadingOf(entry);
     if (!shading || gs_.fill.alpha == 0) return;
     const std::unique_ptr<gfx::Shader> shader = shading->Place(gs_.ctm, canvas_.ClipBounds(), false, work_);
     if (shader) canvas_.FillClip(gfx::Paint::Shaded(*shader, gs_.fill.alpha));
-}
-
-// The pattern `name` as the ink. It lies in the space of the content that names it, whatever the CTM is.
-void Interpreter::SetPattern(Ink& ink, std::string_view name, const PdfValue& resources) {
-    ink.paintable = false;
-    ink.pattern = nullptr;
-    const PdfValue& dict = Resource(resources, "Pattern", name);
-    if (file_.Get(dict, "PatternType").Int(0) != 2) {
-        stats_.AddUnknown(dict.IsDict() ? "pattern:tiling" : "pattern:missing");
-        return;
-    }
-    if (!Finite(base_.a + base_.b + base_.c + base_.d + base_.e + base_.f)) return;
-    const PlaceKey key = KeyOf(dict, base_);
-    auto found = patterns_.find(key);
-    if (found == patterns_.end()) {
-        constexpr uint64_t kUnits = 2000;  // for the room it takes, too
-        if (!work_.Pay(kUnits)) return;
-        double m[6] = {1, 0, 0, 1, 0, 0};
-        file_.Numbers(file_.Get(dict, "Matrix"), m, 6);
-        // What its own state asks for is not looked at.
-        if (file_.Get(dict, "ExtGState").IsDict()) stats_.AddUnknown("pattern:ExtGState");
-        PlacedPattern pattern;
-        pattern.shading = ShadingOf(dict.Find("Shading"), resources);
-        pattern.toDevice = Matrix{m[0], m[1], m[2], m[3], m[4], m[5]}.Multiply(base_);
-        found = patterns_.emplace(key, std::move(pattern)).first;
-    }
-    if (!found->second.shading) return;
-    ink.pattern = &found->second;
-    ink.paintable = true;
-}
-
-// The pattern's shader for the whole surface; nullptr when it paints nothing.
-const gfx::Shader* Interpreter::ShaderOf(PlacedPattern& pattern) {
-    if (pattern.placed) return pattern.shader.get();
-    pattern.shader = pattern.shading->Place(pattern.toDevice, canvas_.SurfaceBounds(), true, work_);
-    pattern.placed = true;
-    const size_t bytes = pattern.shader ? pattern.shader->Bytes() : 0;
-    if (bytes > 0 && heldShaderBytes_ + bytes > RenderLimits::kHeldShaderBytes) {
-        // The others are made again, and paid again, when they are painted with again.
-        for (auto& [key, other] : patterns_) {
-            if (&other == &pattern) continue;
-            other.shader.reset();
-            other.placed = false;
-        }
-        heldShaderBytes_ = 0;
-    }
-    heldShaderBytes_ += bytes;
-    return pattern.shader.get();
 }
 
 } // namespace rgui::pdf

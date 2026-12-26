@@ -394,14 +394,14 @@ RGUI_TEST("pdf.render_font_widths") {
     CHECK(!glyphs[0].wordSpace);
     // Fonts the renderer does not read say what they are.
     const std::string others = PagePdf("", "<< >>", 100, 100,
-                                       {"<< /Type /Font /Subtype /Type3 >>",
+                                       {"<< /Type /Font /Subtype /Type9 >>",
                                         "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>",
                                         "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [] >>",
                                         "<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>"});
     const auto other = PdfFile::Parse(others, nullptr);
     CHECK(other != nullptr);
     if (!other) return;
-    CHECK(rgui::pdf::LoadFont(*other, other->Object(5), nullptr, work)->Unsupported() == "font:Type3");
+    CHECK(rgui::pdf::LoadFont(*other, other->Object(5), nullptr, work)->Unsupported() == "font:Type9");
     CHECK(rgui::pdf::LoadFont(*other, other->Object(6), nullptr, work)->Unsupported() == "font:no-substitute:Symbol");
     CHECK(rgui::pdf::LoadFont(*other, other->Object(7), nullptr, work)->Unsupported() == "font:Type0");
     CHECK(rgui::pdf::LoadFont(*other, other->Object(8), nullptr, work)->Unsupported() == "font:no-substitute:Arial");
@@ -494,9 +494,8 @@ RGUI_TEST("pdf.render_malformed") {
     CHECK(Near(At(image, 80, 20), {255, 255, 255}));  // a pattern colour paints nothing
     CHECK(Has(stats, "font:missing"));
     CHECK(Has(stats, "op:xyz"));
-    CHECK(Has(stats, "op:d0"));
     CHECK(Has(stats, "pattern:missing"));
-    CHECK_EQ(std::count(stats.unknown.begin(), stats.unknown.end(), std::string("op:d0")), 1);
+    CHECK_EQ(std::count(stats.unknown.begin(), stats.unknown.end(), std::string("op:xyz")), 1);
     // Unreadable content is a white page with the reason.
     RenderStats filtered;
     const Image blank = Render(MakePdf({"<< /Type /Catalog /Pages 2 0 R >>",

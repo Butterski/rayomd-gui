@@ -4,9 +4,11 @@
 //
 // What it draws: paths (fill, stroke, both; nonzero and even-odd), clips (W, W*), the line
 // state (w J j M d), colours in the spaces of pdf/colorspace.h, ExtGState /ca /CA /LW /LC /LJ /ML /D,
-// text in the fonts of pdf/fonts.h (render modes 0-3; 4-7 as 0-3), images (pdf/images.h), form
-// XObjects nested at most 16 deep, shadings of every type (pdf/shading.h), by themselves and as
-// patterns, and blend modes, soft masks and transparency groups (a knockout group as another).
+// text in the fonts of pdf/fonts.h, Type 3 fonts with it, as ink and as a clip (render modes 0-7), images
+// (pdf/images.h), form XObjects, tiling patterns with colours and without, shadings of every type
+// (pdf/shading.h), by themselves and as patterns, and blend modes, soft masks and transparency groups (a
+// knockout group as another). Forms, glyphs and patterns lie at most 16 deep in one another, and
+// none in itself.
 // Optional content is all visible: the engine leaves out what may be hidden. The pages of other
 // programs' PDF files that the engine puts into a document come as such forms, their streams
 // compressed as they were (pdf/filters.h). Marked content and compatibility sections are skipped.
@@ -36,7 +38,8 @@ namespace rgui::pdf {
 
 struct RenderStats {
     // What the page uses that the renderer does not draw, each once, in the order met:
-    // "op:<operator>", "font:<what>", "image:<reason>", "shading:<what>", "pattern:<what>",
+    // "op:<operator>", "font:<what>", "image:<reason>", "shading:<what>", "pattern:<what>" ("pattern:tiling":
+    // more than 4,096 cells lie over one another),
     // "colorspace:<name>", "filter:<name>", "contents", "form-depth", "operators",
     // "gs:<key>", "clip-depth", "group:knockout", "group:modes" (a group with a blend mode, not isolated,
     // whose content has modes: they do not see what is under it), "group-budget" (a layer more than

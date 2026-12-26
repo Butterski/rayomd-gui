@@ -14,6 +14,7 @@ namespace rgui::pdf {
 struct Type3Font {
     uint32_t id = 0;                       // for glyph caches: equal for fonts of equal ValueHash
     gfx::Matrix matrix;                    // /FontMatrix: glyph space to text space at size 1
+    double box[4] = {};                    // /FontBBox, x0 y0 x1 y1 in glyph space; empty for none
     const PdfValue* procs[256] = {};       // the entries of the codes' streams, nullptr for none
     const PdfValue* resources = nullptr;   // nullptr: the page's
 };
