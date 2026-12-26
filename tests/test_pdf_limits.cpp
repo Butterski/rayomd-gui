@@ -480,7 +480,7 @@ RGUI_TEST("pdf.limits_images") {
         CHECK_EQ(reason, std::string("budget"));
         CHECK(work.stop == rgui::pdf::PageWork::Stop::Decode && out.pixels.empty());
         rgui::pdf::PageWork enough;
-        enough.decode = 10000 + 64 * (4 * 64 + 100);  // the image, its rows
+        enough.decode = 10000 + 50000 + 64 * (4 * 64 + 100);  // the image, its stream, its rows
         CHECK(rgui::pdf::DecodeImage(*file, source, out, &reason, 3, enough));
         CHECK_EQ(enough.decode, uint64_t(0));
         CHECK(out.width == 8 && out.height == 8 && (out.pixels[0] & 0xFF) == 1);

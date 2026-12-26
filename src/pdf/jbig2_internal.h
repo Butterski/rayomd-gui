@@ -57,6 +57,8 @@ enum class CombineOp : uint8_t { Or = 0, And = 1, Xor = 2, Xnor = 3, Replace = 4
 
 // The most pixels of one bitmap, and bytes of all that one decode keeps, its page among them.
 constexpr uint64_t kMaxPixels = uint64_t(1) << 28;
+// A row of these is a step between two looks at the work.
+constexpr uint64_t kMaxWidth = uint64_t(1) << 22;
 constexpr uint64_t kMaxRetained = uint64_t(1) << 26;
 
 // Work and memory limits of one decode. Whoever works pays before each step of at most half a millisecond.
@@ -72,7 +74,7 @@ struct Budget {
     }
 };
 
-// Sizes `b` to width x height, every pixel `value`. TooLarge past kMaxPixels.
+// Sizes `b` to width x height, every pixel `value`. TooLarge past kMaxWidth and kMaxPixels.
 Status Allocate(Bitmap& b, int64_t width, int64_t height, uint32_t value, Budget& budget);
 // Combines `src` into `dst` with its top left pixel at (x, y); parts outside `dst` are ignored. False once the work
 // stops.

@@ -28,6 +28,8 @@ constexpr uint8_t kSignature[12] = {0, 0, 0, 12, 'j', 'P', ' ', ' ', 0x0D, 0x0A,
 constexpr int kMaxPaletteEntries = 1024;
 // Bytes of a plane set between two looks at the work.
 constexpr size_t kPaidFill = size_t(1) << 18;
+// What an entry of a channel's table costs.
+constexpr uint64_t kTableUnits = 4;
 constexpr int kMaxPaletteColumns = 256;
 
 struct MapEntry {
@@ -451,6 +453,7 @@ Result Rows::Decode(const uint8_t* data, size_t size, const JpxUse& use, int& ap
         const ComponentInfo& component = info.components[static_cast<size_t>(channel.component)];
         Plane plane;
         plane.component = channel.component;
+        if (!work_.Decode(kTableUnits * (uint64_t(1) << component.precision) + across)) return Result::Stopped;
         plane.bytes = BytesOf(channel, component, jp2, !use.indexed);
         plane.dx = component.dx;
         plane.dy = component.dy;

@@ -231,7 +231,7 @@ Status GenericRows(MqDecoder& decoder, Context* contexts, const GenericParams& p
 
 Status Allocate(Bitmap& b, int64_t width, int64_t height, uint32_t value, Budget& budget) {
     if (width < 0 || height < 0) return Status::Corrupt;
-    if (width > 0xFFFFFFFFll || height > 0xFFFFFFFFll || uint64_t(width) * uint64_t(height) > kMaxPixels) {
+    if (width > int64_t(kMaxWidth) || height > 0xFFFFFFFFll || uint64_t(width) * uint64_t(height) > kMaxPixels) {
         return Status::TooLarge;
     }
     b.width = static_cast<uint32_t>(width);

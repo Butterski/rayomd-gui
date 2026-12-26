@@ -15,6 +15,8 @@ namespace {
 
 // What a byte that Flate gives costs, with its predictor, in units of PageWork::Decode.
 constexpr uint64_t kFlateUnits = 3;
+// ... and a stream of it, whose window and tables are made anew.
+constexpr uint64_t kStreamUnits = 50000;
 
 class StoredRows final : public ImageRows {
 public:
@@ -72,7 +74,8 @@ public:
         if (predictor != Predictor::None) rows_.resize((predictor == Predictor::Png ? 3 : 1) * rowBytes_);
         // The output may be longer than the image, which only the rows tell.
         const std::string_view bytes = data_.data.bytes;
-        broken_ = !reader_.Start(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
+        broken_ = !work.Decode(kStreamUnits) ||
+                  !reader_.Start(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
                                  std::numeric_limits<size_t>::max(), 2 * (rowBytes_ + 1));
     }
 
@@ -129,7 +132,8 @@ private:
             // Room for the image, and for what a filter before the last gives.
             const size_t limit = std::min(kMaxWholeBytes,
                                           rowBytes_ * static_cast<size_t>(height) + 4 * data_.data.bytes.size());
-            const bool read = DecodeSource(file_, source_, limit, work_, whole, nullptr, false);
+            const bool read = work_.Decode(kStreamUnits) &&
+                              DecodeSource(file_, source_, limit, work_, whole, nullptr, false);
             rest_ = std::make_unique<StoredRows>(read ? std::move(whole.data) : PdfData(), shape_, next_);
         }
         const uint8_t* const row = rest_->Next();

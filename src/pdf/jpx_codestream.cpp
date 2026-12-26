@@ -67,6 +67,11 @@ bool IsExtensionMarker(uint32_t marker) {
 // the work.
 constexpr uint64_t kSegmentUnits = 64;
 constexpr uint64_t kPositionUnits = 40;
+// What a component costs a tile's header, a precinct of a band and a block to make, a node of its trees.
+constexpr uint64_t kComponentUnits = 200;
+constexpr uint64_t kPrecinctUnits = 40;
+constexpr uint64_t kBlockUnits = 40;
+constexpr uint64_t kNodeUnits = 8;
 constexpr uint64_t kStepUnits = uint64_t(1) << 16;
 
 constexpr int kMaxSteps = 3 * kMaxLevels + 1;
@@ -346,6 +351,7 @@ Result ParseMainHeader(const uint8_t* data, size_t size, Header& h, PageWork& wo
         Result r = Result::Ok;
         if (first) {
             r = ReadSiz(s, h);
+            if (!work.Decode(h.components.size() * kComponentUnits)) return Result::Stopped;
             first = false;
         } else if (IsExtensionMarker(marker)) {
             r = Result::Unsupported;
@@ -513,6 +519,7 @@ struct TileComp {
     uint32_t x0, y0, x1, y1;  // on the component's grid
     int resolutions;          // levels + 1
     int decoded;              // resolutions decoded (resolutions - reduce)
+    uint64_t covered;         // samples of those that lie in code-blocks
     CodingStyle style;
     Quantization quant;
     int roiShift;
@@ -645,13 +652,14 @@ private:
 
 bool TileDecoder::StepOn(uint64_t units) {
     steps_ += units;
-    return steps_ < kStepUnits || work_.Decode(std::exchange(steps_, 0));
+    return steps_ < kStepUnits ? !work_.Stopped() : work_.Decode(std::exchange(steps_, 0));
 }
 
 Result TileDecoder::ReadTileHeaders(const TilePart* parts, size_t partCount) {
     // COD, COC, QCD, QCC and RGN of the tile's first tile-part override the main header's; POC and
     // PPT may be in any tile-part.
     const size_t n = h_.components.size();
+    if (!StepOn(n * kComponentUnits)) return Result::Stopped;
     std::vector<uint8_t> hasCoc(n, 0), hasQcc(n, 0);
     bool hasCod = false, hasQcd = false;
     CodingStyle codStyle;
@@ -727,6 +735,7 @@ uint32_t TileDecoder::NewTree(uint32_t w, uint32_t h) {
             for (uint32_t i = 0; i < lw; i++) {
                 const int32_t parent = count > 1 ? static_cast<int32_t>(nextStart + (j / 2) * nw + i / 2) : -1;
                 nodes_.push_back({kTagTreeInfinity, 0, parent});
+                if (!StepOn(kNodeUnits)) return base;
             }
         }
         if (count <= 1) break;
@@ -790,9 +799,15 @@ Result TileDecoder::Build(uint32_t tile) {
                    (CeilDiv(ty1_, sc.dy) - CeilDiv(ty0_, sc.dy));
     }
     const uint64_t budget = std::min<uint64_t>(kMaxStructures, std::max<uint64_t>(4096, 2 * samples));
+    // Room for the most there may be, so that nothing is copied while they grow; no page of it is touched before.
+    blocks_.reserve(budget);
+    precinctBands_.reserve(3 * budget);
+    nextLayer_.reserve(budget);
+    nodes_.reserve(4 * budget);
     for (size_t c = 0; c < comps_.size(); c++) {
         TileComp& tc = comps_[c];
         const SizComponent& sc = h_.components[c];
+        tc.covered = 0;
         tc.x0 = CeilDiv(tx0_, sc.dx);
         tc.y0 = CeilDiv(ty0_, sc.dy);
         tc.x1 = CeilDiv(tx1_, sc.dx);
@@ -864,10 +879,8 @@ Result TileDecoder::Build(uint32_t tile) {
                 for (; e < 0; e++) scale *= 0.5;
                 band.step = static_cast<float>((1.0 + tc.quant.mantissa[stepIndex] / 2048.0) * scale);
                 const bool empty = band.x0 >= band.x1 || band.y0 >= band.y1;
-                uint32_t precinctBlocks = 0;
                 for (uint64_t k = 0; k < precincts; k++) {
-                    if (!StepOn(8 + 4 * uint64_t(precinctBlocks))) return Result::Stopped;
-                    precinctBlocks = 0;
+                    if (!StepOn(kPrecinctUnits)) return Result::Stopped;
                     PrecinctBand& pb = precinctBands_[precinctBase + k * res.bands + b];
                     pb = PrecinctBand();
                     pb.firstBlock = static_cast<uint32_t>(blocks_.size());
@@ -889,6 +902,7 @@ Result TileDecoder::Build(uint32_t tile) {
                     if (uint64_t(pb.cw) * pb.ch + blocks_.size() > budget) return Result::TooLarge;
                     for (uint32_t j = 0; j < pb.ch; j++) {
                         for (uint32_t i = 0; i < pb.cw; i++) {
+                            if (!StepOn(kBlockUnits)) return Result::Stopped;
                             CodeBlock block;
                             block.x0 = static_cast<int32_t>(std::max<int64_t>(bx0 + (int64_t(i) << blockW), x0));
                             block.y0 = static_cast<int32_t>(std::max<int64_t>(by0 + (int64_t(j) << blockH), y0));
@@ -897,9 +911,9 @@ Result TileDecoder::Build(uint32_t tile) {
                             blocks_.push_back(block);
                         }
                     }
+                    if (r < tc.decoded) tc.covered += uint64_t(x1 - x0) * uint64_t(y1 - y0);
                     pb.inclusion = NewTree(pb.cw, pb.ch);
                     pb.zeroPlanes = NewTree(pb.cw, pb.ch);
-                    precinctBlocks = pb.cw * pb.ch * 4;
                 }
             }
         }
@@ -1259,19 +1273,7 @@ Result TileDecoder::DecodeBlocks() {
         };
         // Zeros where no code-block has data. The blocks of a band never overlap: when their areas add up to the tile
         // component's they cover it, and only those without data are cleared, else everything first.
-        uint64_t covered = 0;
-        for (int r = 0; r < tc.decoded; r++) {
-            const Resolution& res = tc.res[r];
-            for (uint64_t k = 0; k < uint64_t(res.pw) * res.ph * uint64_t(res.bands); k++) {
-                const PrecinctBand& pb = precinctBands_[res.firstPrecinctBand + k];
-                if (!StepOn(4 + 2 * uint64_t(pb.cw * pb.ch))) return Result::Stopped;
-                for (uint32_t i = 0; i < pb.cw * pb.ch; i++) {
-                    const CodeBlock& block = blocks_[pb.firstBlock + i];
-                    covered += uint64_t(block.x1 - block.x0) * uint64_t(block.y1 - block.y0);
-                }
-            }
-        }
-        const bool exact = covered == stride * rows;
+        const bool exact = tc.covered == stride * rows;
         if (!exact && !clear(0, 0, stride, rows)) return Result::Stopped;
         for (int r = 0; r < tc.decoded; r++) {
             const Resolution& res = tc.res[r];
