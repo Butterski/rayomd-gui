@@ -508,9 +508,11 @@ RGUI_TEST("pdf.limits_images") {
 }
 
 // A JPEG drawn small is decoded at 1/2, 1/4 or 1/8 of its size: the mean of each square.
-RGUI_TEST("jpeg.scaled") {
+// Letters in colour are where a chroma reduced twice would show.
+static void CheckScaled(const std::string& name, const double (&most)[4]) {
     std::string jpeg;
-    CHECK(RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(std::string(rgui::test::SourceDir()) + "/tests/corpus/photo.jpg"), 1u << 22, jpeg));
+    CHECK(RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(std::string(rgui::test::SourceDir()) + "/tests/" + name),
+                                1u << 22, jpeg));
     const uint8_t* data = reinterpret_cast<const uint8_t*>(jpeg.data());
     Image full;
     std::string reason;
@@ -528,8 +530,83 @@ RGUI_TEST("jpeg.scaled") {
             }
         }
         const double mad = sum / (3.0 * scaled.pixels.size());
-        std::printf("photo.jpg at 1/%d: MAD %.3f against the reduced full decode\n", 1 << shift, mad);
-        CHECK(mad < 2.0);
+        std::printf("%s at 1/%d: MAD %.3f against the reduced full decode\n", name.c_str(), 1 << shift, mad);
+        CHECK(mad < most[shift]);
+    }
+}
+
+RGUI_TEST("jpeg.scaled") {
+    CheckScaled("corpus/photo.jpg", {0, 0.1, 0.2, 0.2});
+    CheckScaled("corpus/photo-progressive.jpg", {0, 0.1, 0.2, 0.2});
+    CheckScaled("data/jpeg/letters.jpg", {0, 2, 3, 3.5});
+    CheckScaled("data/jpeg/letters-progressive.jpg", {0, 2, 3, 3.5});
+}
+
+// A gray JPEG of blocks with nothing but a first coefficient, every one whose samples are not clamped: sequential,
+// whose flat blocks are not transformed, or progressive, where they are.
+std::vector<uint8_t> FlatBlocks(bool progressive) {
+    constexpr int kAcross = 64, kDown = 32;
+    std::string jpeg = "\xFF\xD8" + Segment(0xDB, std::string(1, '\0') + std::string(64, '\x01'));
+    jpeg += Segment(progressive ? 0xC2 : 0xC0, std::string("\x08\x01\x00\x02\x00\x01\x01\x11\x00", 9));
+    // Of DC sizes 0 to 11 codes of four bits, of AC one of one bit, the end of a block.
+    jpeg += Segment(0xC4, std::string("\x00\0\0\0\x0C\0\0\0\0\0\0\0\0\0\0\0\0", 17) +
+                              std::string("\0\1\2\3\4\5\6\7\x08\x09\x0A\x0B", 12));
+    jpeg += Segment(0xC4, std::string("\x10\1\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 17) + std::string(1, '\0'));
+    jpeg += Segment(
+        0xDA, std::string("\x01\x01\x00\x00", 4) + (progressive ? std::string(2, '\0') : std::string("\x3F\0", 2)));
+    JpegBits bits;
+    int before = 0;
+    for (int i = 0; i < kAcross * kDown; i++) {
+        const int dc = (i & 1 ? -1 : 1) * (i / 2) + (i & 1 ? -1 : 0), difference = dc - before;
+        before = dc;
+        int size = 0;
+        while (std::abs(difference) >> size) size++;
+        bits.Put(static_cast<uint32_t>(size), 4);
+        if (size > 0) bits.Put(static_cast<uint32_t>(difference < 0 ? difference + (1 << size) - 1 : difference), size);
+        if (!progressive) bits.Put(0, 1);
+    }
+    bits.Finish();
+    jpeg += bits.out + "\xFF\xD9";
+    return std::vector<uint8_t>(jpeg.begin(), jpeg.end());
+}
+
+// What is left out of a block without other coefficients changes no sample; nor does what a scan of others says at 1/8.
+RGUI_TEST("jpeg.flat_blocks") {
+    const std::vector<uint8_t> sequential = FlatBlocks(false), progressive = FlatBlocks(true);
+    for (int shift = 0; shift <= 3; shift++) {
+        Image a, b;
+        std::string reason;
+        CHECK(rgui::pdf::DecodeJpeg(sequential.data(), sequential.size(), a, &reason, shift));
+        CHECK(rgui::pdf::DecodeJpeg(progressive.data(), progressive.size(), b, &reason, shift));
+        CHECK(a.width == 512 >> shift && a.pixels == b.pixels);
+        if (shift < 3) continue;
+        bool means = true;
+        for (size_t i = 0; i < a.pixels.size(); i++) {
+            const int half = static_cast<int>(i / 2), dc = i & 1 ? -half - 1 : half;
+            means = means && static_cast<int>(a.pixels[i] & 255) == std::clamp(((dc + 4) >> 3) + 128, 0, 255);
+        }
+        CHECK(means);
+    }
+}
+
+// What is held of a JPEG that is not decoded row by row has a bound in bytes, which one drawn small stays under.
+RGUI_TEST("jpeg.held_bytes") {
+    std::vector<uint8_t> jpeg = FlatBlocks(true);
+    for (size_t i = 0; i + 9 < jpeg.size(); i++) {
+        if (jpeg[i] != 0xFF || jpeg[i + 1] != 0xC2) continue;
+        jpeg[i + 5] = jpeg[i + 7] = 0x34;  // 13,312 + n pixels wide and high: 2.8 million blocks, 354 MB
+        break;
+    }
+    jpeg.resize(jpeg.size() - 2);
+    jpeg.resize(jpeg.size() + 400000);  // zeros: every code for no difference
+    std::string reason;
+    for (const int shift : {0, 3}) {
+        rgui::pdf::PageWork work;
+        rgui::pdf::JpegUse use;
+        use.scaleShift = shift;
+        const auto rows = rgui::pdf::OpenJpeg(jpeg.data(), jpeg.size(), use, work, &reason);
+        CHECK((rows != nullptr) == (shift == 3));
+        if (shift == 0) CHECK_EQ(reason, std::string("jpeg-too-large"));
     }
 }
 

@@ -64,20 +64,22 @@ struct JpegUse {
     JpegColors colors = JpegColors::Own;
     // s in 0..3: the image at 1/2^s of its size, ceil(width / 2^s) by ceil(height / 2^s), each sample the
     // rounded mean of a 2^s x 2^s square of its block, made from the coefficients (no sample of the full size is
-    // made, nor clamped before the mean), the colour model applied after.
+    // made, nor clamped before the mean), the colour model applied after. A component with half the columns and rows
+    // of the others is reduced by half as much: each of its samples is that of the others' square.
     int scaleShift = 0;
     // A PDF's /ColorTransform, 0 or 1, which counts where the file has no Adobe marker; -1 for none.
     int transform = -1;
 };
 
-inline constexpr uint64_t kMaxWholeJpegPixels = uint64_t(1) << 26;
+inline constexpr size_t kMaxWholeJpegBytes = size_t(256) << 20;
 
 // Opens a JPEG as rows. One whose first scan has every component of a sequential frame is decoded as
 // its rows are asked for, a row of MCUs held; the scans of any other are decoded here, at most
-// kMaxWholeJpegPixels: a progressive frame's coefficients are held, or the samples of a sequential one.
+// kMaxWholeJpegBytes: a progressive frame's coefficients are held, or the samples of a sequential one.
 // Where the data breaks the rows end, or for a file decoded here show what its scans gave until then,
 // with `damaged` set. nullptr, with `reason`, for what has no picture, and "budget" when `work` stops.
-std::unique_ptr<ImageRows> OpenJpeg(const uint8_t* data, size_t size, const JpegUse& use, PageWork& work, std::string* reason);
+std::unique_ptr<ImageRows> OpenJpeg(const uint8_t* data, size_t size, const JpegUse& use, PageWork& work,
+                                    std::string* reason);
 
 // Decodes a whole JPEG to opaque pixels 0xFFRRGGBB by its own colour model, at 1/2^scaleShift of its
 // size as OpenJpeg does; sets out.width, out.height, out.pixels and out.opaque (id and version are the

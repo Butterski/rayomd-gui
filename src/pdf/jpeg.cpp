@@ -35,6 +35,7 @@ constexpr int kMaxScans = 1000;
 // hostile file.
 constexpr int kMaxPasses = 32;
 constexpr int kLookupBits = 9;
+constexpr int kJoinedBits = 10;
 // What decoding costs in units of PageWork::Decode: a block of a sequential scan with its transform, a
 // block of a progressive scan beside a unit for each coefficient it visits, the transform alone.
 constexpr uint64_t kBlockUnits = 300;
@@ -44,8 +45,11 @@ constexpr uint64_t kTransformUnits = 150;
 constexpr int kPaidMcus = 64;
 constexpr int kPaidBlocks = 512;
 constexpr size_t kPaidFill = size_t(1) << 18;
-// A segment beside its bytes: a Huffman table of one code is made whole.
+// A segment beside its bytes, and a Huffman table: one of a single code is made whole.
 constexpr uint64_t kSegmentUnits = 1024;
+constexpr uint64_t kTableUnits = 8192;
+// Bytes passed over on the way to a marker between two looks at the work.
+constexpr size_t kPassedBytes = size_t(1) << 18;
 
 int16_t Saturate16(int32_t v) {
     return static_cast<int16_t>(v < -32768 ? -32768 : (v > 32767 ? 32767 : v));
@@ -54,6 +58,15 @@ int16_t Saturate16(int32_t v) {
 // T.81 F.2.2.1 EXTEND: the s-bit magnitude v as a signed value.
 int Extend(int v, int s) {
     return v < (1 << (s - 1)) ? v - (1 << s) + 1 : v;
+}
+
+// The mean of a block from its first coefficient, dequantized: every sample of one that has no other, as the inverse
+// transform gives it.
+uint8_t MeanOf(int dc) { return static_cast<uint8_t>(std::clamp(((dc + 4) >> 3) + 128, 0, 255)); }
+// The same as reduceBlock rounds it.
+uint8_t ReducedMeanOf(int dc) {
+    const int down = std::clamp((dc * 11585 + (1 << 10)) >> 11, -32768, 32767);
+    return static_cast<uint8_t>(std::clamp(((down * 11585 + (1 << 18)) >> 19) + 128, 0, 255));
 }
 
 struct HuffmanTable {
@@ -65,6 +78,9 @@ struct HuffmanTable {
     int32_t maxCode[17] = {};      // the largest code of each length, -1 when there is none
     int32_t valueOffset[17] = {};  // values[code + valueOffset[length]]
     uint8_t values[256] = {};
+    // An AC code with the value after it, where both lie in the first kJoinedBits bits: value << 16 | run << 8 | bits;
+    // else 0.
+    int32_t joined[1 << kJoinedBits] = {};
 };
 
 // Builds the canonical code of T.81 C.2 from the 16 counts. False for a table whose codes do
@@ -96,6 +112,17 @@ bool BuildHuffman(const uint8_t* counts, const uint8_t* symbols, int total, Huff
     return true;
 }
 
+// Fills the `joined` of a table of AC codes.
+void JoinValues(HuffmanTable& table) {
+    for (int bits = 0; bits < 1 << kJoinedBits; bits++) {
+        const uint16_t entry = table.lookup[bits >> (kJoinedBits - kLookupBits)];
+        const int length = entry >> 8, size = entry & 15, run = entry >> 4 & 15;
+        if (!entry || size == 0 || length + size > kJoinedBits) continue;
+        const int value = Extend(bits >> (kJoinedBits - length - size) & ((1 << size) - 1), size);
+        table.joined[bits] = static_cast<int32_t>(static_cast<uint32_t>(value) << 16) | run << 8 | (length + size);
+    }
+}
+
 // Reads the entropy-coded data of a scan: removes the stuffed zero after each 0xFF and stops at
 // a marker. Past the marker (or the end of the data) it supplies zero bits and counts them; a
 // decoder that consumed any of them ran past its data.
@@ -117,6 +144,19 @@ struct BitReader {
     }
 
     void Fill() {
+        if (!marker && size - pos >= 8) {
+            uint64_t next;
+            std::memcpy(&next, data + pos, 8);
+            // Without a 0xFF among the next eight bytes as many as there is room for go in at once.
+            if (((~next - 0x0101010101010101ull) & next & 0x8080808080808080ull) == 0) {
+                const int bytes = (63 - count) >> 3;
+                buffer |= __builtin_bswap64(next) >> count;
+                pos += static_cast<size_t>(bytes);
+                count += 8 * bytes;
+                buffer &= ~uint64_t(0) << (64 - count);
+                return;
+            }
+        }
         while (count <= 56) {
             uint32_t byte = 0;
             if (!marker && pos < size) {
@@ -165,6 +205,10 @@ struct BitReader {
     }
 
     int Bit() { return Bits(1); }
+    void Skip(int n) {
+        if (count < n) Fill();
+        Consume(n);
+    }
 
     // The symbol of the next code, -1 for a code the table does not have.
     int Decode(const HuffmanTable& table) {
@@ -206,6 +250,7 @@ struct Component {
     int shift = 0;               // each block keeps side = 8 >> shift samples per axis
 
     int Side() const { return 8 >> shift; }
+    size_t Kept() const { return shift == 3 ? 1 : 64; }  // coefficients of a block
     size_t PlaneStride() const { return static_cast<size_t>(blocksW) * static_cast<size_t>(Side()); }
 };
 
@@ -258,6 +303,8 @@ private:
     bool BeginScan();
     bool DecodeMcuRow(int row);
     bool DecodeScan();
+    // Goes to the marker that ends a scan nothing of which is kept.
+    bool PassScan();
     bool Restart();
     bool FinishScan();
     bool DecodeBlock(Component& c, int bx, int by);
@@ -270,7 +317,7 @@ private:
     Model OwnModel() const;
     bool PlaneRows(const uint8_t* (&rows)[4]);
     void Colors(const uint8_t* const (&rows)[4], uint32_t* out) const;
-    // The dequantized block at (bx, by) of `c` transformed into its plane, reduced by c.shift.
+    // The dequantized block at (bx, by) of `c` transformed into its plane, reduced by c.shift, at most 2.
     static void Store(Component& c, const int16_t* block, int bx, int by);
 
     const uint8_t* data_;
@@ -459,6 +506,8 @@ bool Decoder::ReadFrame(int marker, const uint8_t* s, size_t n) {
         c.heightBlocks = (h + 7) / 8;
         c.blocksW = mcusX_ * c.h;
         c.blocksH = mcusY_ * c.v;
+        // One that has half the columns and rows already is halved once less, and so comes out as large as the others.
+        c.shift = use_.scaleShift - (use_.scaleShift > 0 && c.h < hMax_ && c.v < vMax_ ? 1 : 0);
     }
     frame_ = true;
     return true;
@@ -494,8 +543,10 @@ bool Decoder::ReadHuffman(const uint8_t* s, size_t n) {
         int total = 0;
         for (int k = 0; k < 16; k++) total += counts[k];
         if (total > 256 || n - i - 17 < static_cast<size_t>(total)) return Fail("jpeg-corrupt");
+        if (!Pay(kTableUnits)) return false;
         HuffmanTable& table = tableClass ? ac_[slot] : dc_[slot];
         if (!BuildHuffman(counts, counts + 16, total, table)) return Fail("jpeg-corrupt");
+        if (tableClass) JoinValues(table);
         i += 17 + static_cast<size_t>(total);
     }
     return true;
@@ -578,17 +629,25 @@ bool Decoder::Allocate() {
         blocks += static_cast<uint64_t>(components_[i].widthBlocks) * static_cast<uint64_t>(components_[i].heightBlocks);
     }
     if (blocks > 8 * static_cast<uint64_t>(size_ - pos_)) return Fail("jpeg-truncated");
-    if (!streaming_ && static_cast<uint64_t>(width_) * static_cast<uint64_t>(height_) > kMaxWholeJpegPixels) return Fail("jpeg-too-large");
+    const auto samplesOf = [&](const Component& c) {
+        return static_cast<size_t>(c.blocksW) *
+               static_cast<size_t>((bandRows_ > 0 ? c.v : c.blocksH) * c.Side() * c.Side());
+    };
+    const auto coefficientsOf = [&](const Component& c) {
+        return progressive_ ? static_cast<size_t>(c.blocksW) * static_cast<size_t>(c.blocksH) * c.Kept() : 0;
+    };
+    size_t bytes = 0;
+    for (int i = 0; i < componentCount_; i++) {
+        bytes += samplesOf(components_[i]) + coefficientsOf(components_[i]) * sizeof(int16_t);
+    }
+    if (bytes > kMaxWholeJpegBytes) return Fail("jpeg-too-large");
     for (int i = 0; i < componentCount_; i++) {
         Component& c = components_[i];
-        c.shift = use_.scaleShift;
-        const size_t count = static_cast<size_t>(c.blocksW) * static_cast<size_t>(bandRows_ > 0 ? c.v : c.blocksH);
-        const size_t blocksOfAll = static_cast<size_t>(c.blocksW) * static_cast<size_t>(c.blocksH);
-        const size_t samples = count * static_cast<size_t>(c.Side() * c.Side());
+        const size_t samples = samplesOf(c);
         c.plane = NewRoom<uint8_t>(samples);
         if (!c.plane) return Fail("jpeg-too-large");
         if (progressive_) {
-            c.coefficients = ClearedRoom<int16_t>(blocksOfAll * 64);
+            c.coefficients = ClearedRoom<int16_t>(coefficientsOf(c));
             if (!c.coefficients) return Fail("jpeg-too-large");
         }
         // Gray for what no scan gives.
@@ -596,7 +655,8 @@ bool Decoder::Allocate() {
             if (!Pay(kPaidFill / 8)) return false;
             std::memset(c.plane.get() + at, 128, std::min(kPaidFill, samples - at));
         }
-        maxVisited_ += static_cast<uint64_t>(kMaxPasses) * 64 * blocksOfAll;
+        maxVisited_ += static_cast<uint64_t>(kMaxPasses) * 64 * static_cast<uint64_t>(c.blocksW) *
+                       static_cast<uint64_t>(c.blocksH);
     }
     allocated_ = true;
     return true;
@@ -634,7 +694,9 @@ bool Decoder::BeginScan() {
 // The next row of the scan's MCUs, into row `row` of those the planes hold.
 bool Decoder::DecodeMcuRow(int row) {
     for (int mx = 0; mx < scanMcusX_; mx++) {
-        if (mx % kPaidMcus == 0 && !Pay(static_cast<uint64_t>(std::min(kPaidMcus, scanMcusX_ - mx)) * mcuUnits_)) return false;
+        if (mx % kPaidMcus == 0 && !Pay(static_cast<uint64_t>(std::min(kPaidMcus, scanMcusX_ - mx)) * mcuUnits_)) {
+            return false;
+        }
         if (restartInterval_) {
             if (restartsLeft_ == 0) {
                 if (!Restart()) return false;
@@ -660,21 +722,43 @@ bool Decoder::DecodeMcuRow(int row) {
 }
 
 bool Decoder::DecodeScan() {
-    if (!Allocate() || !BeginScan()) return false;
+    if (!Allocate()) return false;
+    if (ss_ > 0 && components_[scanComponents_[0]].shift == 3) return PassScan();
+    if (!BeginScan()) return false;
     for (int my = 0; my < scanMcusY_; my++) {
         if (!DecodeMcuRow(my)) return false;
     }
     return FinishScan();
 }
 
+// The place of the first marker from `pos` on: a 0xFF that no zero and no other follows; `size` without one.
+static size_t MarkerFrom(const uint8_t* data, size_t size, size_t pos) {
+    while (pos + 1 < size) {
+        const void* const next = std::memchr(data + pos, 0xFF, size - 1 - pos);
+        if (!next) break;
+        pos = static_cast<size_t>(static_cast<const uint8_t*>(next) - data);
+        if (data[pos + 1] != 0x00 && data[pos + 1] != 0xFF) return pos;
+        pos++;
+    }
+    return size;
+}
+
 // Leaves the entropy-coded data of an interval at its marker: what is left in the bit buffer is
 // padding. Bytes before the marker that no MCU used are skipped (libjpeg does the same).
-static size_t SkipToMarker(const uint8_t* data, size_t size, BitReader& bits) {
-    size_t pos = bits.pos;
-    if (!bits.marker) {
-        while (pos + 1 < size && !(data[pos] == 0xFF && data[pos + 1] != 0x00 && data[pos + 1] != 0xFF)) pos++;
+static size_t SkipToMarker(const uint8_t* data, size_t size, const BitReader& bits) {
+    return bits.marker ? bits.pos : MarkerFrom(data, size, bits.pos);
+}
+
+bool Decoder::PassScan() {
+    while (pos_ < size_) {
+        const size_t end = std::min(size_, pos_ + kPassedBytes), marker = MarkerFrom(data_, end, pos_);
+        if (!Pay((marker - pos_) / 8 + 1)) return false;
+        const bool restart = marker < end && data_[marker + 1] >= 0xD0 && data_[marker + 1] <= 0xD7;
+        // The last byte may be the first of a marker.
+        pos_ = restart ? marker + 2 : marker < end || end == size_ ? marker : end - 1;
+        if (marker < end && !restart) break;
     }
-    return pos;
+    return true;
 }
 
 bool Decoder::Restart() {
@@ -699,7 +783,7 @@ bool Decoder::FinishScan() {
 bool Decoder::DecodeBlock(Component& c, int bx, int by) {
     if (mode_ == ScanMode::Sequential) return DecodeSequential(c, bx, by);
     int16_t* block = c.coefficients.get() +
-                     (static_cast<size_t>(by) * static_cast<size_t>(c.blocksW) + static_cast<size_t>(bx)) * 64;
+                     (static_cast<size_t>(by) * static_cast<size_t>(c.blocksW) + static_cast<size_t>(bx)) * c.Kept();
     switch (mode_) {
     case ScanMode::DcFirst: return DecodeDcFirst(c, block);
     case ScanMode::DcRefine: return DecodeDcRefine(block);
@@ -719,7 +803,31 @@ bool Decoder::DecodeSequential(Component& c, int bx, int by) {
     c.dcPredictor = dc;
     block[0] = Saturate16(dc * static_cast<int32_t>(c.quant[0]));
     const HuffmanTable& ac = ac_[c.acTable];
+    if (c.shift == 3) {
+        for (int k = 1; k < 64; k++) {
+            const int rs = bits_.Decode(ac);
+            if (rs < 0) return Fail("jpeg-corrupt");
+            const int size = rs & 15;
+            if (size == 0 && rs != 0xF0) break;
+            k += rs >> 4;
+            if (k > 63 && size > 0) return Fail("jpeg-corrupt");
+            bits_.Skip(size);
+        }
+        c.plane[static_cast<size_t>(by) * c.PlaneStride() + static_cast<size_t>(bx)] = MeanOf(block[0]);
+        return true;
+    }
+    bool flat = true;
     for (int k = 1; k < 64; k++) {
+        if (bits_.count < 32) bits_.Fill();
+        if (const int32_t joined = ac.joined[bits_.buffer >> (64 - kJoinedBits)]) {
+            k += joined >> 8 & 15;
+            if (k > 63) return Fail("jpeg-corrupt");
+            bits_.Consume(joined & 255);
+            flat = false;
+            const int natural = kNaturalOrder[k];
+            block[natural] = Saturate16((joined >> 16) * static_cast<int32_t>(c.quant[natural]));
+            continue;
+        }
         const int rs = bits_.Decode(ac);
         if (rs < 0) return Fail("jpeg-corrupt");
         const int r = rs >> 4;
@@ -731,8 +839,16 @@ bool Decoder::DecodeSequential(Component& c, int bx, int by) {
         }
         k += r;
         if (k > 63) return Fail("jpeg-corrupt");
+        flat = false;
         const int natural = kNaturalOrder[k];
         block[natural] = Saturate16(Extend(bits_.Bits(size), size) * static_cast<int32_t>(c.quant[natural]));
+    }
+    if (flat) {
+        const size_t stride = c.PlaneStride(), side = static_cast<size_t>(c.Side());
+        uint8_t* out = c.plane.get() + static_cast<size_t>(by) * side * stride + static_cast<size_t>(bx) * side;
+        const int mean = side == 8 ? MeanOf(block[0]) : ReducedMeanOf(block[0]);
+        for (size_t y = 0; y < side; y++) std::memset(out + y * stride, mean, side);
+        return true;
     }
     Store(c, block, bx, by);
     return true;
@@ -840,9 +956,6 @@ void Decoder::Store(Component& c, const int16_t* block, int bx, int by) {
                    static_cast<size_t>(bx) * static_cast<size_t>(side);
     if (c.shift == 0) {
         gfx::IdctBlock(block, out, stride);
-    } else if (c.shift == 3) {
-        // The mean of the block is its first coefficient.
-        *out = static_cast<uint8_t>(std::clamp(((block[0] + 4) >> 3) + 128, 0, 255));
     } else {
         gfx::ActiveKernels().image.reduceBlock(block, out, stride, c.shift);
     }
@@ -853,11 +966,20 @@ bool Decoder::TransformMcuRow(int row) {
     const auto dequantize = gfx::ActiveKernels().image.dequantize;
     for (int i = 0; i < componentCount_; i++) {
         Component& c = components_[i];
-        const int16_t* levels = c.coefficients.get() + static_cast<size_t>(row * c.v) * static_cast<size_t>(c.blocksW) * 64;
+        const int16_t* levels = c.coefficients.get() +
+                                static_cast<size_t>(row * c.v) * static_cast<size_t>(c.blocksW) * c.Kept();
         int16_t block[64];
         for (int y = 0; y < c.v; y++) {
-            for (int bx = 0; bx < c.blocksW; bx++, levels += 64) {
-                if (bx % kPaidBlocks == 0 && !Pay(static_cast<uint64_t>(std::min(kPaidBlocks, c.blocksW - bx)) * kTransformUnits)) return false;
+            for (int bx = 0; bx < c.blocksW; bx++, levels += c.Kept()) {
+                if (bx % kPaidBlocks == 0 &&
+                    !Pay(static_cast<uint64_t>(std::min(kPaidBlocks, c.blocksW - bx)) * kTransformUnits)) {
+                    return false;
+                }
+                if (c.shift == 3) {
+                    c.plane[static_cast<size_t>(y) * c.PlaneStride() + static_cast<size_t>(bx)] = MeanOf(
+                        Saturate16(levels[0] * static_cast<int32_t>(c.quant[0])));
+                    continue;
+                }
                 dequantize(levels, c.quant, block);
                 Store(c, block, bx, y);
             }
@@ -870,7 +992,8 @@ Decoder::Model Decoder::OwnModel() const {
     if (componentCount_ == 1) return Model::Gray;
     const int transform = adobe_ ? adobeTransform_ : use_.transform;
     if (componentCount_ == 4) return transform == (adobe_ ? 2 : 1) ? Model::Ycck : Model::Cmyk;
-    const bool named = !adobe_ && !jfif_ && components_[0].id == 'R' && components_[1].id == 'G' && components_[2].id == 'B';
+    const bool named = !adobe_ && !jfif_ && components_[0].id == 'R' && components_[1].id == 'G' &&
+                       components_[2].id == 'B';
     return transform == 0 || named ? Model::Rgb : Model::YCbCr;
 }
 
@@ -883,7 +1006,9 @@ bool Decoder::Open() {
     pixels = use_.colors == JpegColors::Own || (use_.colors == JpegColors::Rgb && componentCount_ == 3);
     streaming_ = !progressive_ && scanCount_ == componentCount_;
     for (int i = 0; i < componentCount_; i++) {
-        if (components_[i].h != hMax_) widened_[i].resize(static_cast<size_t>(width));
+        if (components_[i].h != hMax_ && components_[i].shift == use_.scaleShift) {
+            widened_[i].resize(static_cast<size_t>(width));
+        }
     }
     if (streaming_ || progressive_) bandRows_ = (8 >> use_.scaleShift) * (streaming_ && scanCount_ == 1 ? 1 : vMax_);
     if (streaming_) return Allocate() && BeginScan();
@@ -907,8 +1032,9 @@ bool Decoder::PlaneRows(const uint8_t* (&rows)[4]) {
     row_++;
     for (int i = 0; i < componentCount_; i++) {
         const Component& c = components_[i];
-        rows[i] = c.plane.get() + static_cast<size_t>(c.v == vMax_ ? row : row / 2) * c.PlaneStride();
-        if (c.h == hMax_) continue;
+        const bool finer = c.shift < use_.scaleShift;
+        rows[i] = c.plane.get() + static_cast<size_t>(c.v == vMax_ || finer ? row : row / 2) * c.PlaneStride();
+        if (c.h == hMax_ || finer) continue;
         gfx::ActiveKernels().image.doubleSamples(rows[i], widened_[i].data(), widened_[i].size());
         rows[i] = widened_[i].data();
     }
@@ -987,7 +1113,8 @@ bool ReadJpegInfo(const uint8_t* data, size_t size, JpegInfo& info, std::string*
     return true;
 }
 
-std::unique_ptr<ImageRows> OpenJpeg(const uint8_t* data, size_t size, const JpegUse& use, PageWork& work, std::string* reason) {
+std::unique_ptr<ImageRows> OpenJpeg(const uint8_t* data, size_t size, const JpegUse& use, PageWork& work,
+                                    std::string* reason) {
     auto decoder = std::make_unique<Decoder>(data, size, use, work);
     if (decoder->Open()) return decoder;
     if (reason) *reason = decoder->Reason();

@@ -244,7 +244,8 @@ RGUI_TEST("jpeg.progressive_matches_sequential") {
 RGUI_TEST("jpeg.samples") {
     // The rows of samples that a PDF's colour spaces take, against the pixels of the whole decoder: gray and
     // RGB as they are, inks as the file stores them, whatever the Adobe marker says of them.
-    for (const char* file : {"data/jpeg/gray.jpg", "data/jpeg/gray-progressive.jpg", "data/jpeg/444.jpg", "data/jpeg/cmyk.jpg", "data/jpeg/ycck.jpg"}) {
+    for (const char* file : {"data/jpeg/gray.jpg", "data/jpeg/gray-progressive.jpg", "data/jpeg/444.jpg",
+                             "data/jpeg/cmyk.jpg", "data/jpeg/ycck.jpg"}) {
         const std::vector<uint8_t> jpeg = Load(file);
         std::string reason;
         rgui::gfx::Image image;

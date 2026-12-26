@@ -23,10 +23,11 @@ int FuzzJpeg(const uint8_t* data, size_t size) {
         }
     }
     // As a PDF reads it: inks as stored, at a level, the rows until the damage. A budget as a page has.
-    for (const int shift : {0, 2}) {
+    for (const int shift : {0, 1, 2, 3}) {
         pdf::PageWork work;
         work.decode = uint64_t(1) << 28;
-        const auto rows = pdf::OpenJpeg(data, size, {pdf::JpegColors::Samples, shift, static_cast<int>(size % 3) - 1}, work, &reason);
+        const auto rows = pdf::OpenJpeg(data, size, {pdf::JpegColors::Samples, shift, static_cast<int>(size % 3) - 1},
+                                        work, &reason);
         if (!rows) continue;
         if (rows->width < 1 || rows->height < 1 || rows->pixels) Fail("OpenJpeg rows of no size");
         const size_t bytes = static_cast<size_t>(rows->width) * static_cast<size_t>(rows->components);
