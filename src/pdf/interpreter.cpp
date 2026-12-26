@@ -353,7 +353,7 @@ void Interpreter::SetColorSpace(Ink& ink, const PdfValue& name, const PdfValue& 
 void Interpreter::Mix(Ink& ink, const double* c) {
     if (ink.space->Kind() > ColorSpace::Family::Cmyk && !work_.Pay(ink.space->Cost())) return;
     ink.color = ink.space->Rgb(c);
-    ink.paintable = true;
+    ink.paintable = ink.space->Marks();
 }
 
 // g, rg and k, and their like: a colour in the device space of so many components.

@@ -197,6 +197,29 @@ RGUI_TEST("pdf.render_colors_alpha") {
     CHECK(Near(At(image, 85, 60), {191, 255, 191}));   // green stroke at 0.25
 }
 
+// A square in each space, filled or stroked, by the operators that name spaces and those that do not.
+RGUI_TEST("pdf.render_color_spaces") {
+    const std::string tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 1 0] /N 1 >>";
+    const std::string resources =
+        "<< /ColorSpace << /Spot [/Separation /Red /DeviceCMYK " + tint + "] /None [/Separation /None /DeviceCMYK " + tint + "] "
+        "/Two [/DeviceN [/None /Blue] /DeviceRGB 5 0 R] /Table [/Indexed /Spot 1 <00FF>] "
+        "/Lab [/Lab << /WhitePoint [0.95 1 1.09] /Range [-128 127 -128 127] >>] /Icc [/ICCBased 6 0 R] >> >>";
+    const std::string content =
+        "0 0 0 1 k 0 0 10 10 re f  /Spot cs 1 sc 10 0 10 10 re f  /None cs 1 sc 20 0 10 10 re f  /Two cs 1 1 sc 30 0 10 10 re f  "
+        "/Table cs 1 sc 40 0 10 10 re f  /Lab cs 53.24 80.09 67.2 sc 50 0 10 10 re f  /Icc cs 1 0 0 0 sc 60 0 10 10 re f  "
+        "/Spot cs 70 0 10 10 re f  /Lab cs 80 0 10 10 re f  10 w /Two CS 0.5 0 SC 95 0 m 95 10 l S  /None CS 1 SC 105 0 m 105 10 l S";
+    RenderStats stats;
+    const Image image = Render(PagePdf(content, resources, 110, 10,
+                                       {Stream("{ exch pop 1 exch sub dup 1 }",
+                                               " /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]"),
+                                        Stream("", " /N 4")}),
+                               110, &stats);
+    CHECK(stats.unknown.empty());
+    const Rgb red{237, 28, 36}, white{255, 255, 255};
+    const Rgb expect[] = {{35, 31, 32}, red, white, {0, 0, 255}, red, {255, 0, 0}, {0, 174, 239}, red, {0, 0, 0}, white, white};
+    for (int i = 0; i < 11; i++) CHECK(Near(At(image, 10 * i + 5, 5), expect[i], 2));
+}
+
 RGUI_TEST("pdf.render_shading") {
     const std::string fn =
         "/Function << /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions ["

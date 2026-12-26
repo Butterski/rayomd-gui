@@ -41,6 +41,8 @@ public:
     Family Kind() const { return family_; }
     // Of a colour; of a Pattern space those of the space under it, 0 without one.
     int Components() const { return components_; }
+    // Whether its colours leave a mark: those of the ink /None do not, whatever their alternate looks like.
+    bool Marks() const { return marks_; }
     // The space under a Pattern (nullptr for none), Indexed or Tint space.
     const ColorSpace* Base() const { return base_.get(); }
 
@@ -59,6 +61,7 @@ private:
 
     Family family_ = Family::Gray;
     int components_ = 1;
+    bool marks_ = true;
     double range_[4] = {-100, 100, -100, 100};  // Lab: of a* and b*
     std::vector<uint32_t> palette_;             // Indexed
     std::shared_ptr<const ColorSpace> base_;
