@@ -42,9 +42,15 @@ std::shared_ptr<const std::string> ReadFontStream(const PdfFile& file, const Pdf
 
 double FontProgram::Advance(uint16_t glyph) const {
     double units = 0;
-    if (kind == Kind::Cff ? !cff.Advance(glyph, units) : glyph >= face.GlyphCount()) return 0;
     if (kind == Kind::TrueType) units = face.AdvanceWidth(glyph);
+    else if (kind == Kind::Cff ? !cff.Advance(glyph, units) : !type1.Advance(glyph, units)) return 0;
     return 1000 * units * Outlines().UnitsToEm(glyph).a;
+}
+
+std::string_view NameOf(const PdfFile& file, const PdfValue& font) {
+    std::string_view name = file.Get(font, "BaseFont").Name();
+    if (name.size() > 7 && name[6] == '+') name.remove_prefix(7);
+    return name;
 }
 
 const PdfValue& ProgramStream(const PdfFile& file, const PdfValue& descriptor) {
@@ -62,10 +68,6 @@ std::shared_ptr<const FontProgram> ReadFontProgram(const PdfFile& file, const Pd
     if (!program->bytes) return nullptr;
     const std::string_view bytes = *program->bytes;
     const uint8_t* const data = reinterpret_cast<const uint8_t*>(bytes.data());
-    if (bytes.substr(0, 2) == "%!" || bytes.substr(0, 1) == "\x80") {
-        what = "font:Type1-program";
-        return nullptr;
-    }
     bool open = false;
     if (const text::TableSpan table = text::FindCffTable(data, bytes.size()); table.length > 0) {
         program->kind = FontProgram::Kind::Cff;
@@ -73,12 +75,17 @@ std::shared_ptr<const FontProgram> ReadFontProgram(const PdfFile& file, const Pd
     } else if (text::FaceCount(data, bytes.size()) > 0) {
         program->kind = FontProgram::Kind::TrueType;
         open = program->face.Open(data, bytes.size());
-    } else {
+    } else if (bytes.substr(0, 1) == "\1") {
         program->kind = FontProgram::Kind::Cff;
         open = program->cff.Open(data, bytes.size());
+    } else {
+        // Deciphered a byte at a time.
+        constexpr uint64_t kByteUnits = 4;
+        program->kind = FontProgram::Kind::Type1;
+        open = work.Decode(bytes.size() * kByteUnits) && program->type1.Open(bytes);
     }
     if (open) return program;
-    what = "font:unreadable";
+    what = work.Stopped() ? "font:budget" : "font:unreadable";
     return nullptr;
 }
 
@@ -92,6 +99,7 @@ std::shared_ptr<const PdfFont> LoadFont(const PdfFile& file, const PdfValue& fon
     const std::string_view subtype = file.Get(dict, "Subtype").Name();
     if (subtype == "Type0") return LoadCompositeFont(file, dict, work);
     if (subtype == "Type1" || subtype == "MMType1" || subtype == "TrueType") return LoadSimpleFont(file, dict, index, work);
+    if (subtype == "Type3") return LoadType3Font(file, dict, font, work);
     return UnsupportedFont("font:" + std::string(subtype.empty() ? std::string_view("?") : subtype));
 }
 

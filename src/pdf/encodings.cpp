@@ -25,7 +25,36 @@ bool HexCodePoint(std::string_view digits, uint32_t& out) {
     return !digits.empty() && out <= 0x10FFFF && (out < 0xD800 || out > 0xDFFF);
 }
 
+// The longest a PostScript name may be.
+constexpr size_t kMaxName = 127;
+
+size_t Slot(std::string_view name) {
+    uint32_t hash = 0;
+    for (const char c : name) hash = hash * 31 + static_cast<uint8_t>(c);
+    return (hash ^ hash >> 8) & 255;
+}
+
 } // namespace
+
+NameMatcher::NameMatcher(const CodeNames& names, uint16_t (&glyphs)[256]) : names_(names), glyphs_(glyphs) {
+    std::fill(std::begin(first_), std::end(first_), kEnd);
+    for (uint16_t code = 0; code < 256; code++) {
+        if (glyphs[code] != 0 || names[code].text.empty() || names[code].text.size() > kMaxName) continue;
+        uint16_t& first = first_[Slot(names[code].text)];
+        next_[code] = first;
+        first = code;
+        left_++;
+    }
+}
+
+void NameMatcher::Offer(std::string_view name, uint16_t glyph) {
+    if (name.empty() || name.size() > kMaxName) return;
+    for (uint16_t code = first_[Slot(name)]; code != kEnd; code = next_[code]) {
+        if (glyphs_[code] != 0 || names_[code].text != name) continue;
+        glyphs_[code] = glyph;
+        left_--;
+    }
+}
 
 GlyphName NameIn(BaseEncoding encoding, uint8_t code) {
     return NameAt(kEncodings[static_cast<size_t>(encoding)][code]);

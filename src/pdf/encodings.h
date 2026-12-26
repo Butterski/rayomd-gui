@@ -4,6 +4,7 @@
 // standard 14 fonts. All of it is constant tables (glyph_names.inc, scripts/generate_glyph_names.py).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
@@ -35,6 +36,28 @@ uint32_t CodePointOf(const GlyphName& name);
 
 // Sets codes[i] to the code of Mac OS Roman whose glyph has the name names[i], or to 0.
 void MacCodesOf(const CodeNames& names, uint8_t (&codes)[256]);
+
+// Finds the glyphs of codes by name: a font program's glyphs are offered one after the other, and
+// each is looked up among the names that codes still want.
+class NameMatcher {
+public:
+    // For the codes that have a name and no glyph yet; both stay the caller's.
+    NameMatcher(const CodeNames& names, uint16_t (&glyphs)[256]);
+
+    // Whether any code still wants a glyph.
+    bool Wanting() const { return left_ > 0; }
+    // `glyph` is called `name`. The first of a name counts.
+    void Offer(std::string_view name, uint16_t glyph);
+
+private:
+    static constexpr uint16_t kEnd = 256;
+
+    const CodeNames& names_;
+    uint16_t (&glyphs_)[256];
+    uint16_t first_[256];  // the first code of a slot, kEnd for none
+    uint16_t next_[256];   // the next one of the same slot
+    size_t left_ = 0;
+};
 
 // The fonts every reader of PDF files knows the advances of. Oblique ones have the upright's.
 enum class StandardFont : uint8_t {

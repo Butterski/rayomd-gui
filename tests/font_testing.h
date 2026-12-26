@@ -129,4 +129,76 @@ inline std::string Type1C() {
     return out;
 }
 
+// `text` in the cipher of Type 1 fonts, after `skip` bytes that say nothing.
+inline std::string Encrypted(std::string_view text, uint16_t key, int skip = 4) {
+    std::string out;
+    for (const char c : std::string(static_cast<size_t>(skip), 'x') + std::string(text)) {
+        const uint8_t cipher = static_cast<uint8_t>(static_cast<uint8_t>(c) ^ key >> 8);
+        key = static_cast<uint16_t>((cipher + key) * 52845u + 22719u);
+        out += static_cast<char>(cipher);
+    }
+    return out;
+}
+
+// A Type 1 charstring of numbers and, as 1000 and the operator (1200 and the second byte of two), operators.
+inline std::string Charstring(const std::vector<int>& items) {
+    std::string out;
+    for (const int v : items) {
+        if (v >= 1200) out += std::string(1, '\x0C') + static_cast<char>(v - 1200);
+        else if (v >= 1000) out += static_cast<char>(v - 1000);
+        else out += '\xFF' + Be32(static_cast<uint32_t>(v));
+    }
+    return out;
+}
+
+// The forms a Type 1 program comes in.
+enum class Type1Form { Binary, Hex, Pfb };
+
+// A Type 1 program: 'A' (code 65) is a box 100 wide and 700 high, 'acute' (194 of the Standard encoding) one
+// 200 wide, "foo" (1), 300 wide, is drawn by a subroutine, "bar" (2) is an accented A with a bearing of 50,
+// its accent at 340 and 800, and "flex" (3) has a curve from (0, 0) over 100 to (200, 0) for its lower edge.
+inline std::string Type1(Type1Form form = Type1Form::Binary) {
+    constexpr int kHsbw = 1013, kMove = 1021, kH = 1006, kV = 1007, kClose = 1009, kEnd = 1014, kCall = 1010, kReturn = 1011,
+                  kSeac = 1206, kOther = 1216, kPop = 1217, kSetPoint = 1233;
+    const auto box = [&](int width) {
+        return Charstring({0, width, kHsbw, 0, 0, kMove, width, kH, 700, kV, -width, kH, kClose, kEnd});
+    };
+    std::vector<int> flex = {0, 250, kHsbw, 0, 0, kMove, 0, 1, kOther};
+    for (const auto& [dx, dy] : {std::pair(100, 0), std::pair(-70, 0), std::pair(20, 100), std::pair(50, 0), std::pair(50, 0),
+                                 std::pair(20, -100), std::pair(30, 0)}) {
+        for (const int v : {dx, dy, kMove, 0, 2, kOther}) flex.push_back(v);
+    }
+    for (const int v : {50, 200, 0, 3, 0, kOther, kPop, kPop, kSetPoint, 300, kV, -200, kH, kClose, kEnd}) flex.push_back(v);
+    const auto item = [](const std::string& head, const std::string& code, const char* tail) {
+        const std::string bytes = Encrypted(code, 4330);
+        return head + " " + std::to_string(bytes.size()) + " RD " + bytes + tail;
+    };
+    const std::string hidden =
+        "dup /Private 8 dict dup begin /RD {string currentfile exch readstring pop} executeonly def /lenIV 4 def\n/Subrs 2 array\n" +
+        item("dup 0", Charstring({300, kH, 700, kV, kReturn}), " NP\n") + item("dup 1", Charstring({0, 300, kHsbw, kReturn}), " NP\n") +
+        "ND\n2 index /CharStrings 6 dict dup begin\n" + item("/.notdef", Charstring({0, 0, kHsbw, kEnd}), " ND\n") +
+        item("/foo", Charstring({1, kCall, 0, 0, kMove, 0, kCall, -300, kH, kClose, kEnd}), " ND\n") +
+        item("/bar", Charstring({50, 100, kHsbw, 10, 300, 800, 65, 194, kSeac}), " ND\n") + item("/A", box(100), " ND\n") +
+        item("/acute", box(200), " ND\n") + item("/flex", Charstring(flex), " ND\n") + "end end readonly put mark currentfile closefile\n";
+    const std::string clear = "%!FontType1-1.0: Boxes\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding 256 array\n"
+                              "0 1 255 {1 index exch /.notdef put} for\ndup 1 /foo put\ndup 2 /bar put\ndup 3 /flex put\ndup 65 /A put\n"
+                              "readonly def\ncurrentfile eexec\n";
+    const std::string secret = Encrypted(hidden, 55665);
+    const std::string zeros = "\n" + std::string(64, '0') + "\ncleartomark\n";
+    if (form == Type1Form::Binary) return clear + secret + zeros;
+    if (form == Type1Form::Hex) {
+        std::string hex;
+        for (const char c : secret) {
+            for (const int digit : {static_cast<uint8_t>(c) >> 4, static_cast<uint8_t>(c) & 15}) hex += "0123456789abcdef"[digit];
+            if (hex.size() % 65 == 64) hex += '\n';
+        }
+        return clear + hex + zeros;
+    }
+    const auto segment = [](char type, const std::string& bytes) {
+        const std::string length = Be32(static_cast<uint32_t>(bytes.size()));
+        return std::string("\x80") + type + std::string(length.rbegin(), length.rend()) + bytes;
+    };
+    return segment('\1', clear) + segment('\2', secret.substr(0, 100)) + segment('\2', secret.substr(100)) + segment('\1', zeros) + "\x80\3";
+}
+
 } // namespace rgui::fonttest

@@ -8,6 +8,8 @@ list(APPEND RGUI_CORE_SOURCES
     pdf/font_cid.cpp
     pdf/font_simple.cpp
     pdf/font_substitute.cpp
+    pdf/font_type1.cpp
+    pdf/font_type3.cpp
     pdf/fonts.cpp
     pdf/function.cpp
     pdf/images.cpp
@@ -23,5 +25,7 @@ list(APPEND RGUI_SMALL_SOURCES
     pdf/encodings.cpp
     pdf/filters.cpp
     pdf/font_substitute.cpp
+    pdf/font_type1.cpp
+    pdf/font_type3.cpp
     pdf/fonts.cpp
     pdf/function.cpp)

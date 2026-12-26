@@ -156,6 +156,9 @@ void Colors() {
 // Simple fonts over small programs of each kind, and fonts not embedded.
 void PdfFonts() {
     using namespace rgui::fonttest;
+    const auto stream = [](const std::string& entries, const std::string& bytes) {
+        return "<< " + entries + " /Length " + std::to_string(bytes.size()) + " >>\nstream\n" + bytes + "\nendstream";
+    };
     const auto embedded = [](const std::string& entries, const std::string& key, const std::string& program) {
         return "<< /Type /Font " + entries + " /Widths [500 600] /FirstChar 65 /FontDescriptor << /Flags 4 /" + key +
                " 2 0 R >> >>\nendobj<< /Length " + std::to_string(program.size()) + " >>\nstream\n" + program + "\nendstream";
@@ -169,6 +172,11 @@ void PdfFonts() {
     Write("pdf_font", "type0", "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [3 0 R] >>\nendobj<< /Length " +
           std::to_string(trueType.size()) + " >>\nstream\n" + trueType + "\nendstream\nendobj<< /Type /Font /Subtype /CIDFontType2 " +
           "/FontDescriptor << /FontFile2 2 0 R >> /W [1 [500 600] 200 300 7] /DW 250 >>");
+    Write("pdf_font", "type1", embedded("/Subtype /Type1 " + differences, "FontFile", Type1()));
+    Write("pdf_font", "type1-hex", embedded("/Subtype /Type1", "FontFile", Type1(Type1Form::Hex)));
+    Write("pdf_font", "type1-pfb", embedded("/Subtype /MMType1", "FontFile", Type1(Type1Form::Pfb)));
+    Write("pdf_font", "type3", "<< /Type /Font /Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 65 /Widths [50 60] /Encoding "
+          "<< /Differences [65 /a /b] >> /CharProcs << /b 2 0 R /a 2 0 R >> >>\nendobj" + stream("", "0 0 9 9 re f"));
     Write("pdf_font", "helvetica", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>");
     Write("pdf_font", "symbol", "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Symbol,Bold >>");
 }

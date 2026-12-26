@@ -14,6 +14,8 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
 
@@ -230,6 +232,38 @@ RGUI_TEST("pdf.font_substitutes") {
     CHECK(Load("/Subtype /Type1 /BaseFont /Helvetica").font->Unsupported() == "font:no-substitute:Helvetica");
 }
 
+RGUI_TEST("pdf.font_type1") {
+    using rgui::fonttest::Type1Form;
+    const std::string descriptor = "/Flags 4 /FontFile 7 0 R";
+    for (const Type1Form form : {Type1Form::Binary, Type1Form::Hex, Type1Form::Pfb}) {
+        const Loaded own = Load("/Subtype /Type1", descriptor, rgui::fonttest::Type1(form));
+        CHECK(own.font->Unsupported().empty());
+        CHECK(own[65] != 0 && own[1] != 0 && own[2] != 0 && own[3] != 0 && own[66] == 0 && own[194] == 0);
+        CHECK_NEAR(own.Box(65).Right(), 100, 0.01);
+        CHECK_NEAR(own.Box(65).Bottom(), 700, 0.01);
+        // Subroutines, and the program's own advances.
+        CHECK_NEAR(own.Box(1).Right(), 300, 0.01);
+        CHECK(own.Of(65).width == 100 && own.Of(1).width == 300 && own.Of(2).width == 100 && own.Of(66).width == 0);
+        // The accent begins at the bearing of the glyph, 50, and 300 - 10.
+        CHECK_NEAR(own.Box(2).Right(), 540, 0.01);
+        CHECK_NEAR(own.Box(2).Bottom(), 1500, 0.01);
+        CHECK_NEAR(own.Box(2).x, 0, 0.01);
+        // Flex: its points are measured from one 100 to the right, and the path goes on from its end.
+        CHECK_NEAR(own.Box(3).Right(), 200, 0.01);
+        CHECK_NEAR(own.Box(3).x, 0, 0.01);
+        CHECK_NEAR(own.Box(3).Bottom(), 300, 0.01);
+    }
+    const Loaded named = Load("/Subtype /Type1 /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [7 /foo /flex] >> /FirstChar 7 "
+                              "/Widths [444]", descriptor, rgui::fonttest::Type1());
+    CHECK(named[7] != 0 && named[8] != 0 && named[65] != 0 && named[0xB4] != 0 && named[1] == 0 && named.Of(7).width == 444);
+    // Cut anywhere it is a font with fewer glyphs or none.
+    const std::string whole = rgui::fonttest::Type1();
+    for (size_t size = 0; size < whole.size(); size += 7) {
+        const Loaded cut = Load("/Subtype /Type1", descriptor, whole.substr(0, size));
+        for (int code = 0; code < 4 && cut.font->Source(); code++) cut.Box(code);
+    }
+}
+
 RGUI_TEST("pdf.font_cid_widths") {
     const auto load = [](const std::string& widths, PageWork* work) {
         Loaded out;
@@ -262,6 +296,27 @@ RGUI_TEST("pdf.font_cid_widths") {
     work.decode = uint64_t(1) << 28;
     CHECK(load(all + "]", &work).font != nullptr);
     CHECK(work.Stopped());
+}
+
+RGUI_TEST("pdf.font_type3") {
+    const auto file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100,
+                                             {"<< /Type /Font /Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 65 /Widths [50 60] "
+                                              "/Encoding << /Differences [65 /a /b /c] >> /CharProcs << /b 6 0 R /a 7 0 R >> /Resources << /X 1 >> >>",
+                                              Stream("b"), Stream("a")}),
+                                     nullptr);
+    CHECK(file != nullptr);
+    PageWork work;
+    rgui::pdf::FontCache cache;
+    const auto font = cache.Load(*file, file->Object(5), nullptr, work), again = cache.Load(*file, file->Object(5), nullptr, work);
+    const rgui::pdf::Type3Font* const data = font->Type3();
+    CHECK(data != nullptr && again.get() != font.get() && cache.Count() == 0);
+    CHECK(data->id != 0 && again->Type3()->id == data->id && data->matrix.a == 0.01);
+    CHECK(data->procs[65] && file->Resolve(*data->procs[65]).IsStream() && data->procs[65]->refNum == 7 && data->procs[66]->refNum == 6);
+    CHECK(!data->procs[67] && !data->procs[0] && data->resources && data->resources->Find("X"));
+    PdfGlyph glyph;
+    size_t at = 0;
+    CHECK(font->Next("B", at, glyph) && glyph.glyph == 66 && glyph.shown);
+    CHECK_NEAR(glyph.width, 600, 1e-9);
 }
 
 RGUI_TEST("pdf.font_limits") {

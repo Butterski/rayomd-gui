@@ -3,6 +3,8 @@
 // reader of each kind (LoadFont picks one).
 #pragma once
 
+#include "pdf/encodings.h"
+#include "pdf/font_type1.h"
 #include "pdf/fonts.h"
 #include "text/cff_outlines.h"
 #include "text/sfnt.h"
@@ -17,10 +19,30 @@ namespace rgui::pdf {
 // A font without glyphs or advances that says `what` it is.
 std::shared_ptr<const PdfFont> UnsupportedFont(std::string what);
 
-// Simple fonts (Type1, MMType1, TrueType) and composite ones (Type0): `dict` is the font's dictionary.
+// Simple fonts (Type1, MMType1, TrueType), composite ones (Type0) and Type 3 fonts: `dict` is the font's
+// dictionary, `entry` what led to it.
 std::shared_ptr<const PdfFont> LoadSimpleFont(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index,
                                               PageWork& work);
 std::shared_ptr<const PdfFont> LoadCompositeFont(const PdfFile& file, const PdfValue& dict, PageWork& work);
+std::shared_ptr<const PdfFont> LoadType3Font(const PdfFile& file, const PdfValue& dict, const PdfValue& entry,
+                                             PageWork& work);
+
+// The name in a font's /BaseFont, without a subset's tag; empty for none.
+std::string_view NameOf(const PdfFile& file, const PdfValue& font);
+
+// What looking up the name of one glyph of a font may cost, in PageWork's units.
+constexpr uint64_t kNameUnits = 128;
+
+// The names that a simple font's codes have by its /Encoding.
+struct SimpleEncoding {
+    CodeNames names;
+    bool declared = false;  // it names an encoding or differences from one
+    bool own = false;       // codes without a name are as the font program itself has them
+};
+// `fallback`: the encoding of a font that declares no base; nullptr: its program's own.
+void ReadEncoding(const PdfFile& file, const PdfValue& dict, const BaseEncoding* fallback, SimpleEncoding& out);
+// The advances from /Widths; false without it. Codes it leaves out have `missing`.
+bool ReadWidths(const PdfFile& file, const PdfValue& dict, double missing, double (&widths)[256]);
 
 // The decoded bytes of a font program or a map, held apart from the file; copying them is paid to
 // `work` too, so it bounds what a page's fonts hold together. nullptr, with `what` set, when the
@@ -30,19 +52,21 @@ std::shared_ptr<const std::string> ReadFontStream(const PdfFile& file, const Pdf
 
 // An embedded font program and the bytes it reads.
 struct FontProgram {
-    enum class Kind : uint8_t { TrueType, Cff };
+    enum class Kind : uint8_t { TrueType, Cff, Type1 };
 
     Kind kind = Kind::TrueType;
     std::shared_ptr<const std::string> bytes;
     text::FontFace face;     // TrueType
     text::CffOutlines cff;   // Cff: a bare one, or the one of an OpenType font
+    Type1Outlines type1;
 
     const text::GlyphSource& Outlines() const {
-        return kind == Kind::Cff ? static_cast<const text::GlyphSource&>(cff) : face;
+        if (kind == Kind::TrueType) return face;
+        return kind == Kind::Cff ? static_cast<const text::GlyphSource&>(cff) : type1;
     }
     // The program's own advance of `glyph`, in thousandths of an em; 0 for a glyph it does not have.
     double Advance(uint16_t glyph) const;
-    size_t Bytes() const { return sizeof(*this) + bytes->size() + (kind == Kind::Cff ? cff.TableBytes() : 0); }
+    size_t Bytes() const { return sizeof(*this) + bytes->size() + cff.TableBytes() + type1.TableBytes(); }
 };
 
 // The stream of a font descriptor's FontFile, FontFile2 or FontFile3; null for a font not embedded.

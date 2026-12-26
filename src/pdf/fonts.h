@@ -2,13 +2,15 @@
 // PDF fonts of the preview: from a font dictionary to glyphs and advances.
 //
 // - Simple fonts (Type1, MMType1, TrueType; font_simple.cpp) show a glyph a byte, by the names /Encoding
-//   gives the codes, else as the font program itself has them. Programs: TrueType, CFF, OpenType.
+//   gives the codes, else as the font program itself has them. Programs: TrueType, CFF, OpenType, Type 1
+//   (font_type1.h).
 // - Those not embedded, the standard 14 fonts among them, are drawn with the system's faces
 //   (font_substitute.h), as wide as /Widths says, else as Adobe's metrics. An embedded program without
 //   /Widths has its own advances.
 // - Type0 fonts (font_cid.cpp) take two-byte codes (/Identity-H, /Identity-V), which are CIDs: glyph
 //   numbers, through /CIDToGIDMap where there is one, or what the charset of a CID-keyed CFF has;
 //   widths /W, /DW.
+// - Type 3 fonts (font_type3.cpp) name the streams of their glyphs.
 // Tables made as the font is read hold the glyph and the advance of every code; nothing is searched a letter.
 // Anything else is unsupported: its text is not drawn and the renderer reports font:<what>.
 //

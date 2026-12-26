@@ -11,16 +11,6 @@
 namespace rgui::pdf {
 namespace {
 
-// What looking up the name of one glyph of a font may cost, in PageWork's units.
-constexpr uint64_t kNameUnits = 128;
-
-// What /Encoding says.
-struct SimpleEncoding {
-    CodeNames names;
-    bool declared = false;  // it names an encoding or differences from one
-    bool own = false;       // codes without a name are as the font program itself has them
-};
-
 bool BaseEncodingOf(std::string_view name, BaseEncoding& out) {
     if (name == "WinAnsiEncoding") out = BaseEncoding::WinAnsi;
     else if (name == "MacRomanEncoding") out = BaseEncoding::MacRoman;
@@ -30,7 +20,8 @@ bool BaseEncodingOf(std::string_view name, BaseEncoding& out) {
     return true;
 }
 
-// `fallback`: the encoding of a font that declares no base; nullptr: its program's own.
+} // namespace
+
 void ReadEncoding(const PdfFile& file, const PdfValue& dict, const BaseEncoding* fallback, SimpleEncoding& out) {
     const PdfValue& encoding = file.Get(dict, "Encoding");
     BaseEncoding base = fallback ? *fallback : BaseEncoding::Standard;
@@ -53,52 +44,16 @@ void ReadEncoding(const PdfFile& file, const PdfValue& dict, const BaseEncoding*
     }
 }
 
-// Finds the glyphs of codes by name: a font program's glyphs are offered one after the other, and
-// each is looked up among the names that codes still want.
-class NameMatcher {
-public:
-    // For the codes that have a name and no glyph yet.
-    NameMatcher(const CodeNames& names, uint16_t (&glyphs)[256]) : names_(names), glyphs_(glyphs) {
-        std::fill(std::begin(first_), std::end(first_), kEnd);
-        for (uint16_t code = 0; code < 256; code++) {
-            if (glyphs[code] != 0 || names[code].text.empty() || names[code].text.size() > kMaxName) continue;
-            uint16_t& first = first_[Slot(names[code].text)];
-            next_[code] = first;
-            first = code;
-            left_++;
-        }
-    }
+bool ReadWidths(const PdfFile& file, const PdfValue& dict, double missing, double (&widths)[256]) {
+    const PdfValue& list = file.Get(dict, "Widths");
+    std::fill(std::begin(widths), std::end(widths), missing);
+    const int64_t first = std::clamp<int64_t>(file.Get(dict, "FirstChar").Int(0), 0, 256);
+    const size_t count = std::min(list.Array().size(), static_cast<size_t>(256 - first));
+    for (size_t i = 0; i < count; i++) file.Number(list.Array()[i], widths[static_cast<size_t>(first) + i]);
+    return list.IsArray();
+}
 
-    // Whether any code still wants a glyph.
-    bool Wanting() const { return left_ > 0; }
-
-    // `glyph` is called `name`. The first of a name counts.
-    void Offer(std::string_view name, uint16_t glyph) {
-        if (name.empty() || name.size() > kMaxName) return;
-        for (uint16_t code = first_[Slot(name)]; code != kEnd; code = next_[code]) {
-            if (glyphs_[code] != 0 || names_[code].text != name) continue;
-            glyphs_[code] = glyph;
-            left_--;
-        }
-    }
-
-private:
-    static constexpr uint16_t kEnd = 256;
-    // The longest a PostScript name may be.
-    static constexpr size_t kMaxName = 127;
-
-    static size_t Slot(std::string_view name) {
-        uint32_t hash = 0;
-        for (const char c : name) hash = hash * 31 + static_cast<uint8_t>(c);
-        return (hash ^ hash >> 8) & 255;
-    }
-
-    const CodeNames& names_;
-    uint16_t (&glyphs_)[256];
-    uint16_t first_[256];  // the first code of a slot, kEnd for none
-    uint16_t next_[256];   // the next one of the same slot
-    size_t left_ = 0;
-};
+namespace {
 
 void MapCff(const text::CffOutlines& cff, const SimpleEncoding& encoding, PageWork& work, uint16_t (&glyphs)[256]) {
     if (encoding.own) {
@@ -113,6 +68,16 @@ void MapCff(const text::CffOutlines& cff, const SimpleEncoding& encoding, PageWo
         const uint16_t sid = cff.Charset().IdOf(glyph);
         wanted.Offer(sid < kCffStandardStringCount ? CffStandardString(sid).text : cff.String(sid), glyph);
     }
+}
+
+// The program's own encoding is by name, so its codes are found like any others.
+void MapType1(const Type1Outlines& type1, SimpleEncoding& encoding, PageWork& work, uint16_t (&glyphs)[256]) {
+    for (size_t code = 0; code < 256; code++) {
+        if (encoding.own && encoding.names[code].text.empty()) encoding.names[code].text = type1.Encoding(static_cast<uint8_t>(code));
+    }
+    NameMatcher wanted(encoding.names, glyphs);
+    if (!wanted.Wanting() || !work.Decode(type1.GlyphCount() * kNameUnits)) return;
+    for (uint16_t glyph = 1; glyph < type1.GlyphCount() && wanted.Wanting(); glyph++) wanted.Offer(type1.NameOf(glyph), glyph);
 }
 
 // Offers the glyph names of the 'post' table, formats 1 and 2.
@@ -214,7 +179,6 @@ public:
     }
 
 private:
-    bool ReadWidths(const PdfFile& file, const PdfValue& dict, const PdfValue& descriptor);
     void Substitute(const PdfFile& file, const PdfValue& dict, int64_t flags, bool widths, const text::FontIndex* index);
 
     uint16_t glyphs_[256] = {};
@@ -225,22 +189,9 @@ private:
     std::string what_;
 };
 
-// The advances from /Widths; without it false, and -1 for all of them.
-bool SimpleFont::ReadWidths(const PdfFile& file, const PdfValue& dict, const PdfValue& descriptor) {
-    const PdfValue& list = file.Get(dict, "Widths");
-    double missing = list.IsArray() ? 0 : -1;
-    if (list.IsArray()) file.Number(file.Get(descriptor, "MissingWidth"), missing);
-    std::fill(std::begin(widths_), std::end(widths_), missing);
-    const int64_t first = std::clamp<int64_t>(file.Get(dict, "FirstChar").Int(0), 0, 256);
-    const size_t count = std::min(list.Array().size(), static_cast<size_t>(256 - first));
-    for (size_t i = 0; i < count; i++) file.Number(list.Array()[i], widths_[static_cast<size_t>(first) + i]);
-    return list.IsArray();
-}
-
 void SimpleFont::Substitute(const PdfFile& file, const PdfValue& dict, int64_t flags, bool widths,
                             const text::FontIndex* index) {
-    std::string_view name = file.Get(dict, "BaseFont").Name();
-    if (name.size() > 7 && name[6] == '+') name.remove_prefix(7);  // a subset's tag
+    const std::string_view name = NameOf(file, dict);
     const FontStyle style = StyleOf(name, flags);
     const BaseEncoding base = style.family == FontStyle::Family::Symbol ? BaseEncoding::Symbol
                               : style.family == FontStyle::Family::Dingbats ? BaseEncoding::ZapfDingbats
@@ -262,7 +213,10 @@ void SimpleFont::Substitute(const PdfFile& file, const PdfValue& dict, int64_t f
 void SimpleFont::Read(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index, PageWork& work) {
     const PdfValue& descriptor = file.Get(dict, "FontDescriptor");
     const int64_t flags = file.Get(descriptor, "Flags").Int(0);
-    const bool widths = ReadWidths(file, dict, descriptor);
+    double missing = 0;
+    file.Number(file.Get(descriptor, "MissingWidth"), missing);
+    const bool widths = ReadWidths(file, dict, missing, widths_);
+    if (!widths) std::fill(std::begin(widths_), std::end(widths_), -1.0);
     if (const PdfValue& stream = ProgramStream(file, descriptor); stream.IsNull()) {
         Substitute(file, dict, flags, widths, index);
     } else if ((program_ = ReadFontProgram(file, stream, work, what_)) != nullptr) {
@@ -275,7 +229,8 @@ void SimpleFont::Read(const PdfFile& file, const PdfValue& dict, const text::Fon
             MapTrueType(program_->face, encoding, (flags & kSymbolic) != 0, work, glyphs_);
         } else {
             ReadEncoding(file, dict, nullptr, encoding);
-            MapCff(program_->cff, encoding, work, glyphs_);
+            if (program_->kind == FontProgram::Kind::Cff) MapCff(program_->cff, encoding, work, glyphs_);
+            else MapType1(program_->type1, encoding, work, glyphs_);
         }
         if (!widths) {
             for (size_t code = 0; code < 256; code++) widths_[code] = program_->Advance(glyphs_[code]);
