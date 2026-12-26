@@ -7,6 +7,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 struct rgui_wl_interface;
 
@@ -15,6 +17,7 @@ namespace rgui::fuzz {
 int FuzzPdf(const uint8_t* data, size_t size);
 int FuzzJpeg(const uint8_t* data, size_t size);
 int FuzzColor(const uint8_t* data, size_t size);
+int FuzzPdfFont(const uint8_t* data, size_t size);
 int FuzzFont(const uint8_t* data, size_t size);
 int FuzzTheme(const uint8_t* data, size_t size);
 int FuzzFontconf(const uint8_t* data, size_t size);
@@ -41,5 +44,9 @@ size_t WlWireObjects(const rgui_wl_interface* const** objects);
 
 // A private directory for harnesses that must go through a file, made once per process.
 const char* TempDir();
+
+// A PDF whose objects 1 on have the bodies in `input`, parted by a line "endobj" (at most 16), and
+// after them the smallest page tree.
+std::string PdfOfObjects(std::string_view input);
 
 } // namespace rgui::fuzz

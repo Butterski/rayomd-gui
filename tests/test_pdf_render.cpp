@@ -333,7 +333,8 @@ RGUI_TEST("pdf.render_text") {
 RGUI_TEST("pdf.render_font_widths") {
     // A Type0 font over DejaVu Sans with a CIDToGIDMap stream, /W in both forms and /DW.
     std::string dejavu;
-    if (!RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8("/usr/share/fonts/TTF/DejaVuSans.ttf"), 1u << 24, dejavu)) {
+    const rgui::text::FontEntry* const face = rgui::pdftest::TestFontIndex().Find("DejaVu Sans", 400, false);
+    if (!face || !RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(face->path), 1u << 24, dejavu)) {
         std::printf("skip pdf.render_font_widths: DejaVu Sans not found\n");
         return;
     }
@@ -380,9 +381,9 @@ RGUI_TEST("pdf.render_font_widths") {
     CHECK(other != nullptr);
     if (!other) return;
     CHECK(rgui::pdf::LoadFont(*other, other->Object(5), nullptr, work)->Unsupported() == "font:Type3");
-    CHECK(rgui::pdf::LoadFont(*other, other->Object(6), nullptr, work)->Unsupported() == "font:standard:Symbol");
+    CHECK(rgui::pdf::LoadFont(*other, other->Object(6), nullptr, work)->Unsupported() == "font:no-substitute:Symbol");
     CHECK(rgui::pdf::LoadFont(*other, other->Object(7), nullptr, work)->Unsupported() == "font:Type0-encoding");
-    CHECK(rgui::pdf::LoadFont(*other, other->Object(8), nullptr, work)->Unsupported() == "font:TrueType");
+    CHECK(rgui::pdf::LoadFont(*other, other->Object(8), nullptr, work)->Unsupported() == "font:no-substitute:Arial");
 }
 
 RGUI_TEST("pdf.render_forms") {

@@ -3,7 +3,11 @@ list(APPEND RGUI_CORE_SOURCES
     pdf/approx.cpp
     pdf/colorspace.cpp
     pdf/content.cpp
+    pdf/encodings.cpp
     pdf/filters.cpp
+    pdf/font_cid.cpp
+    pdf/font_simple.cpp
+    pdf/font_substitute.cpp
     pdf/fonts.cpp
     pdf/function.cpp
     pdf/images.cpp
@@ -16,5 +20,8 @@ list(APPEND RGUI_CORE_SOURCES
 
 # Read once a page or a font; their loops are the kernels'.
 list(APPEND RGUI_SMALL_SOURCES
+    pdf/encodings.cpp
     pdf/filters.cpp
+    pdf/font_substitute.cpp
+    pdf/fonts.cpp
     pdf/function.cpp)

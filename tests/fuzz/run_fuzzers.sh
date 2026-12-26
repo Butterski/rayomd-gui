@@ -17,7 +17,7 @@ seconds=$2
 work=$3
 shift 3
 source_dir=$(cd "$(dirname "$0")/../.." && pwd)
-harnesses=${*:-"pdf jpeg color font theme fontconf settings markdown highlight package picture css epub docx formula xkb compose dbus wl_wire"}
+harnesses=${*:-"pdf jpeg color pdf_font font theme fontconf settings markdown highlight package picture css epub docx formula xkb compose dbus wl_wire"}
 
 mkdir -p "$work/logs"
 work=$(cd "$work" && pwd)
@@ -28,7 +28,7 @@ fi
 max_len() {
     case $1 in
         pdf) echo 524288 ;;
-        font) echo 262144 ;;
+        font | pdf_font) echo 262144 ;;
         jpeg | xkb) echo 131072 ;;
         settings) echo 16384 ;;
         *) echo 65536 ;;

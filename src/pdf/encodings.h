@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+// Glyph names and what simple fonts say with them (ISO 32000-1 section 9.6.6 and annex D): the
+// encodings by code, the names that font programs only number, code points and the advances of the
+// standard 14 fonts. All of it is constant tables (glyph_names.inc, scripts/generate_glyph_names.py).
+#pragma once
+
+#include <cstdint>
+#include <string_view>
+
+namespace rgui::pdf {
+
+// A glyph's name: empty for none. `number` is its place in the tables, 0 for a name they do not have.
+struct GlyphName {
+    std::string_view text;
+    uint16_t number = 0;
+};
+
+// The names of the 256 codes of a simple font.
+using CodeNames = GlyphName[256];
+
+enum class BaseEncoding : uint8_t { Standard, MacRoman, WinAnsi, MacExpert, Symbol, ZapfDingbats };
+
+GlyphName NameIn(BaseEncoding encoding, uint8_t code);
+// `text`, numbered when the tables have it (a binary search).
+GlyphName FindName(std::string_view text);
+// Name `index` of the 258 that a TrueType 'post' table does not spell out; empty from there on.
+GlyphName MacGlyphName(uint16_t index);
+// The standard string `sid` of CFF fonts, of which there are 391; empty from there on.
+constexpr uint16_t kCffStandardStringCount = 391;
+GlyphName CffStandardString(uint16_t sid);
+
+// The code point a name stands for by the rules of the Adobe Glyph List: what comes before a period
+// from the tables, as uniXXXX or as uXXXX to uXXXXXX. 0 for none, and for several.
+uint32_t CodePointOf(const GlyphName& name);
+
+// Sets codes[i] to the code of Mac OS Roman whose glyph has the name names[i], or to 0.
+void MacCodesOf(const CodeNames& names, uint8_t (&codes)[256]);
+
+// The fonts every reader of PDF files knows the advances of. Oblique ones have the upright's.
+enum class StandardFont : uint8_t {
+    Helvetica, HelveticaBold, TimesRoman, TimesBold, TimesItalic, TimesBoldItalic, Symbol, ZapfDingbats, Courier,
+};
+// Sets the advances of `names` in thousandths of an em; those of glyphs the font does not have stay.
+void StandardWidths(StandardFont font, const CodeNames& names, double (&widths)[256]);
+
+} // namespace rgui::pdf

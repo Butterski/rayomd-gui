@@ -2,13 +2,15 @@
 // rgui-fuzz-seeds <source dir> <out dir>: the starting corpus of every harness, in
 // <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few
 // export variants), the font programs embedded in them plus two system fonts, the JPEG test
-// data and the JPEGs inside the PDFs, functions and colour spaces, the bundled Omarchy themes and the theme fixtures,
-// an EPUB and a DOCX the engine builds, EPUB chapters and style sheets, pictures of every type,
-// fontconfig files, a settings file, Markdown for the editor's helpers, DOCX bodies, the XKB keymaps and
-// Compose fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder, and Wayland
-// event streams for every event of every object FuzzWlWire makes.
-#include "../doc_testing.h"
+// data and the JPEGs inside the PDFs, functions and colour spaces, fonts of PDF files, the bundled Omarchy
+// themes and the theme fixtures, an EPUB and a DOCX the engine builds, EPUB chapters and style sheets,
+// pictures of every type, fontconfig files, a settings file, Markdown for the editor's helpers, DOCX
+// bodies, the XKB keymaps and Compose fixture, formulas as Office Math and MathML, D-Bus messages built
+// with our encoder, and Wayland event streams for every event of every object FuzzWlWire makes.
 #include "harness.h"
+
+#include "../doc_testing.h"
+#include "../font_testing.h"
 
 #include "common/crc32.h"
 #include "common/file_io.h"
@@ -149,6 +151,26 @@ void Colors() {
     Write("color", "device-n", "[/DeviceN [/A /B] [/Lab << /Range [-90 90 -90 90] >>] 2 0 R]\nendobj" + calculator);
     Write("color", "indexed", "[/Indexed /DeviceCMYK 1 2 0 R]\nendobj" + stream("/Filter /ASCIIHexDecode", "00FF00FF FF00FF00>"));
     Write("color", "filters", stream("/Filter [/A85 /LZW /RL] /DecodeParms [null << /EarlyChange 0 /Predictor 2 /Colors 3 >>]", "J..)6T`?p&~>"));
+}
+
+// Simple fonts over small programs of each kind, and fonts not embedded.
+void PdfFonts() {
+    using namespace rgui::fonttest;
+    const auto embedded = [](const std::string& entries, const std::string& key, const std::string& program) {
+        return "<< /Type /Font " + entries + " /Widths [500 600] /FirstChar 65 /FontDescriptor << /Flags 4 /" + key +
+               " 2 0 R >> >>\nendobj<< /Length " + std::to_string(program.size()) + " >>\nstream\n" + program + "\nendstream";
+    };
+    const std::string differences = "/Encoding << /BaseEncoding /MacRomanEncoding /Differences [65 /foo /uni0042] >>";
+    const std::string trueType = TrueType(4, {{1, 0, 0, {{65, 1}}}, {3, 0, 4, {{0xF041, 2}}}, {3, 1, 12, {{66, 3}}}}, {"foo", "B"});
+    Write("pdf_font", "truetype", embedded("/Subtype /TrueType " + differences, "FontFile2", trueType));
+    Write("pdf_font", "truetype-codes", embedded("/Subtype /TrueType", "FontFile2", trueType));
+    Write("pdf_font", "type1c", embedded("/Subtype /Type1 " + differences, "FontFile3", Type1C()));
+    Write("pdf_font", "opentype", embedded("/Subtype /Type1", "FontFile3", Sfnt("OTTO", {{"CFF ", Type1C()}})));
+    Write("pdf_font", "type0", "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [3 0 R] >>\nendobj<< /Length " +
+          std::to_string(trueType.size()) + " >>\nstream\n" + trueType + "\nendstream\nendobj<< /Type /Font /Subtype /CIDFontType2 " +
+          "/FontDescriptor << /FontFile2 2 0 R >> /W [1 [500 600] 200 300 7] /DW 250 >>");
+    Write("pdf_font", "helvetica", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>");
+    Write("pdf_font", "symbol", "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Symbol,Bold >>");
 }
 
 void Themes(const fs::path& source) {
@@ -546,6 +568,7 @@ int main(int argc, char** argv) {
         if (!bytes.empty()) Write("font", fs::path(font).filename().string(), bytes);
     }
     Colors();
+    PdfFonts();
     Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");

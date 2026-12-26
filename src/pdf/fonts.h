@@ -1,21 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-// PDF fonts of the preview (plan Phase 6 step 3): from a font dictionary to glyphs and widths.
+// PDF fonts of the preview: from a font dictionary to glyphs and advances.
 //
-// - Standard Type1 fonts without a font program: Helvetica*, Courier* and Times* (and Arial*)
-//   drawn with a system face from the font index (Helvetica: Liberation Sans, Arimo, Nimbus Sans,
-//   DejaVu Sans, Arial; Courier: Liberation Mono, Cousine, Nimbus Mono PS, DejaVu Sans Mono,
-//   Courier New; Times: Liberation Serif, Tinos, Nimbus Roman, DejaVu Serif, Times New Roman),
-//   weight 700 for *Bold*, italic for *Oblique / *Italic. Codes are WinAnsi, mapped to code
-//   points (RayoMd::Text::WinAnsiToUtf8) and through the face's cmap. Widths are /Widths, else
-//   the engine's StandardTextWidth (Courier: Mono, *Bold*: Bold, else Regular).
-// - Type0 / CIDFontType2 / FontFile2: TrueType outlines; CID -> glyph through /CIDToGIDMap (a
-//   stream of big-endian u16, or /Identity); widths /W, /DW (default 1000).
-// - Type0 / CIDFontType0 / FontFile3 /CIDFontType0C: a bare CFF; CID -> glyph through its
-//   charset (a CFF that is not CID-keyed takes the CID as the glyph); widths /W, /DW.
-// - Type1 / FontFile3 /Type1C: a bare CFF; code -> glyph through its encoding; widths
-//   /FirstChar /Widths (/MissingWidth of the descriptor elsewhere).
-// Type0 fonts take two-byte codes (/Identity-H, /Identity-V), the others one byte. Anything else
-// is unsupported: its text is not drawn and the renderer reports font:<what>.
+// - Simple fonts (Type1, MMType1, TrueType; font_simple.cpp) show a glyph a byte, by the names /Encoding
+//   gives the codes, else as the font program itself has them. Programs: TrueType, CFF, OpenType.
+// - Those not embedded, the standard 14 fonts among them, are drawn with the system's faces
+//   (font_substitute.h), as wide as /Widths says, else as Adobe's metrics. An embedded program without
+//   /Widths has its own advances.
+// - Type0 fonts (font_cid.cpp) take two-byte codes (/Identity-H, /Identity-V), which are CIDs: glyph
+//   numbers, through /CIDToGIDMap where there is one, or what the charset of a CID-keyed CFF has;
+//   widths /W, /DW.
+// Tables made as the font is read hold the glyph and the advance of every code; nothing is searched a letter.
+// Anything else is unsupported: its text is not drawn and the renderer reports font:<what>.
 //
 // Fonts own a copy of their font program, so a cached font outlives the PdfFile it came from and
 // the same font in the next preview build (same ValueHash) keeps its glyph-source id, and so its
@@ -62,8 +57,8 @@ public:
     virtual const Type3Font* Type3() const { return nullptr; }
     // Whether lines run downwards (PdfGlyph::originX and originY count).
     virtual bool Vertical() const { return false; }
-    // For an unsupported font, what the renderer reports ("font:Type3", "font:no-substitute:
-    // Helvetica", ...); empty otherwise.
+    // For an unsupported font, what the renderer reports ("font:Type3",
+    // "font:no-substitute:Helvetica", ...); empty otherwise.
     virtual std::string_view Unsupported() const { return {}; }
     // Memory the font holds, for the cache's budget.
     virtual size_t Bytes() const = 0;

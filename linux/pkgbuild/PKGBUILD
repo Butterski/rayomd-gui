@@ -40,6 +40,7 @@ package() {
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
   install -Dm644 third_party/omarchy/LICENSE "$pkgdir/usr/share/licenses/$pkgname/omarchy-LICENSE"
+  install -Dm644 third_party/adobe/AGL-LICENSE.txt "$pkgdir/usr/share/licenses/$pkgname/AGL-LICENSE.txt"
   install -Dm644 external/rayomd/third_party/tex-gyre/GUST-FONT-LICENSE.txt \
     "$pkgdir/usr/share/licenses/$pkgname/GUST-FONT-LICENSE.txt"
 }

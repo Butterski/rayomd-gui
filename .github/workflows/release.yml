@@ -93,6 +93,7 @@ jobs:
           done
           cp README.md LICENSE NOTICE VERSION "${dist}/"
           install -Dm644 third_party/omarchy/LICENSE "${dist}/licenses/omarchy-LICENSE"
+          install -Dm644 third_party/adobe/AGL-LICENSE.txt "${dist}/licenses/AGL-LICENSE.txt"
           install -Dm644 external/rayomd/third_party/tex-gyre/GUST-FONT-LICENSE.txt \
             "${dist}/licenses/GUST-FONT-LICENSE.txt"
           tar -czf "${name}.tar.gz" -C dist "${name}"
@@ -187,6 +188,7 @@ jobs:
           Copy-Item "build\windows\src\rayomd-gui.exe" "dist\$name\rayomd-gui.exe"
           Copy-Item README.md, LICENSE, NOTICE, VERSION "dist\$name\"
           Copy-Item "third_party\omarchy\LICENSE" "dist\$name\licenses\omarchy-LICENSE"
+          Copy-Item "third_party\adobe\AGL-LICENSE.txt" "dist\$name\licenses\"
           Copy-Item "external\rayomd\third_party\tex-gyre\GUST-FONT-LICENSE.txt" "dist\$name\licenses\"
           Compress-Archive -Path "dist\$name" -DestinationPath "$name.zip" -Force
 
