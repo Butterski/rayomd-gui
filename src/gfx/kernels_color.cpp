@@ -3,11 +3,9 @@
 // functions alone.
 #include "gfx/kernels.h"
 
+#include "gfx/simd.h"
+
 #include <cstring>
-
-#include <immintrin.h>
-
-#define RGUI_AVX2 __attribute__((target("avx2")))
 
 namespace {
 

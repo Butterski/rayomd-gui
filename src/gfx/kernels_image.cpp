@@ -3,14 +3,11 @@
 // compiled for its functions alone.
 #include "gfx/kernels_image.h"
 
+#include "gfx/simd.h"
 #include "gfx/surface.h"
 
 #include <algorithm>
 #include <cstring>
-
-#include <immintrin.h>
-
-#define RGUI_AVX2 __attribute__((target("avx2")))
 
 namespace rgui::gfx {
 namespace {
@@ -25,16 +22,10 @@ inline uint32_t Load32(const void* p) {
     return v;
 }
 
-inline __m128i Load(const void* p) { return _mm_loadu_si128(static_cast<const __m128i*>(p)); }
-inline __m128i LoadHalf(const void* p) { return _mm_loadl_epi64(static_cast<const __m128i*>(p)); }
-inline void Store(void* p, __m128i v) { _mm_storeu_si128(static_cast<__m128i*>(p), v); }
-inline void StoreHalf(void* p, __m128i v) { _mm_storel_epi64(static_cast<__m128i*>(p), v); }
 inline void Store32(void* p, __m128i v) {
     const int low = _mm_cvtsi128_si32(v);
     std::memcpy(p, &low, sizeof low);
 }
-RGUI_AVX2 inline __m256i Load256(const void* p) { return _mm256_loadu_si256(static_cast<const __m256i*>(p)); }
-RGUI_AVX2 inline void Store256(void* p, __m256i v) { _mm256_storeu_si256(static_cast<__m256i*>(p), v); }
 
 // ---- bitsToPixels ----
 
@@ -43,12 +34,14 @@ void BitsToPixelsScalar(const uint8_t* bits, const uint32_t* colors, uint32_t* d
 }
 
 void BitsToPixelsSse2(const uint8_t* bits, const uint32_t* colors, uint32_t* dst, size_t n) {
-    const __m128i clear = _mm_set1_epi32(static_cast<int>(colors[0])), change = _mm_set1_epi32(static_cast<int>(colors[0] ^ colors[1]));
+    const __m128i clear = _mm_set1_epi32(static_cast<int>(colors[0])),
+                  change = _mm_set1_epi32(static_cast<int>(colors[0] ^ colors[1]));
     const __m128i high = _mm_setr_epi32(0x80, 0x40, 0x20, 0x10), low = _mm_setr_epi32(8, 4, 2, 1);
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
         const __m128i byte = _mm_set1_epi32(bits[i >> 3]);
-        const __m128i a = _mm_cmpeq_epi32(_mm_and_si128(byte, high), high), b = _mm_cmpeq_epi32(_mm_and_si128(byte, low), low);
+        const __m128i a = _mm_cmpeq_epi32(_mm_and_si128(byte, high), high),
+                      b = _mm_cmpeq_epi32(_mm_and_si128(byte, low), low);
         Store(dst + i, _mm_xor_si128(clear, _mm_and_si128(a, change)));
         Store(dst + i + 4, _mm_xor_si128(clear, _mm_and_si128(b, change)));
     }
@@ -56,7 +49,8 @@ void BitsToPixelsSse2(const uint8_t* bits, const uint32_t* colors, uint32_t* dst
 }
 
 RGUI_AVX2 void BitsToPixelsAvx2(const uint8_t* bits, const uint32_t* colors, uint32_t* dst, size_t n) {
-    const __m256i clear = _mm256_set1_epi32(static_cast<int>(colors[0])), change = _mm256_set1_epi32(static_cast<int>(colors[0] ^ colors[1]));
+    const __m256i clear = _mm256_set1_epi32(static_cast<int>(colors[0])),
+                  change = _mm256_set1_epi32(static_cast<int>(colors[0] ^ colors[1]));
     const __m256i place = _mm256_setr_epi32(0x80, 0x40, 0x20, 0x10, 8, 4, 2, 1);
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
@@ -97,10 +91,13 @@ struct PairCells {
 };
 inline PairCells CellsOfTwo(__m128i v) {
     const __m128i pairs = CountPairs(v), three = _mm_set1_epi8(3);
-    const __m128i a = _mm_and_si128(_mm_srli_epi16(pairs, 6), three), b = _mm_and_si128(_mm_srli_epi16(pairs, 4), three);
+    const __m128i a = _mm_and_si128(_mm_srli_epi16(pairs, 6), three),
+                  b = _mm_and_si128(_mm_srli_epi16(pairs, 4), three);
     const __m128i c = _mm_and_si128(_mm_srli_epi16(pairs, 2), three), d = _mm_and_si128(pairs, three);
-    const __m128i ab0 = _mm_unpacklo_epi8(a, b), ab1 = _mm_unpackhi_epi8(a, b), cd0 = _mm_unpacklo_epi8(c, d), cd1 = _mm_unpackhi_epi8(c, d);
-    return {{_mm_unpacklo_epi16(ab0, cd0), _mm_unpackhi_epi16(ab0, cd0), _mm_unpacklo_epi16(ab1, cd1), _mm_unpackhi_epi16(ab1, cd1)}};
+    const __m128i ab0 = _mm_unpacklo_epi8(a, b), ab1 = _mm_unpackhi_epi8(a, b), cd0 = _mm_unpacklo_epi8(c, d),
+                  cd1 = _mm_unpackhi_epi8(c, d);
+    return {{_mm_unpacklo_epi16(ab0, cd0), _mm_unpackhi_epi16(ab0, cd0), _mm_unpacklo_epi16(ab1, cd1),
+             _mm_unpackhi_epi16(ab1, cd1)}};
 }
 inline void CellsOfFour(__m128i v, __m128i& first, __m128i& second) {
     const __m128i fours = CountFours(v), mask = _mm_set1_epi8(0x0F);
@@ -115,7 +112,8 @@ inline __m128i CellsOfBytes(__m128i v, int shift) {
     if (shift == 6) return _mm_packs_epi32(_mm_shuffle_epi32(_mm_sad_epu8(bytes, zero), 0x08), zero);
     const __m128i words = _mm_add_epi16(_mm_and_si128(bytes, _mm_set1_epi16(0xFF)), _mm_srli_epi16(bytes, 8));
     if (shift == 4) return words;
-    return _mm_packs_epi32(_mm_add_epi32(_mm_and_si128(words, _mm_set1_epi32(0xFFFF)), _mm_srli_epi32(words, 16)), zero);
+    return _mm_packs_epi32(_mm_add_epi32(_mm_and_si128(words, _mm_set1_epi32(0xFFFF)), _mm_srli_epi32(words, 16)),
+                           zero);
 }
 
 // 128 pixels, 128 >> shift cells.
@@ -211,7 +209,8 @@ RGUI_AVX2 void CountBitsAvx2(const uint8_t* bits, uint16_t* counts, size_t n, in
                 Store256(at, _mm256_add_epi16(Load256(at), words));
                 continue;
             }
-            const __m256i sums = shift == 5 ? _mm256_madd_epi16(words, _mm256_set1_epi16(1)) : _mm256_sad_epu8(bytes, _mm256_setzero_si256());
+            const __m256i sums = shift == 5 ? _mm256_madd_epi16(words, _mm256_set1_epi16(1))
+                                            : _mm256_sad_epu8(bytes, _mm256_setzero_si256());
             const __m128i cells = _mm_packs_epi32(_mm256_castsi256_si128(sums), _mm256_extracti128_si256(sums, 1));
             if (shift == 5) {
                 Store(at, _mm_add_epi16(Load(at), cells));
@@ -223,7 +222,58 @@ RGUI_AVX2 void CountBitsAvx2(const uint8_t* bits, uint16_t* counts, size_t n, in
     CountBitsSse2(bits + (i >> 3), counts + (i >> shift), n - i, shift);
 }
 
-// ---- addPixels, meanPixels ----
+// ---- meanOfFour, addPixels, meanPixels ----
+
+void MeanOfFourScalar(const uint32_t* above, const uint32_t* below, uint32_t* dst, size_t cells) {
+    for (size_t i = 0; i < 2 * cells; i += 2) {
+        uint32_t pixel = 0;
+        for (int c = 0; c < 32; c += 8) {
+            pixel |= ((above[i] >> c & 0xFF) + (above[i + 1] >> c & 0xFF) + (below[i] >> c & 0xFF) +
+                      (below[i + 1] >> c & 0xFF) + 2) >>
+                     2 << c;
+        }
+        dst[i / 2] = pixel;
+    }
+}
+
+// Of eight pixels the four even and the four odd ones, whose channels are added as words.
+inline void AddColumns(const uint32_t* row, __m128i& low, __m128i& high) {
+    const __m128 a = _mm_castsi128_ps(Load(row)), b = _mm_castsi128_ps(Load(row + 4));
+    const __m128i even = _mm_castps_si128(_mm_shuffle_ps(a, b, 0x88)),
+                  odd = _mm_castps_si128(_mm_shuffle_ps(a, b, 0xDD)), zero = _mm_setzero_si128();
+    low = _mm_add_epi16(low, _mm_add_epi16(_mm_unpacklo_epi8(even, zero), _mm_unpacklo_epi8(odd, zero)));
+    high = _mm_add_epi16(high, _mm_add_epi16(_mm_unpackhi_epi8(even, zero), _mm_unpackhi_epi8(odd, zero)));
+}
+
+void MeanOfFourSse2(const uint32_t* above, const uint32_t* below, uint32_t* dst, size_t cells) {
+    size_t i = 0;
+    for (; i + 4 <= cells; i += 4) {
+        __m128i low = _mm_set1_epi16(2), high = low;
+        AddColumns(above + 2 * i, low, high);
+        AddColumns(below + 2 * i, low, high);
+        Store(dst + i, _mm_packus_epi16(_mm_srli_epi16(low, 2), _mm_srli_epi16(high, 2)));
+    }
+    MeanOfFourScalar(above + 2 * i, below + 2 * i, dst + i, cells - i);
+}
+
+RGUI_AVX2 inline __m256i MeansOfFour256(const uint32_t* above, const uint32_t* below) {
+    const __m256i beside = _mm256_broadcastsi128_si256(
+                      _mm_setr_epi8(0, 4, 1, 5, 2, 6, 3, 7, 8, 12, 9, 13, 10, 14, 11, 15)),
+                  ones = _mm256_set1_epi8(1);
+    const __m256i a = _mm256_maddubs_epi16(_mm256_shuffle_epi8(Load256(above), beside), ones);
+    const __m256i b = _mm256_maddubs_epi16(_mm256_shuffle_epi8(Load256(below), beside), ones);
+    return _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(a, b), _mm256_set1_epi16(2)), 2);
+}
+
+RGUI_AVX2 void MeanOfFourAvx2(const uint32_t* above, const uint32_t* below, uint32_t* dst, size_t cells) {
+    size_t i = 0;
+    for (; i + 8 <= cells; i += 8) {
+        const __m256i words = _mm256_packus_epi16(MeansOfFour256(above + 2 * i, below + 2 * i),
+                                                  MeansOfFour256(above + 2 * i + 8, below + 2 * i + 8));
+        Store256(dst + i, _mm256_permute4x64_epi64(words, 0xD8));
+    }
+    MeanOfFourSse2(above + 2 * i, below + 2 * i, dst + i, cells - i);
+}
 
 void AddPixelsScalar(const uint32_t* src, uint16_t* sums, size_t n) {
     for (size_t i = 0; i < 4 * n; i++) sums[i] = static_cast<uint16_t>(sums[i] + (src[i >> 2] >> 8 * (i & 3) & 0xFF));
@@ -275,16 +325,19 @@ RGUI_AVX2 void MeanPixelsAvx2(const uint16_t* sums, uint32_t* dst, size_t cells,
     const __m256i ones = _mm256_set1_epi16(1);
     const __m128i count = _mm_cvtsi32_si128(2 * shift);
     // The channels of columns 0 and 1 beside each other, and of 2 and 3, in both lanes.
-    const __m256i order = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15));
+    const __m256i order = _mm256_broadcastsi128_si256(
+        _mm_setr_epi8(0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15));
     size_t i = 0;
     if (shift == 1) {
         const __m256i half = _mm256_set1_epi32(2);
         for (; i + 4 <= cells; i += 4, sums += 32) {
             const __m256i a = _mm256_madd_epi16(_mm256_shuffle_epi8(Load256(sums), order), ones);
             const __m256i b = _mm256_madd_epi16(_mm256_shuffle_epi8(Load256(sums + 16), order), ones);
-            const __m256i words = _mm256_packs_epi32(_mm256_srl_epi32(_mm256_add_epi32(a, half), count), _mm256_srl_epi32(_mm256_add_epi32(b, half), count));
+            const __m256i words = _mm256_packs_epi32(_mm256_srl_epi32(_mm256_add_epi32(a, half), count),
+                                                     _mm256_srl_epi32(_mm256_add_epi32(b, half), count));
             const __m256i pixels = _mm256_packus_epi16(words, words);  // 0 2 0 2 | 1 3 1 3
-            Store(dst + i, _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(pixels, _mm256_setr_epi32(0, 4, 1, 5, 0, 4, 1, 5))));
+            Store(dst + i, _mm256_castsi256_si128(
+                               _mm256_permutevar8x32_epi32(pixels, _mm256_setr_epi32(0, 4, 1, 5, 0, 4, 1, 5))));
         }
         MeanPixelsSse2(sums, dst + i, cells - i, shift);
         return;
@@ -296,7 +349,8 @@ RGUI_AVX2 void MeanPixelsAvx2(const uint16_t* sums, uint32_t* dst, size_t cells,
         for (size_t j = 0; j < fours; j++, sums += 16) {
             sum = _mm256_add_epi32(sum, _mm256_madd_epi16(_mm256_shuffle_epi8(Load256(sums), order), ones));
         }
-        const __m128i all = _mm_add_epi32(half, _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1)));
+        const __m128i all = _mm_add_epi32(half,
+                                          _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1)));
         const __m128i words = _mm_packs_epi32(_mm_srl_epi32(all, count), all);
         dst[i] = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(words, words)));
     }
@@ -324,7 +378,8 @@ void GrayToPixelsSse2(const uint8_t* src, uint32_t* dst, size_t n) {
 }
 
 RGUI_AVX2 void GrayToPixelsAvx2(const uint8_t* src, uint32_t* dst, size_t n) {
-    const __m256i spread = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 0, 0, -1, 4, 4, 4, -1, 8, 8, 8, -1, 12, 12, 12, -1));
+    const __m256i spread = _mm256_broadcastsi128_si256(
+        _mm_setr_epi8(0, 0, 0, -1, 4, 4, 4, -1, 8, 8, 8, -1, 12, 12, 12, -1));
     const __m256i opaque = _mm256_set1_epi32(static_cast<int>(0xFF000000u));
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
@@ -343,7 +398,9 @@ void UnpackSamplesScalar(const uint8_t* packed, int bits, uint8_t* dst, size_t n
     }
     const size_t each = 8 / static_cast<size_t>(bits);
     const int mask = (1 << bits) - 1;
-    for (size_t i = 0; i < n; i++) dst[i] = static_cast<uint8_t>(packed[i / each] >> (8 - bits * static_cast<int>(i % each + 1)) & mask);
+    for (size_t i = 0; i < n; i++) {
+        dst[i] = static_cast<uint8_t>(packed[i / each] >> (8 - bits * static_cast<int>(i % each + 1)) & mask);
+    }
 }
 
 void UnpackSamplesSse2(const uint8_t* packed, int bits, uint8_t* dst, size_t n) {
@@ -351,13 +408,15 @@ void UnpackSamplesSse2(const uint8_t* packed, int bits, uint8_t* dst, size_t n) 
     if (bits == 16) {
         const __m128i byte = _mm_set1_epi16(0xFF);
         for (; i + 16 <= n; i += 16) {
-            Store(dst + i, _mm_packus_epi16(_mm_and_si128(Load(packed + 2 * i), byte), _mm_and_si128(Load(packed + 2 * i + 16), byte)));
+            Store(dst + i, _mm_packus_epi16(_mm_and_si128(Load(packed + 2 * i), byte),
+                                            _mm_and_si128(Load(packed + 2 * i + 16), byte)));
         }
         UnpackSamplesScalar(packed + 2 * i, bits, dst + i, n - i);
     } else if (bits == 4) {
         const __m128i mask = _mm_set1_epi8(0x0F);
         for (; i + 32 <= n; i += 32) {
-            const __m128i v = Load(packed + i / 2), high = _mm_and_si128(_mm_srli_epi16(v, 4), mask), low = _mm_and_si128(v, mask);
+            const __m128i v = Load(packed + i / 2), high = _mm_and_si128(_mm_srli_epi16(v, 4), mask),
+                          low = _mm_and_si128(v, mask);
             Store(dst + i, _mm_unpacklo_epi8(high, low));
             Store(dst + i + 16, _mm_unpackhi_epi8(high, low));
         }
@@ -378,7 +437,8 @@ void UnpackSamplesSse2(const uint8_t* packed, int bits, uint8_t* dst, size_t n) 
             const __m128i v = Load(packed + i / 4);
             const __m128i a = _mm_and_si128(_mm_srli_epi16(v, 6), mask), b = _mm_and_si128(_mm_srli_epi16(v, 4), mask);
             const __m128i c = _mm_and_si128(_mm_srli_epi16(v, 2), mask), d = _mm_and_si128(v, mask);
-            const __m128i ab0 = _mm_unpacklo_epi8(a, b), ab1 = _mm_unpackhi_epi8(a, b), cd0 = _mm_unpacklo_epi8(c, d), cd1 = _mm_unpackhi_epi8(c, d);
+            const __m128i ab0 = _mm_unpacklo_epi8(a, b), ab1 = _mm_unpackhi_epi8(a, b), cd0 = _mm_unpacklo_epi8(c, d),
+                          cd1 = _mm_unpackhi_epi8(c, d);
             Store(dst + i, _mm_unpacklo_epi16(ab0, cd0));
             Store(dst + i + 16, _mm_unpackhi_epi16(ab0, cd0));
             Store(dst + i + 32, _mm_unpacklo_epi16(ab1, cd1));
@@ -393,20 +453,24 @@ RGUI_AVX2 void UnpackSamplesAvx2(const uint8_t* packed, int bits, uint8_t* dst, 
     if (bits == 16) {
         const __m256i byte = _mm256_set1_epi16(0xFF);
         for (; i + 32 <= n; i += 32) {
-            const __m256i v = _mm256_packus_epi16(_mm256_and_si256(Load256(packed + 2 * i), byte), _mm256_and_si256(Load256(packed + 2 * i + 32), byte));
+            const __m256i v = _mm256_packus_epi16(_mm256_and_si256(Load256(packed + 2 * i), byte),
+                                                  _mm256_and_si256(Load256(packed + 2 * i + 32), byte));
             Store256(dst + i, _mm256_permute4x64_epi64(v, 0xD8));
         }
     } else if (bits == 4) {
         const __m256i mask = _mm256_set1_epi8(0x0F);
         for (; i + 32 <= n; i += 32) {
             const __m256i v = _mm256_cvtepu8_epi16(Load(packed + i / 2));  // the first sample above the second
-            Store256(dst + i, _mm256_and_si256(_mm256_or_si256(_mm256_srli_epi16(v, 4), _mm256_slli_epi16(v, 8)), mask));
+            Store256(dst + i,
+                     _mm256_and_si256(_mm256_or_si256(_mm256_srli_epi16(v, 4), _mm256_slli_epi16(v, 8)), mask));
         }
     } else if (bits == 1) {
         const __m256i place = _mm256_set1_epi64x(0x0102040810204080), one = _mm256_set1_epi8(1);
-        const __m256i spread = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+        const __m256i spread = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2,
+                                                3, 3, 3, 3, 3, 3, 3, 3);
         for (; i + 32 <= n; i += 32) {
-            const __m256i v = _mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(Load32(packed + i / 8))), spread), place);
+            const __m256i v = _mm256_and_si256(
+                _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(Load32(packed + i / 8))), spread), place);
             Store256(dst + i, _mm256_and_si256(_mm256_cmpeq_epi8(v, place), one));
         }
     } else {
@@ -453,7 +517,8 @@ void ClearKeyedScalar(const uint8_t* codes, uint32_t low, uint32_t high, uint32_
 }
 
 void ClearKeyedSse2(const uint8_t* codes, uint32_t low, uint32_t high, uint32_t* pixels, size_t n) {
-    const __m128i least = _mm_set1_epi32(static_cast<int>(low)), most = _mm_set1_epi32(static_cast<int>(high)), zero = _mm_setzero_si128();
+    const __m128i least = _mm_set1_epi32(static_cast<int>(low)), most = _mm_set1_epi32(static_cast<int>(high)),
+                  zero = _mm_setzero_si128();
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         const __m128i v = Load(codes + 4 * i);
@@ -469,7 +534,8 @@ RGUI_AVX2 void ClearKeyedAvx2(const uint8_t* codes, uint32_t low, uint32_t high,
     for (; i + 8 <= n; i += 8) {
         const __m256i v = Load256(codes + 4 * i);
         const __m256i outside = _mm256_or_si256(_mm256_subs_epu8(least, v), _mm256_subs_epu8(v, most));
-        Store256(pixels + i, _mm256_andnot_si256(_mm256_cmpeq_epi32(outside, _mm256_setzero_si256()), Load256(pixels + i)));
+        Store256(pixels + i,
+                 _mm256_andnot_si256(_mm256_cmpeq_epi32(outside, _mm256_setzero_si256()), Load256(pixels + i)));
     }
     ClearKeyedSse2(codes + 4 * i, low, high, pixels + i, n - i);
 }
@@ -479,12 +545,9 @@ RGUI_AVX2 void ClearKeyedAvx2(const uint8_t* codes, uint32_t low, uint32_t high,
 void PremultiplyScalar(uint32_t* pixels, const uint32_t* mask, size_t n) {
     for (size_t i = 0; i < n; i++) {
         const uint32_t p = pixels[i];
-        pixels[i] = Premultiply(static_cast<uint8_t>(p >> 16), static_cast<uint8_t>(p >> 8), static_cast<uint8_t>(p), static_cast<uint8_t>(mask[i]));
+        pixels[i] = Premultiply(static_cast<uint8_t>(p >> 16), static_cast<uint8_t>(p >> 8), static_cast<uint8_t>(p),
+                                static_cast<uint8_t>(mask[i]));
     }
-}
-
-inline __m128i Mul255(__m128i a, __m128i b) {
-    return _mm_mulhi_epu16(_mm_add_epi16(_mm_mullo_epi16(a, b), _mm_set1_epi16(128)), _mm_set1_epi16(257));
 }
 
 // The lowest byte of each of two pixels, as words, in its four channels.
@@ -497,15 +560,11 @@ void PremultiplySse2(uint32_t* pixels, const uint32_t* mask, size_t n) {
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         const __m128i p = _mm_or_si128(Load(pixels + i), opaque), m = Load(mask + i);
-        const __m128i lo = Mul255(_mm_unpacklo_epi8(p, zero), SpreadLowest(_mm_unpacklo_epi8(m, zero)));
-        const __m128i hi = Mul255(_mm_unpackhi_epi8(p, zero), SpreadLowest(_mm_unpackhi_epi8(m, zero)));
+        const __m128i lo = Mul255Words(_mm_unpacklo_epi8(p, zero), SpreadLowest(_mm_unpacklo_epi8(m, zero)));
+        const __m128i hi = Mul255Words(_mm_unpackhi_epi8(p, zero), SpreadLowest(_mm_unpackhi_epi8(m, zero)));
         Store(pixels + i, _mm_packus_epi16(lo, hi));
     }
     PremultiplyScalar(pixels + i, mask + i, n - i);
-}
-
-RGUI_AVX2 inline __m256i Mul255x16(__m256i a, __m256i b) {
-    return _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(a, b), _mm256_set1_epi16(128)), _mm256_set1_epi16(257));
 }
 
 RGUI_AVX2 inline __m256i SpreadLowest256(__m256i words) {
@@ -517,8 +576,8 @@ RGUI_AVX2 void PremultiplyAvx2(uint32_t* pixels, const uint32_t* mask, size_t n)
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
         const __m256i p = _mm256_or_si256(Load256(pixels + i), opaque), m = Load256(mask + i);
-        const __m256i lo = Mul255x16(_mm256_unpacklo_epi8(p, zero), SpreadLowest256(_mm256_unpacklo_epi8(m, zero)));
-        const __m256i hi = Mul255x16(_mm256_unpackhi_epi8(p, zero), SpreadLowest256(_mm256_unpackhi_epi8(m, zero)));
+        const __m256i lo = Mul255Words(_mm256_unpacklo_epi8(p, zero), SpreadLowest256(_mm256_unpacklo_epi8(m, zero)));
+        const __m256i hi = Mul255Words(_mm256_unpackhi_epi8(p, zero), SpreadLowest256(_mm256_unpackhi_epi8(m, zero)));
         Store256(pixels + i, _mm256_packus_epi16(lo, hi));
     }
     PremultiplySse2(pixels + i, mask + i, n - i);
@@ -529,7 +588,7 @@ void PremultiplyMatteScalar(uint32_t* pixels, const uint32_t* mask, uint32_t mat
         const uint32_t a = mask[i] & 0xFF;
         uint32_t out = a << 24;
         for (int shift = 0; shift < 24; shift += 8) {
-            const uint32_t c = pixels[i] >> shift & 0xFF, under = gfx::Mul255(matte >> shift & 0xFF, 255 - a);
+            const uint32_t c = pixels[i] >> shift & 0xFF, under = Mul255(matte >> shift & 0xFF, 255 - a);
             out |= std::min(a, c > under ? c - under : 0u) << shift;
         }
         pixels[i] = out;
@@ -538,28 +597,33 @@ void PremultiplyMatteScalar(uint32_t* pixels, const uint32_t* mask, uint32_t mat
 
 // The matte with an alpha of 0 and pixels with one of 255: the formula then gives alpha a too.
 void PremultiplyMatteSse2(uint32_t* pixels, const uint32_t* mask, uint32_t matte, size_t n) {
-    const __m128i zero = _mm_setzero_si128(), opaque = _mm_set1_epi32(static_cast<int>(0xFF000000u)), full = _mm_set1_epi16(255);
+    const __m128i zero = _mm_setzero_si128(), opaque = _mm_set1_epi32(static_cast<int>(0xFF000000u)),
+                  full = _mm_set1_epi16(255);
     const __m128i under = _mm_unpacklo_epi8(_mm_set1_epi32(static_cast<int>(matte & 0xFFFFFFu)), zero);
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         const __m128i p = _mm_or_si128(Load(pixels + i), opaque), m = Load(mask + i);
         const __m128i a0 = SpreadLowest(_mm_unpacklo_epi8(m, zero)), a1 = SpreadLowest(_mm_unpackhi_epi8(m, zero));
-        const __m128i lo = _mm_subs_epu8(_mm_unpacklo_epi8(p, zero), Mul255(under, _mm_sub_epi16(full, a0)));
-        const __m128i hi = _mm_subs_epu8(_mm_unpackhi_epi8(p, zero), Mul255(under, _mm_sub_epi16(full, a1)));
+        const __m128i lo = _mm_subs_epu8(_mm_unpacklo_epi8(p, zero), Mul255Words(under, _mm_sub_epi16(full, a0)));
+        const __m128i hi = _mm_subs_epu8(_mm_unpackhi_epi8(p, zero), Mul255Words(under, _mm_sub_epi16(full, a1)));
         Store(pixels + i, _mm_packus_epi16(_mm_min_epi16(lo, a0), _mm_min_epi16(hi, a1)));
     }
     PremultiplyMatteScalar(pixels + i, mask + i, matte, n - i);
 }
 
 RGUI_AVX2 void PremultiplyMatteAvx2(uint32_t* pixels, const uint32_t* mask, uint32_t matte, size_t n) {
-    const __m256i zero = _mm256_setzero_si256(), opaque = _mm256_set1_epi32(static_cast<int>(0xFF000000u)), full = _mm256_set1_epi16(255);
+    const __m256i zero = _mm256_setzero_si256(), opaque = _mm256_set1_epi32(static_cast<int>(0xFF000000u)),
+                  full = _mm256_set1_epi16(255);
     const __m256i under = _mm256_unpacklo_epi8(_mm256_set1_epi32(static_cast<int>(matte & 0xFFFFFFu)), zero);
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
         const __m256i p = _mm256_or_si256(Load256(pixels + i), opaque), m = Load256(mask + i);
-        const __m256i a0 = SpreadLowest256(_mm256_unpacklo_epi8(m, zero)), a1 = SpreadLowest256(_mm256_unpackhi_epi8(m, zero));
-        const __m256i lo = _mm256_subs_epu8(_mm256_unpacklo_epi8(p, zero), Mul255x16(under, _mm256_sub_epi16(full, a0)));
-        const __m256i hi = _mm256_subs_epu8(_mm256_unpackhi_epi8(p, zero), Mul255x16(under, _mm256_sub_epi16(full, a1)));
+        const __m256i a0 = SpreadLowest256(_mm256_unpacklo_epi8(m, zero)),
+                      a1 = SpreadLowest256(_mm256_unpackhi_epi8(m, zero));
+        const __m256i lo = _mm256_subs_epu8(_mm256_unpacklo_epi8(p, zero),
+                                            Mul255Words(under, _mm256_sub_epi16(full, a0)));
+        const __m256i hi = _mm256_subs_epu8(_mm256_unpackhi_epi8(p, zero),
+                                            Mul255Words(under, _mm256_sub_epi16(full, a1)));
         Store256(pixels + i, _mm256_packus_epi16(_mm256_min_epi16(lo, a0), _mm256_min_epi16(hi, a1)));
     }
     PremultiplyMatteSse2(pixels + i, mask + i, matte, n - i);
@@ -628,8 +692,10 @@ void InterleaveInksFrom(const uint8_t* const* planes, uint8_t* dst, size_t from,
 void InterleaveInksSse2(const uint8_t* const* planes, uint8_t* dst, size_t n) {
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
-        const __m128i c = Load(planes[0] + i), m = Load(planes[1] + i), y = Load(planes[2] + i), k = Load(planes[3] + i);
-        const __m128i cm0 = _mm_unpacklo_epi8(c, m), cm1 = _mm_unpackhi_epi8(c, m), yk0 = _mm_unpacklo_epi8(y, k), yk1 = _mm_unpackhi_epi8(y, k);
+        const __m128i c = Load(planes[0] + i), m = Load(planes[1] + i), y = Load(planes[2] + i),
+                      k = Load(planes[3] + i);
+        const __m128i cm0 = _mm_unpacklo_epi8(c, m), cm1 = _mm_unpackhi_epi8(c, m), yk0 = _mm_unpacklo_epi8(y, k),
+                      yk1 = _mm_unpackhi_epi8(y, k);
         Store(dst + 4 * i, _mm_unpacklo_epi16(cm0, yk0));
         Store(dst + 4 * i + 16, _mm_unpackhi_epi16(cm0, yk0));
         Store(dst + 4 * i + 32, _mm_unpacklo_epi16(cm1, yk1));
@@ -643,7 +709,8 @@ RGUI_AVX2 void InterleaveInksAvx2(const uint8_t* const* planes, uint8_t* dst, si
     for (; i + 16 <= n; i += 16) {
         const __m256i c = _mm256_cvtepu8_epi16(Load(planes[0] + i)), m = _mm256_cvtepu8_epi16(Load(planes[1] + i));
         const __m256i y = _mm256_cvtepu8_epi16(Load(planes[2] + i)), k = _mm256_cvtepu8_epi16(Load(planes[3] + i));
-        const __m256i cm = _mm256_or_si256(c, _mm256_slli_epi16(m, 8)), yk = _mm256_or_si256(y, _mm256_slli_epi16(k, 8));
+        const __m256i cm = _mm256_or_si256(c, _mm256_slli_epi16(m, 8)),
+                      yk = _mm256_or_si256(y, _mm256_slli_epi16(k, 8));
         const __m256i lo = _mm256_unpacklo_epi16(cm, yk), hi = _mm256_unpackhi_epi16(cm, yk);
         Store256(dst + 4 * i, _mm256_permute2x128_si256(lo, hi, 0x20));
         Store256(dst + 4 * i + 32, _mm256_permute2x128_si256(lo, hi, 0x31));
@@ -662,19 +729,23 @@ void InvertedInksScalar(const uint32_t* src, const uint8_t* black, uint8_t* dst,
 }
 
 void InvertedInksSse2(const uint32_t* src, const uint8_t* black, uint8_t* dst, size_t n) {
-    const __m128i ones = _mm_set1_epi8(-1), low = _mm_set1_epi32(0xFF), middle = _mm_set1_epi32(0xFF00), zero = _mm_setzero_si128();
+    const __m128i ones = _mm_set1_epi8(-1), low = _mm_set1_epi32(0xFF), middle = _mm_set1_epi32(0xFF00),
+                  zero = _mm_setzero_si128();
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         const __m128i p = _mm_xor_si128(Load(src + i), ones);
-        const __m128i k = _mm_unpacklo_epi16(zero, _mm_unpacklo_epi8(zero, _mm_cvtsi32_si128(static_cast<int>(Load32(black + i)))));
-        const __m128i cy = _mm_or_si128(_mm_and_si128(_mm_srli_epi32(p, 16), low), _mm_slli_epi32(_mm_and_si128(p, low), 16));
+        const __m128i k = _mm_unpacklo_epi16(
+            zero, _mm_unpacklo_epi8(zero, _mm_cvtsi32_si128(static_cast<int>(Load32(black + i)))));
+        const __m128i cy = _mm_or_si128(_mm_and_si128(_mm_srli_epi32(p, 16), low),
+                                        _mm_slli_epi32(_mm_and_si128(p, low), 16));
         Store(dst + 4 * i, _mm_or_si128(_mm_or_si128(cy, _mm_and_si128(p, middle)), k));
     }
     InvertedInksScalar(src + i, black + i, dst + 4 * i, n - i);
 }
 
 RGUI_AVX2 void InvertedInksAvx2(const uint32_t* src, const uint8_t* black, uint8_t* dst, size_t n) {
-    const __m256i order = _mm256_broadcastsi128_si256(_mm_setr_epi8(2, 1, 0, -1, 6, 5, 4, -1, 10, 9, 8, -1, 14, 13, 12, -1));
+    const __m256i order = _mm256_broadcastsi128_si256(
+        _mm_setr_epi8(2, 1, 0, -1, 6, 5, 4, -1, 10, 9, 8, -1, 14, 13, 12, -1));
     const __m256i ones = _mm256_set1_epi8(-1);
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
@@ -700,7 +771,8 @@ void PlanesToPixelsSse2(const uint8_t* const* planes, uint32_t* dst, size_t n) {
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
         const __m128i r = Load(planes[0] + i), g = Load(planes[1] + i), b = Load(planes[2] + i);
-        const __m128i bg0 = _mm_unpacklo_epi8(b, g), bg1 = _mm_unpackhi_epi8(b, g), ra0 = _mm_unpacklo_epi8(r, ones), ra1 = _mm_unpackhi_epi8(r, ones);
+        const __m128i bg0 = _mm_unpacklo_epi8(b, g), bg1 = _mm_unpackhi_epi8(b, g), ra0 = _mm_unpacklo_epi8(r, ones),
+                      ra1 = _mm_unpackhi_epi8(r, ones);
         Store(dst + i, _mm_unpacklo_epi16(bg0, ra0));
         Store(dst + i + 4, _mm_unpackhi_epi16(bg0, ra0));
         Store(dst + i + 8, _mm_unpacklo_epi16(bg1, ra1));
@@ -714,7 +786,8 @@ RGUI_AVX2 void PlanesToPixelsAvx2(const uint8_t* const* planes, uint32_t* dst, s
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
         const __m256i r = _mm256_cvtepu8_epi16(Load(planes[0] + i)), g = _mm256_cvtepu8_epi16(Load(planes[1] + i));
-        const __m256i bg = _mm256_or_si256(_mm256_cvtepu8_epi16(Load(planes[2] + i)), _mm256_slli_epi16(g, 8)), ra = _mm256_or_si256(r, opaque);
+        const __m256i bg = _mm256_or_si256(_mm256_cvtepu8_epi16(Load(planes[2] + i)), _mm256_slli_epi16(g, 8)),
+                      ra = _mm256_or_si256(r, opaque);
         const __m256i lo = _mm256_unpacklo_epi16(bg, ra), hi = _mm256_unpackhi_epi16(bg, ra);
         Store256(dst + i, _mm256_permute2x128_si256(lo, hi, 0x20));
         Store256(dst + i + 8, _mm256_permute2x128_si256(lo, hi, 0x31));
@@ -725,35 +798,38 @@ RGUI_AVX2 void PlanesToPixelsAvx2(const uint8_t* const* planes, uint32_t* dst, s
 void MultiplyInksScalar(uint32_t* pixels, const uint8_t* black, uint8_t flipColors, uint8_t flipBlack, size_t n) {
     for (size_t i = 0; i < n; i++) {
         const uint32_t p = pixels[i], k = static_cast<uint32_t>(black[i] ^ flipBlack);
-        const auto times = [&](int shift) { return static_cast<uint8_t>(gfx::Mul255((p >> shift & 0xFF) ^ flipColors, k)); };
+        const auto times = [&](int shift) { return static_cast<uint8_t>(Mul255((p >> shift & 0xFF) ^ flipColors, k)); };
         pixels[i] = PackArgb(255, times(16), times(8), times(0));
     }
 }
 
 void MultiplyInksSse2(uint32_t* pixels, const uint8_t* black, uint8_t flipColors, uint8_t flipBlack, size_t n) {
     const __m128i zero = _mm_setzero_si128(), opaque = _mm_set1_epi32(static_cast<int>(0xFF000000u));
-    const __m128i flipP = _mm_set1_epi8(static_cast<char>(flipColors)), flipK = _mm_set1_epi8(static_cast<char>(flipBlack));
+    const __m128i flipP = _mm_set1_epi8(static_cast<char>(flipColors)),
+                  flipK = _mm_set1_epi8(static_cast<char>(flipBlack));
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         const __m128i p = _mm_xor_si128(Load(pixels + i), flipP);
         __m128i k = _mm_xor_si128(_mm_cvtsi32_si128(static_cast<int>(Load32(black + i))), flipK);
         k = _mm_unpacklo_epi8(k, k);
         k = _mm_unpacklo_epi16(k, k);
-        const __m128i lo = Mul255(_mm_unpacklo_epi8(p, zero), _mm_unpacklo_epi8(k, zero));
-        const __m128i hi = Mul255(_mm_unpackhi_epi8(p, zero), _mm_unpackhi_epi8(k, zero));
+        const __m128i lo = Mul255Words(_mm_unpacklo_epi8(p, zero), _mm_unpacklo_epi8(k, zero));
+        const __m128i hi = Mul255Words(_mm_unpackhi_epi8(p, zero), _mm_unpackhi_epi8(k, zero));
         Store(pixels + i, _mm_or_si128(_mm_packus_epi16(lo, hi), opaque));
     }
     MultiplyInksScalar(pixels + i, black + i, flipColors, flipBlack, n - i);
 }
 
-RGUI_AVX2 void MultiplyInksAvx2(uint32_t* pixels, const uint8_t* black, uint8_t flipColors, uint8_t flipBlack, size_t n) {
+RGUI_AVX2 void MultiplyInksAvx2(uint32_t* pixels, const uint8_t* black, uint8_t flipColors, uint8_t flipBlack,
+                                size_t n) {
     const __m256i zero = _mm256_setzero_si256(), opaque = _mm256_set1_epi32(static_cast<int>(0xFF000000u));
     const __m256i flipP = _mm256_set1_epi8(static_cast<char>(flipColors)), flipK = _mm256_set1_epi32(flipBlack);
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
-        const __m256i p = _mm256_xor_si256(Load256(pixels + i), flipP), k = _mm256_xor_si256(_mm256_cvtepu8_epi32(LoadHalf(black + i)), flipK);
-        const __m256i lo = Mul255x16(_mm256_unpacklo_epi8(p, zero), SpreadLowest256(_mm256_unpacklo_epi8(k, zero)));
-        const __m256i hi = Mul255x16(_mm256_unpackhi_epi8(p, zero), SpreadLowest256(_mm256_unpackhi_epi8(k, zero)));
+        const __m256i p = _mm256_xor_si256(Load256(pixels + i), flipP),
+                      k = _mm256_xor_si256(_mm256_cvtepu8_epi32(LoadHalf(black + i)), flipK);
+        const __m256i lo = Mul255Words(_mm256_unpacklo_epi8(p, zero), SpreadLowest256(_mm256_unpacklo_epi8(k, zero)));
+        const __m256i hi = Mul255Words(_mm256_unpackhi_epi8(p, zero), SpreadLowest256(_mm256_unpackhi_epi8(k, zero)));
         Store256(pixels + i, _mm256_or_si256(_mm256_packus_epi16(lo, hi), opaque));
     }
     MultiplyInksSse2(pixels + i, black + i, flipColors, flipBlack, n - i);
@@ -774,27 +850,34 @@ void PixelsToRgbSse2(const uint32_t* src, uint8_t* dst, size_t n) {
     // Four pixels are 12 bytes, of which 16 are written.
     for (; i + 6 <= n; i += 4) {
         const __m128i p = Load(src + i);
-        const __m128i swapped = _mm_or_si128(_mm_or_si128(_mm_and_si128(_mm_srli_epi32(p, 16), low), _mm_and_si128(p, middle)),
-                                             _mm_slli_epi32(_mm_and_si128(p, low), 16));
-        const __m128i six = _mm_or_si128(_mm_and_si128(swapped, even), _mm_srli_epi64(_mm_andnot_si128(even, swapped), 8));
+        const __m128i swapped = _mm_or_si128(
+            _mm_or_si128(_mm_and_si128(_mm_srli_epi32(p, 16), low), _mm_and_si128(p, middle)),
+            _mm_slli_epi32(_mm_and_si128(p, low), 16));
+        const __m128i six = _mm_or_si128(_mm_and_si128(swapped, even),
+                                         _mm_srli_epi64(_mm_andnot_si128(even, swapped), 8));
         Store(dst + 3 * i, _mm_or_si128(_mm_and_si128(six, first), _mm_srli_si128(_mm_andnot_si128(first, six), 2)));
     }
     PixelsToRgbScalar(src + i, dst + 3 * i, n - i);
 }
 
 RGUI_AVX2 void PixelsToRgbAvx2(const uint32_t* src, uint8_t* dst, size_t n) {
-    const __m256i order = _mm256_broadcastsi128_si256(_mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1));
+    const __m256i order = _mm256_broadcastsi128_si256(
+        _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1));
     const __m256i close = _mm256_setr_epi32(0, 1, 2, 4, 5, 6, 3, 7);
     size_t i = 0;
     // Eight pixels are 24 bytes, of which 32 are written.
-    for (; i + 11 <= n; i += 8) Store256(dst + 3 * i, _mm256_permutevar8x32_epi32(_mm256_shuffle_epi8(Load256(src + i), order), close));
+    for (; i + 11 <= n; i += 8) {
+        Store256(dst + 3 * i, _mm256_permutevar8x32_epi32(_mm256_shuffle_epi8(Load256(src + i), order), close));
+    }
     PixelsToRgbSse2(src + i, dst + 3 * i, n - i);
 }
 
 // ---- dequantize, reduceBlock ----
 
 void DequantizeScalar(const int16_t* levels, const uint16_t* divisors, int16_t* out) {
-    for (int i = 0; i < 64; i++) out[i] = static_cast<int16_t>(std::clamp(levels[i] * static_cast<int32_t>(divisors[i]), -32768, 32767));
+    for (int i = 0; i < 64; i++) {
+        out[i] = static_cast<int16_t>(std::clamp(levels[i] * static_cast<int32_t>(divisors[i]), -32768, 32767));
+    }
 }
 
 void DequantizeSse2(const int16_t* levels, const uint16_t* divisors, int16_t* out) {
@@ -834,27 +917,38 @@ void ReduceBlockScalar(const int16_t* coefficients, uint8_t* out, size_t stride,
     };
     int16_t down[4 * 8];
     for (int y = 0; y < side; y++) {
-        for (int u = 0; u < 8; u++) down[8 * y + u] = static_cast<int16_t>(std::clamp(mean(coefficients + u, 8, y, kFirstShift), -32768, 32767));
+        for (int u = 0; u < 8; u++) {
+            down[8 * y + u] = static_cast<int16_t>(
+                std::clamp(mean(coefficients + u, 8, y, kFirstShift), -32768, 32767));
+        }
     }
     for (int y = 0; y < side; y++) {
         for (int x = 0; x < side; x++) {
             const int sample = mean(down + 8 * y, 1, x, kSecondShift) + 128;
-            out[static_cast<size_t>(y) * stride + static_cast<size_t>(x)] = static_cast<uint8_t>(std::clamp(sample, 0, 255));
+            out[static_cast<size_t>(y) * stride + static_cast<size_t>(x)] = static_cast<uint8_t>(
+                std::clamp(sample, 0, 255));
         }
     }
 }
 
-inline int TwoWords(int16_t a, int16_t b) { return static_cast<int>(static_cast<uint16_t>(a) | static_cast<uint32_t>(static_cast<uint16_t>(b)) << 16); }
-inline __m128i Weighed(__m128i pairs, int16_t a, int16_t b) { return _mm_madd_epi16(pairs, _mm_set1_epi32(TwoWords(a, b))); }
+inline int TwoWords(int16_t a, int16_t b) {
+    return static_cast<int>(static_cast<uint16_t>(a) | static_cast<uint32_t>(static_cast<uint16_t>(b)) << 16);
+}
+inline __m128i Weighed(__m128i pairs, int16_t a, int16_t b) {
+    return _mm_madd_epi16(pairs, _mm_set1_epi32(TwoWords(a, b)));
+}
 
 // The means of four columns or rows from their frequencies 0 and 4, 1 and 5, 2 and 6, 3 and 7 side by side.
 template <int kShift, int kBits>
 inline void Means(__m128i p04, __m128i p15, __m128i p26, __m128i p37, __m128i* out) {
-    const auto odd = [&](const int16_t* w) { return _mm_add_epi32(Weighed(p15, w[1], w[5]), Weighed(p37, w[3], w[7])); };
+    const auto odd = [&](const int16_t* w) {
+        return _mm_add_epi32(Weighed(p15, w[1], w[5]), Weighed(p37, w[3], w[7]));
+    };
     const __m128i steady = _mm_add_epi32(Weighed(p04, kPairMeans[0][0], 0), _mm_set1_epi32(1 << (kBits - 1)));
     if constexpr (kShift == 1) {
         const __m128i two = Weighed(p26, kPairMeans[0][2], kPairMeans[0][6]);
-        const __m128i outer = _mm_add_epi32(steady, two), inner = _mm_sub_epi32(steady, two), a = odd(kPairMeans[0]), b = odd(kPairMeans[1]);
+        const __m128i outer = _mm_add_epi32(steady, two), inner = _mm_sub_epi32(steady, two), a = odd(kPairMeans[0]),
+                      b = odd(kPairMeans[1]);
         out[0] = _mm_srai_epi32(_mm_add_epi32(outer, a), kBits);
         out[1] = _mm_srai_epi32(_mm_add_epi32(inner, b), kBits);
         out[2] = _mm_srai_epi32(_mm_sub_epi32(inner, b), kBits);
@@ -889,7 +983,8 @@ inline void MeansAlong(const __m128i* rows, uint8_t* out, size_t stride) {
         const __m128i f0 = _mm_unpacklo_epi16(rows[0], rows[1]), f4 = _mm_unpackhi_epi16(rows[0], rows[1]);
         const __m128i p0415 = _mm_unpacklo_epi16(f0, f4), p2637 = _mm_unpackhi_epi16(f0, f4);
         Means<2, kSecondShift>(p0415, _mm_srli_si128(p0415, 8), p2637, _mm_srli_si128(p2637, 8), sums);
-        const __m128i words = ToSamples(_mm_unpacklo_epi32(sums[0], sums[1]), sums[0]), columns = _mm_packus_epi16(words, words);
+        const __m128i words = ToSamples(_mm_unpacklo_epi32(sums[0], sums[1]), sums[0]),
+                      columns = _mm_packus_epi16(words, words);
         StoreTwo(out, _mm_cvtsi128_si32(columns));
         StoreTwo(out + stride, _mm_cvtsi128_si32(columns) >> 16);
     }
@@ -899,10 +994,10 @@ template <int kShift>
 void ReduceBlockBy(const int16_t* coefficients, uint8_t* out, size_t stride) {
     __m128i in[8], left[4], right[4], rows[4];
     for (int i = 0; i < 8; i++) in[i] = Load(coefficients + 8 * i);
-    Means<kShift, kFirstShift>(_mm_unpacklo_epi16(in[0], in[4]), _mm_unpacklo_epi16(in[1], in[5]), _mm_unpacklo_epi16(in[2], in[6]),
-                               _mm_unpacklo_epi16(in[3], in[7]), left);
-    Means<kShift, kFirstShift>(_mm_unpackhi_epi16(in[0], in[4]), _mm_unpackhi_epi16(in[1], in[5]), _mm_unpackhi_epi16(in[2], in[6]),
-                               _mm_unpackhi_epi16(in[3], in[7]), right);
+    Means<kShift, kFirstShift>(_mm_unpacklo_epi16(in[0], in[4]), _mm_unpacklo_epi16(in[1], in[5]),
+                               _mm_unpacklo_epi16(in[2], in[6]), _mm_unpacklo_epi16(in[3], in[7]), left);
+    Means<kShift, kFirstShift>(_mm_unpackhi_epi16(in[0], in[4]), _mm_unpackhi_epi16(in[1], in[5]),
+                               _mm_unpackhi_epi16(in[2], in[6]), _mm_unpackhi_epi16(in[3], in[7]), right);
     for (int y = 0; y < 8 >> kShift; y++) rows[y] = _mm_packs_epi32(left[y], right[y]);
     MeansAlong<kShift>(rows, out, stride);
 }
@@ -918,40 +1013,53 @@ void ReduceBlockSse2(const int16_t* coefficients, uint8_t* out, size_t stride, i
 // Rows `a` and `b` of the block side by side, columns 0 to 3 in the lower lane.
 RGUI_AVX2 inline __m256i SideBySide(const int16_t* coefficients, int a, int b) {
     const __m128i first = Load(coefficients + 8 * a), second = Load(coefficients + 8 * b);
-    return _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(first, second)), _mm_unpackhi_epi16(first, second), 1);
+    return _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(first, second)),
+                                   _mm_unpackhi_epi16(first, second), 1);
 }
 
-RGUI_AVX2 inline __m256i Weighed256(__m256i pairs, int16_t a, int16_t b) { return _mm256_madd_epi16(pairs, _mm256_set1_epi32(TwoWords(a, b))); }
+RGUI_AVX2 inline __m256i Weighed256(__m256i pairs, int16_t a, int16_t b) {
+    return _mm256_madd_epi16(pairs, _mm256_set1_epi32(TwoWords(a, b)));
+}
 
 // Two vectors of doublewords after the first pass, each the eight columns of a row, as those rows one after the other.
 RGUI_AVX2 inline __m256i TwoRows(__m256i a, __m256i b) {
-    return _mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_srai_epi32(a, kFirstShift), _mm256_srai_epi32(b, kFirstShift)), 0xD8);
+    return _mm256_permute4x64_epi64(
+        _mm256_packs_epi32(_mm256_srai_epi32(a, kFirstShift), _mm256_srai_epi32(b, kFirstShift)), 0xD8);
 }
 
 // Frequencies 1 3 5 7 0 4 2 6 with the weights of one mean: added in fours they are its odd part and its even one.
 RGUI_AVX2 inline __m256i WeighedAlong(__m256i frequencies, const int16_t* w) {
-    return _mm256_madd_epi16(frequencies, _mm256_broadcastsi128_si256(_mm_setr_epi16(w[1], w[3], w[5], w[7], w[0], w[4], w[2], w[6])));
+    return _mm256_madd_epi16(
+        frequencies, _mm256_broadcastsi128_si256(_mm_setr_epi16(w[1], w[3], w[5], w[7], w[0], w[4], w[2], w[6])));
 }
 
-// The four means along each of two rows, with kPairMeans; with kFourMeans in both `first` and `second` the two means, twice.
+// The four means along each of two rows, with kPairMeans; with kFourMeans in both `first` and `second` the two means,
+// twice.
 RGUI_AVX2 inline __m256i MeansAlong256(__m256i rows, const int16_t* first, const int16_t* second) {
-    const __m256i order = _mm256_broadcastsi128_si256(_mm_setr_epi8(2, 3, 6, 7, 10, 11, 14, 15, 0, 1, 8, 9, 4, 5, 12, 13));
-    const __m256i half = _mm256_set1_epi32(1 << (kSecondShift - 1)), signs = _mm256_broadcastsi128_si256(_mm_setr_epi32(1, 1, -1, -1));
+    const __m256i order = _mm256_broadcastsi128_si256(
+        _mm_setr_epi8(2, 3, 6, 7, 10, 11, 14, 15, 0, 1, 8, 9, 4, 5, 12, 13));
+    const __m256i half = _mm256_set1_epi32(1 << (kSecondShift - 1)),
+                  signs = _mm256_broadcastsi128_si256(_mm_setr_epi32(1, 1, -1, -1));
     const __m256i frequencies = _mm256_shuffle_epi8(rows, order);
     const __m256i parts = _mm256_hadd_epi32(WeighedAlong(frequencies, first), WeighedAlong(frequencies, second));
-    const __m256i odd = _mm256_sign_epi32(_mm256_shuffle_epi32(parts, 0x28), signs), even = _mm256_shuffle_epi32(parts, 0x7D);
+    const __m256i odd = _mm256_sign_epi32(_mm256_shuffle_epi32(parts, 0x28), signs),
+                  even = _mm256_shuffle_epi32(parts, 0x7D);
     return _mm256_srai_epi32(_mm256_add_epi32(_mm256_add_epi32(even, odd), half), kSecondShift);
 }
 
 // Down all eight columns at once, then along two rows at once.
 RGUI_AVX2 void ReduceBlockAvx2(const int16_t* coefficients, uint8_t* out, size_t stride, int shift) {
     const __m256i p15 = SideBySide(coefficients, 1, 5), p37 = SideBySide(coefficients, 3, 7);
-    const __m256i steady = _mm256_add_epi32(Weighed256(SideBySide(coefficients, 0, 4), kPairMeans[0][0], 0), _mm256_set1_epi32(1 << (kFirstShift - 1)));
+    const __m256i steady = _mm256_add_epi32(Weighed256(SideBySide(coefficients, 0, 4), kPairMeans[0][0], 0),
+                                            _mm256_set1_epi32(1 << (kFirstShift - 1)));
     if (shift == 2) {
-        const __m256i odd = _mm256_add_epi32(Weighed256(p15, kFourMeans[1], kFourMeans[5]), Weighed256(p37, kFourMeans[3], kFourMeans[7]));
-        const __m256i sums = MeansAlong256(TwoRows(_mm256_add_epi32(steady, odd), _mm256_sub_epi32(steady, odd)), kFourMeans, kFourMeans);
+        const __m256i odd = _mm256_add_epi32(Weighed256(p15, kFourMeans[1], kFourMeans[5]),
+                                             Weighed256(p37, kFourMeans[3], kFourMeans[7]));
+        const __m256i sums = MeansAlong256(TwoRows(_mm256_add_epi32(steady, odd), _mm256_sub_epi32(steady, odd)),
+                                           kFourMeans, kFourMeans);
         // First, first, second, second.
-        const __m256i samples = _mm256_add_epi16(_mm256_packs_epi32(_mm256_shuffle_epi32(sums, 0x08), sums), _mm256_set1_epi16(128));
+        const __m256i samples = _mm256_add_epi16(_mm256_packs_epi32(_mm256_shuffle_epi32(sums, 0x08), sums),
+                                                 _mm256_set1_epi16(128));
         const __m256i bytes = _mm256_packus_epi16(samples, samples);
         StoreTwo(out, _mm_cvtsi128_si32(_mm256_castsi256_si128(bytes)));
         StoreTwo(out + stride, _mm_cvtsi128_si32(_mm256_extracti128_si256(bytes, 1)));
@@ -959,10 +1067,14 @@ RGUI_AVX2 void ReduceBlockAvx2(const int16_t* coefficients, uint8_t* out, size_t
     }
     const __m256i two = Weighed256(SideBySide(coefficients, 2, 6), kPairMeans[0][2], kPairMeans[0][6]);
     const __m256i outer = _mm256_add_epi32(steady, two), inner = _mm256_sub_epi32(steady, two);
-    const __m256i a = _mm256_add_epi32(Weighed256(p15, kPairMeans[0][1], kPairMeans[0][5]), Weighed256(p37, kPairMeans[0][3], kPairMeans[0][7]));
-    const __m256i b = _mm256_add_epi32(Weighed256(p15, kPairMeans[1][1], kPairMeans[1][5]), Weighed256(p37, kPairMeans[1][3], kPairMeans[1][7]));
-    const __m256i top = MeansAlong256(TwoRows(_mm256_add_epi32(outer, a), _mm256_add_epi32(inner, b)), kPairMeans[0], kPairMeans[1]);
-    const __m256i low = MeansAlong256(TwoRows(_mm256_sub_epi32(inner, b), _mm256_sub_epi32(outer, a)), kPairMeans[0], kPairMeans[1]);
+    const __m256i a = _mm256_add_epi32(Weighed256(p15, kPairMeans[0][1], kPairMeans[0][5]),
+                                       Weighed256(p37, kPairMeans[0][3], kPairMeans[0][7]));
+    const __m256i b = _mm256_add_epi32(Weighed256(p15, kPairMeans[1][1], kPairMeans[1][5]),
+                                       Weighed256(p37, kPairMeans[1][3], kPairMeans[1][7]));
+    const __m256i top = MeansAlong256(TwoRows(_mm256_add_epi32(outer, a), _mm256_add_epi32(inner, b)), kPairMeans[0],
+                                      kPairMeans[1]);
+    const __m256i low = MeansAlong256(TwoRows(_mm256_sub_epi32(inner, b), _mm256_sub_epi32(outer, a)), kPairMeans[0],
+                                      kPairMeans[1]);
     // Rows 0 and 2 in the lower lane, 1 and 3 in the upper.
     const __m256i samples = _mm256_add_epi16(_mm256_packs_epi32(top, low), _mm256_set1_epi16(128));
     const __m256i bytes = _mm256_packus_epi16(samples, samples);
@@ -1027,17 +1139,18 @@ void AddLeftSse2(uint8_t* row, size_t size, size_t distance) {
 
 } // namespace
 
-const ImageKernels kImageScalar{BitsToPixelsScalar,  CountBitsScalar,         AddPixelsScalar,     MeanPixelsScalar,
-                                GrayToPixelsScalar,  UnpackSamplesScalar,     InvertSamplesScalar, ClearKeyedScalar,
-                                PremultiplyScalar,   PremultiplyMatteScalar,  CommonBitsScalar,    DoubleSamplesScalar,
-                                InterleaveInksScalar, InvertedInksScalar,     PlanesToPixelsScalar, MultiplyInksScalar,
-                                PixelsToRgbScalar,   DequantizeScalar,        ReduceBlockScalar,   AddLeftScalar};
-const ImageKernels kImageSse2{BitsToPixelsSse2, CountBitsSse2,        AddPixelsSse2,     MeanPixelsSse2,
+const ImageKernels kImageScalar{BitsToPixelsScalar,  CountBitsScalar,      MeanOfFourScalar,       AddPixelsScalar,
+                                MeanPixelsScalar,    GrayToPixelsScalar,   UnpackSamplesScalar,    InvertSamplesScalar,
+                                ClearKeyedScalar,    PremultiplyScalar,    PremultiplyMatteScalar, CommonBitsScalar,
+                                DoubleSamplesScalar, InterleaveInksScalar, InvertedInksScalar,     PlanesToPixelsScalar,
+                                MultiplyInksScalar,  PixelsToRgbScalar,    DequantizeScalar,       ReduceBlockScalar,
+                                AddLeftScalar};
+const ImageKernels kImageSse2{BitsToPixelsSse2, CountBitsSse2, MeanOfFourSse2, AddPixelsSse2,     MeanPixelsSse2,
                               GrayToPixelsSse2, UnpackSamplesSse2,    InvertSamplesSse2, ClearKeyedSse2,
                               PremultiplySse2,  PremultiplyMatteSse2, CommonBitsSse2,    DoubleSamplesSse2,
                               InterleaveInksSse2, InvertedInksSse2,   PlanesToPixelsSse2, MultiplyInksSse2,
                               PixelsToRgbSse2,  DequantizeSse2,       ReduceBlockSse2,   AddLeftSse2};
-const ImageKernels kImageAvx2{BitsToPixelsAvx2, CountBitsAvx2,        AddPixelsAvx2,     MeanPixelsAvx2,
+const ImageKernels kImageAvx2{BitsToPixelsAvx2, CountBitsAvx2, MeanOfFourAvx2, AddPixelsAvx2,     MeanPixelsAvx2,
                               GrayToPixelsAvx2, UnpackSamplesAvx2,    InvertSamplesAvx2, ClearKeyedAvx2,
                               PremultiplyAvx2,  PremultiplyMatteAvx2, CommonBitsAvx2,    DoubleSamplesAvx2,
                               InterleaveInksAvx2, InvertedInksAvx2,   PlanesToPixelsAvx2, MultiplyInksAvx2,

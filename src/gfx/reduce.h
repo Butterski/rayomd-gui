@@ -27,8 +27,8 @@ public:
     Reducer(int width, int height, int shift, Image& out);
 
     // Where the next row may be made: in the result itself when nothing is reduced.
-    uint32_t* Room() { return shift_ == 0 ? Target() : room_.data(); }
-    // The next row, `width` pixels, in Room() or elsewhere; at most `height` of them.
+    uint32_t* Room() { return shift_ == 0 ? Target() : room_.data() + (shift_ == 1 && added_ == 1 ? width_ : 0); }
+    // The next row, `width` pixels, in Room() or elsewhere, where it stays until the next; at most `height` of them.
     void Add(const uint32_t* row);
     // The image ends before its height: the next row of the result is `pixel`, but that of squares which had some of
     // their rows, the mean of those. False once the result is whole.
@@ -44,7 +44,8 @@ private:
     int left_;       // rows still to come
     int added_ = 0;  // rows in sums_
     int done_ = 0;   // rows of the result
-    std::vector<uint32_t> room_;
+    const uint32_t* above_ = nullptr;  // shift 1: the first of two rows
+    std::vector<uint32_t> room_;       // a row; two of them for shift 1
     std::vector<uint16_t> sums_;  // a channel of a column over the rows added, at most 64 x 255
 };
 
@@ -69,7 +70,8 @@ private:
     int added_ = 0;
     int done_ = 0;
     std::vector<uint16_t> counts_;  // of the ones in each square
-    std::vector<uint32_t> mixed_;   // the pixel of each count of a whole square
+    std::vector<uint32_t>
+        mixed_;  // the pixel of each count of a whole square, where there are more of them than counts
 };
 
 } // namespace rgui::gfx

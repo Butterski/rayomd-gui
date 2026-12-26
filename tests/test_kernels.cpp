@@ -629,24 +629,36 @@ RGUI_TEST("kernels.image_bits") {
                      });
     for (int shift = 1; shift <= rgui::gfx::kMaxReduceShift; shift++) {
         // Rows as long as a scan's: the widest cells take 256 pixels a step.
-        CheckImageKernel("countBits", [&](size_t n) { return packed(5 * n); }, [&](size_t n) { return 2 * ((5 * n + (size_t(1) << shift) - 1) >> shift); },
-                         [&](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-                             k.countBits(source, reinterpret_cast<uint16_t*>(target), 5 * n, shift);
-                         });
+        CheckImageKernel(
+            "countBits", [&](size_t n) { return packed(5 * n); },
+            [&](size_t n) { return 2 * ((5 * n + (size_t(1) << shift) - 1) >> shift); },
+            [&](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+                k.countBits(source, reinterpret_cast<uint16_t*>(target), 5 * n, shift);
+            });
     }
     for (const int bits : {1, 2, 4, 16}) {
-        CheckImageKernel("unpackSamples", [&](size_t n) { return (n * static_cast<size_t>(bits) + 7) / 8; }, [](size_t n) { return n; },
-                         [&](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) { k.unpackSamples(source, bits, target, n); });
+        CheckImageKernel(
+            "unpackSamples", [&](size_t n) { return (n * static_cast<size_t>(bits) + 7) / 8; },
+            [](size_t n) { return n; },
+            [&](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+                k.unpackSamples(source, bits, target, n);
+            });
     }
 }
 
 RGUI_TEST("kernels.image_sums") {
+    CheckImageKernel("meanOfFour", [](size_t n) { return 16 * n; }, [](size_t n) { return 4 * n; },
+                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+                         const uint32_t* const above = reinterpret_cast<const uint32_t*>(source);
+                         k.meanOfFour(above, above + 2 * n, reinterpret_cast<uint32_t*>(target), n);
+                     });
     CheckImageKernel("addPixels", [](size_t n) { return 4 * n; }, [](size_t n) { return 8 * n; },
                      [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
                          k.addPixels(reinterpret_cast<const uint32_t*>(source), reinterpret_cast<uint16_t*>(target), n);
                      });
     for (int shift = 1; shift <= rgui::gfx::kMaxReduceShift; shift++) {
-        for (const auto& variant : Variants<const ImageKernels*>("meanPixels", &rgui::gfx::kImageSse2, &rgui::gfx::kImageAvx2)) {
+        for (const auto& variant :
+             Variants<const ImageKernels*>("meanPixels", &rgui::gfx::kImageSse2, &rgui::gfx::kImageAvx2)) {
             Rng rng{77};
             for (size_t cells = 0; cells < 20; cells++) {
                 // Up to the largest sum: 2^shift rows of 255.
@@ -656,7 +668,9 @@ RGUI_TEST("kernels.image_sums") {
                 std::vector<uint32_t> got(cells + 1, 7), expect(cells + 1, 7);
                 variant.fn->meanPixels(sums.data(), got.data(), cells, shift);
                 rgui::gfx::kImageScalar.meanPixels(sums.data(), expect.data(), cells, shift);
-                if (got != expect) Report(variant.isa, static_cast<int>(cells), "meanPixels, shift " + std::to_string(shift));
+                if (got != expect) {
+                    Report(variant.isa, static_cast<int>(cells), "meanPixels, shift " + std::to_string(shift));
+                }
             }
         }
     }
@@ -665,31 +679,44 @@ RGUI_TEST("kernels.image_sums") {
 RGUI_TEST("kernels.image_samples") {
     const auto once = [](size_t n) { return n; };
     const auto four = [](size_t n) { return 4 * n; };
-    CheckImageKernel("grayToPixels", once, four, [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-        k.grayToPixels(source, reinterpret_cast<uint32_t*>(target), n);
-    });
+    CheckImageKernel("grayToPixels", once, four,
+                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+                         k.grayToPixels(source, reinterpret_cast<uint32_t*>(target), n);
+                     });
     CheckImageKernel("invertSamples", once, once,
-                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) { k.invertSamples(source, target, n); });
-    CheckImageKernel("doubleSamples", [](size_t n) { return (n + 1) / 2; }, once,
-                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) { k.doubleSamples(source, target, n); });
-    CheckImageKernel("interleaveInks", four, four, [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-        const uint8_t* const planes[4] = {source, source + n, source + 2 * n, source + 3 * n};
-        k.interleaveInks(planes, target, n);
-    });
+                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+                         k.invertSamples(source, target, n);
+                     });
+    CheckImageKernel(
+        "doubleSamples", [](size_t n) { return (n + 1) / 2; }, once,
+        [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+            k.doubleSamples(source, target, n);
+        });
+    CheckImageKernel("interleaveInks", four, four,
+                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+                         const uint8_t* const planes[4] = {source, source + n, source + 2 * n, source + 3 * n};
+                         k.interleaveInks(planes, target, n);
+                     });
     CheckImageKernel("invertedInks", [](size_t n) { return 5 * n; }, four,
                      [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
                          k.invertedInks(reinterpret_cast<const uint32_t*>(source), source + 4 * n, target, n);
                      });
-    CheckImageKernel("planesToPixels", [](size_t n) { return 3 * n; }, four, [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-        const uint8_t* const planes[3] = {source, source + n, source + 2 * n};
-        k.planesToPixels(planes, reinterpret_cast<uint32_t*>(target), n);
-    });
-    CheckImageKernel("pixelsToRgb", four, [](size_t n) { return 3 * n; }, [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-        k.pixelsToRgb(reinterpret_cast<const uint32_t*>(source), target, n);
-    });
+    CheckImageKernel(
+        "planesToPixels", [](size_t n) { return 3 * n; }, four,
+        [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+            const uint8_t* const planes[3] = {source, source + n, source + 2 * n};
+            k.planesToPixels(planes, reinterpret_cast<uint32_t*>(target), n);
+        });
+    CheckImageKernel(
+        "pixelsToRgb", four, [](size_t n) { return 3 * n; },
+        [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+            k.pixelsToRgb(reinterpret_cast<const uint32_t*>(source), target, n);
+        });
     for (const size_t distance : {1u, 2u, 3u, 4u, 8u}) {
         CheckImageKernel("addLeft", once, once,
-                         [&](const ImageKernels& k, const uint8_t*, uint8_t* target, size_t n, Rng) { k.addLeft(target, n, distance); });
+                         [&](const ImageKernels& k, const uint8_t*, uint8_t* target, size_t n, Rng) {
+                             k.addLeft(target, n, distance);
+                         });
     }
 }
 
@@ -708,15 +735,19 @@ RGUI_TEST("kernels.image_masks") {
     std::vector<uint32_t> colors(1 << 16), masks(1 << 16);
     Rng rng{99};
     for (uint32_t i = 0; i < colors.size(); i++) {
-        colors[i] = rgui::gfx::PackArgb(rng.Byte(), static_cast<uint8_t>(i), static_cast<uint8_t>(~i), static_cast<uint8_t>(i * 7));
+        colors[i] = rgui::gfx::PackArgb(rng.Byte(), static_cast<uint8_t>(i), static_cast<uint8_t>(~i),
+                                        static_cast<uint8_t>(i * 7));
         masks[i] = (rng.U32() & ~0xFFu) | i >> 8;
     }
-    for (const auto& variant : Variants<const ImageKernels*>("premultiply", &rgui::gfx::kImageSse2, &rgui::gfx::kImageAvx2)) {
+    for (const auto& variant :
+         Variants<const ImageKernels*>("premultiply", &rgui::gfx::kImageSse2, &rgui::gfx::kImageAvx2)) {
         std::vector<uint32_t> got = colors, expect = colors;
         variant.fn->premultiply(got.data(), masks.data(), got.size());
         rgui::gfx::kImageScalar.premultiply(expect.data(), masks.data(), expect.size());
         if (got != expect) Report(variant.isa, 0, "premultiply");
-        for (const uint32_t matte : {0u, 0xFFFFFFu, 0x7F01FEu, 0x123456u}) {
+        // Every value of a matte with them: all that a channel can meet.
+        for (uint32_t value = 0; value < 256; value++) {
+            const uint32_t matte = value | (value * 85 & 255) << 8 | (value ^ 255) << 16;
             got = expect = colors;
             variant.fn->premultiplyMatte(got.data() + 1, masks.data() + 1, matte, got.size() - 1);
             rgui::gfx::kImageScalar.premultiplyMatte(expect.data() + 1, masks.data() + 1, matte, expect.size() - 1);
@@ -728,8 +759,10 @@ RGUI_TEST("kernels.image_masks") {
         for (const auto& [flipColors, flipBlack] : {std::pair<uint8_t, uint8_t>{0, 0}, {255, 255}, {255, 0}}) {
             for (const size_t from : {0u, 1u, 65529u}) {
                 got = expect = colors;
-                variant.fn->multiplyInks(got.data() + from, blacks.data() + from, flipColors, flipBlack, got.size() - from);
-                rgui::gfx::kImageScalar.multiplyInks(expect.data() + from, blacks.data() + from, flipColors, flipBlack, expect.size() - from);
+                variant.fn->multiplyInks(got.data() + from, blacks.data() + from, flipColors, flipBlack,
+                                         got.size() - from);
+                rgui::gfx::kImageScalar.multiplyInks(expect.data() + from, blacks.data() + from, flipColors, flipBlack,
+                                                     expect.size() - from);
                 if (got != expect) Report(variant.isa, static_cast<int>(from), "multiplyInks");
             }
         }
@@ -802,8 +835,11 @@ RGUI_TEST("kernels.image_dequantize") {
     // Every level by every divisor of 8 bits, and by some of 16 at the ends.
     std::vector<uint16_t> divisors;
     for (int i = 0; i < 256; i++) divisors.push_back(static_cast<uint16_t>(i));
-    for (const int i : {257, 1000, 32767, 32768, 32769, 40000, 65534, 65535}) divisors.push_back(static_cast<uint16_t>(i));
-    for (const auto& variant : Variants<const ImageKernels*>("dequantize", &rgui::gfx::kImageSse2, &rgui::gfx::kImageAvx2)) {
+    for (const int i : {257, 1000, 32767, 32768, 32769, 40000, 65534, 65535}) {
+        divisors.push_back(static_cast<uint16_t>(i));
+    }
+    for (const auto& variant :
+         Variants<const ImageKernels*>("dequantize", &rgui::gfx::kImageSse2, &rgui::gfx::kImageAvx2)) {
         bool same = true;
         for (size_t first = 0; first < divisors.size(); first++) {
             uint16_t table[64];
@@ -822,7 +858,8 @@ RGUI_TEST("kernels.image_dequantize") {
 
 RGUI_TEST("kernels.image_blocks") {
     // Random blocks, and every value of each coefficient alone.
-    for (const auto& variant : Variants<const ImageKernels*>("reduceBlock", &rgui::gfx::kImageSse2, &rgui::gfx::kImageAvx2)) {
+    for (const auto& variant :
+         Variants<const ImageKernels*>("reduceBlock", &rgui::gfx::kImageSse2, &rgui::gfx::kImageAvx2)) {
         Rng rng{0xBF58476D1CE4E5B9ull};
         for (int testCase = 0; testCase < 4 * kCases; testCase++) {
             int16_t block[64];
@@ -869,7 +906,8 @@ RGUI_TEST("kernels.image_blocks") {
             for (int i = 0; i < side * side; i++) {
                 int sum = 0;
                 for (int j = 0; j < 1 << 2 * shift; j++) {
-                    sum += full[((i / side << shift) + (j >> shift)) * 8 + (i % side << shift) + (j & ((1 << shift) - 1))];
+                    sum +=
+                        full[((i / side << shift) + (j >> shift)) * 8 + (i % side << shift) + (j & ((1 << shift) - 1))];
                 }
                 most = std::max(most, std::abs(((sum + (1 << (2 * shift - 1))) >> 2 * shift) - means[i]));
             }

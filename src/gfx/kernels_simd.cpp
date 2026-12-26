@@ -3,13 +3,13 @@
 // AVX2 compiled for its functions alone, which ActiveKernels picks once.
 #include "gfx/kernels.h"
 
+#include "gfx/simd.h"
+
 #include <cstring>
 
-#include <immintrin.h>
-
-#define RGUI_AVX2 __attribute__((target("avx2")))
-
 namespace {
+
+using rgui::gfx::Mul255Words;
 
 // bilinear_row's channels are 16-bit: a column's vertical blend a_c y0 + p_c y1 is at most
 // 255 * 256 = 65,280, exact in a 16-bit lane. Biased by -32768 it is a signed word, so pmaddwd
@@ -82,14 +82,8 @@ RGUI_AVX2 inline __m256i BlendFour(const uint32_t* rowA, const uint32_t* rowB, c
     return _mm256_packs_epi32(r02, r13);
 }
 
-// blend_mask's arithmetic (kernels.h blend_solid) on channel words: mul255 of words stays within
-// 16 bits (t <= 65153, t + (t >> 8) <= 65407), 255 - sa is sa ^ 255, and s + d is kept to its low
-// byte as the reference keeps it.
-inline __m128i Mul255Words(__m128i a, __m128i b) {
-    const __m128i t = _mm_add_epi16(_mm_mullo_epi16(a, b), _mm_set1_epi16(128));
-    return _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8);
-}
-
+// blend_mask's arithmetic (kernels.h blend_solid) on channel words: 255 - sa is sa ^ 255, and s + d is kept to
+// its low byte as the reference keeps it.
 // Two pixels as words (b g r a b g r a) under their coverage on each pixel's four words.
 inline __m128i BlendWords(__m128i d, __m128i cov, __m128i color) {
     const __m128i s = Mul255Words(color, cov);
@@ -127,11 +121,6 @@ inline void BlendRow(uint32_t* d, const uint8_t* m, size_t w, __m128i color) {
         const __m128i px = _mm_cvtsi32_si128(static_cast<int>(d[i]));
         d[i] = static_cast<uint32_t>(_mm_cvtsi128_si32(BlendFour(px, _mm_cvtsi32_si128(m[i]), color)));
     }
-}
-
-RGUI_AVX2 inline __m256i Mul255Words(__m256i a, __m256i b) {
-    const __m256i t = _mm256_add_epi16(_mm256_mullo_epi16(a, b), _mm256_set1_epi16(128));
-    return _mm256_srli_epi16(_mm256_add_epi16(t, _mm256_srli_epi16(t, 8)), 8);
 }
 
 RGUI_AVX2 inline __m256i BlendWords(__m256i d, __m256i cov, __m256i color) {

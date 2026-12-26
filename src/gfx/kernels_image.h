@@ -7,6 +7,8 @@
 //
 // bitsToPixels: dst[i] = colors[bit i].
 // countBits: counts[i >> shift] += bit i, i below n, shift 1 to 6. Bits past n may be anything.
+// meanOfFour: channel c of dst[i] = (S + 2) >> 2, S the sum of c of above[2 i], above[2 i + 1], below[2 i] and
+//   below[2 i + 1].
 // addPixels: sums[4 i + c] += channel c of src[i], c from blue to alpha.
 // meanPixels: the mean of squares: channel c of dst[i] = (S + half) >> 2 shift, S the sum of
 //   sums[4 j + c] over the 2^shift columns j of cell i and half = 1 << (2 shift - 1); shift 1 to 6
@@ -29,8 +31,8 @@
 //   0xFF, for amounts of light stored as amounts of ink.
 // pixelsToRgb: dst[3 i] on = red, green, blue of src[i].
 // dequantize: out[i] = levels[i] * divisors[i], saturated to 16 bits, for the 64 coefficients of a JPEG's block.
-// reduceBlock: a JPEG's block of 8 x 8 dequantized coefficients, row by row, at 1/2^shift, shift 1 or 2: each sample the
-//   mean of a square of the inverse transform's, by weights of 15 bits down the columns (4 bits kept behind the point,
+// reduceBlock: a JPEG's block of 8 x 8 dequantized coefficients, row by row, at 1/2^shift, shift 1 or 2: each sample
+//   the mean of a square of the inverse transform's, by weights of 15 bits down the columns (4 bits kept behind the point,
 //   saturated to 16) and then along the rows, plus 128, clamped.
 // addLeft: row[i] += row[i - distance] (modulo 256), i from distance to size - 1 in order. In SSE2
 //   only: the sums run through the row, and wider registers gain nothing.
@@ -44,6 +46,7 @@ namespace rgui::gfx {
 struct ImageKernels {
     void (*bitsToPixels)(const uint8_t* bits, const uint32_t* colors, uint32_t* dst, size_t n);
     void (*countBits)(const uint8_t* bits, uint16_t* counts, size_t n, int shift);
+    void (*meanOfFour)(const uint32_t* above, const uint32_t* below, uint32_t* dst, size_t cells);
     void (*addPixels)(const uint32_t* src, uint16_t* sums, size_t n);
     void (*meanPixels)(const uint16_t* sums, uint32_t* dst, size_t cells, int shift);
     void (*grayToPixels)(const uint8_t* src, uint32_t* dst, size_t n);

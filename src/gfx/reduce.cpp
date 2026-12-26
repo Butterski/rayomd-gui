@@ -23,10 +23,11 @@ bool FillNext(Image& out, int& done, uint32_t pixel) {
 
 } // namespace
 
-Reducer::Reducer(int width, int height, int shift, Image& out) : out_(out), width_(width), shift_(shift), left_(height) {
+Reducer::Reducer(int width, int height, int shift, Image& out)
+    : out_(out), width_(width), shift_(shift), left_(height) {
     SizeFor(out, width, height, shift);
     if (shift > 0) {
-        room_.resize(static_cast<size_t>(width));
+        room_.resize((shift == 1 ? 2 : 1) * static_cast<size_t>(width));
         sums_.resize(4 * static_cast<size_t>(width));
     }
 }
@@ -35,6 +36,21 @@ void Reducer::Add(const uint32_t* row) {
     left_--;
     if (shift_ == 0) {
         if (row != Target()) std::copy_n(row, width_, Target());
+        done_++;
+        return;
+    }
+    if (shift_ == 1 && added_ + left_ > 0) {
+        // Two rows are reduced together, without sums; a last one alone as any other.
+        if (added_++ == 0) {
+            above_ = row;
+            return;
+        }
+        ActiveKernels().image.meanOfFour(above_, row, Target(), static_cast<size_t>(width_ / 2));
+        if (width_ % 2 == 1) {
+            const uint32_t column[2] = {above_[width_ - 1], row[width_ - 1]};
+            ActiveKernels().image.meanOfFour(column, column, Target() + width_ / 2, 1);
+        }
+        added_ = 0;
         done_++;
         return;
     }
@@ -70,6 +86,7 @@ void Reducer::Finish() {
 
 bool Reducer::FillRow(uint32_t pixel) {
     if (added_ == 0) return FillNext(out_, done_, pixel);
+    if (shift_ == 1) ActiveKernels().image.addPixels(above_, sums_.data(), static_cast<size_t>(width_));
     Finish();
     return true;
 }
@@ -79,6 +96,7 @@ BitReducer::BitReducer(int width, int height, int shift, const uint32_t* colors,
     SizeFor(out, width, height, shift);
     counts_.resize(static_cast<size_t>(out.width));
     const uint32_t pixels = 1u << 2 * shift;
+    if (out.pixels.size() <= pixels) return;
     mixed_.resize(pixels + 1);
     for (uint32_t ones = 0; ones <= pixels; ones++) mixed_[ones] = Mixed(ones, pixels);
 }
@@ -99,7 +117,7 @@ void BitReducer::Add(const uint8_t* bits) {
 }
 
 void BitReducer::Finish() {
-    const int side = 1 << shift_, whole = added_ == side ? width_ >> shift_ : 0;
+    const int side = 1 << shift_, whole = added_ == side && !mixed_.empty() ? width_ >> shift_ : 0;
     uint32_t* const target = out_.pixels.data() + static_cast<size_t>(done_) * static_cast<size_t>(out_.width);
     const uint16_t* const counts = counts_.data();
     const uint32_t* const mixed = mixed_.data();
