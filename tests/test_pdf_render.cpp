@@ -245,10 +245,8 @@ RGUI_TEST("pdf.render_shading") {
     CHECK(Near(At(image, 50, 15), {0, 255, 0}, 6));
     CHECK(Near(At(image, 10, 25), {255, 255, 255}));
     CHECK(Near(At(image, 90, 25), {0, 0, 0}));
-    // N 2 is drawn as N 1 and reported.
-    CHECK(Near(At(image, 50, 25), {128, 128, 128}, 4));
-    CHECK(Has(stats, "shading-exponent"));
-    CHECK_EQ(stats.unknown.size(), size_t(1));
+    CHECK(Near(At(image, 50, 25), {189, 189, 189}, 4));  // 1 - 0.508^2
+    CHECK(stats.unknown.empty());
 }
 
 RGUI_TEST("pdf.render_images") {
@@ -473,7 +471,7 @@ RGUI_TEST("pdf.render_malformed") {
     CHECK(Has(stats, "font:missing"));
     CHECK(Has(stats, "op:xyz"));
     CHECK(Has(stats, "op:d0"));
-    CHECK(Has(stats, "pattern"));
+    CHECK(Has(stats, "pattern:missing"));
     CHECK_EQ(std::count(stats.unknown.begin(), stats.unknown.end(), std::string("op:d0")), 1);
     // Unreadable content is a white page with the reason.
     RenderStats filtered;

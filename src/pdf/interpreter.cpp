@@ -43,7 +43,7 @@ Interpreter::Interpreter(const PdfFile& file, const RenderEnvironment& env, Rend
                          PageWork& work, const Matrix& base, uint64_t maskLimit, const Band* band)
     : file_(file), env_(env), stats_(stats), s_(scratch), canvas_(scratch.canvas), work_(work), maskLimit_(maskLimit),
       band_(band), fill_(band ? band->fill : nullptr) {
-    gs_.ctm = base;
+    gs_.ctm = base_ = base;
     gs_.fill.space = gs_.stroke.space = ColorSpace::Device(1).get();
 }
 
@@ -341,6 +341,7 @@ void Interpreter::ExtGState(const PdfValue& dict) {
 
 void Interpreter::SetColorSpace(Ink& ink, const PdfValue& name, const PdfValue& resources) {
     ink.space = SpaceOf(name, resources);
+    ink.pattern = nullptr;
     ink.paintable = ink.space && ink.space->Kind() != ColorSpace::Family::Pattern;
     if (!ink.paintable) return;
     double initial[ColorSpace::kMaxComponents];
@@ -354,6 +355,7 @@ void Interpreter::Mix(Ink& ink, const double* c) {
     if (ink.space->Kind() > ColorSpace::Family::Cmyk && !work_.Pay(ink.space->Cost())) return;
     ink.color = ink.space->Rgb(c);
     ink.paintable = ink.space->Marks();
+    ink.pattern = nullptr;
 }
 
 // g, rg and k, and their like: a colour in the device space of so many components.
@@ -364,13 +366,9 @@ void Interpreter::SetColor(Ink& ink, int components, const Operands& ops) {
     Mix(ink, c);
 }
 
-// sc, scn, SC, SCN: components of the current space; a pattern name is not drawn.
-void Interpreter::SetColorComponents(Ink& ink, const Operands& ops) {
-    if (!ops.empty() && ops.back().IsName()) {
-        stats_.AddUnknown("pattern");
-        ink.paintable = false;
-        return;
-    }
+// sc, scn, SC, SCN: components of the current space, or a pattern's name.
+void Interpreter::SetColorComponents(Ink& ink, const Operands& ops, const PdfValue& resources) {
+    if (!ops.empty() && ops.back().IsName()) return SetPattern(ink, ops.back().Name(), resources);
     double c[ColorSpace::kMaxComponents];
     if (!ink.space || ink.space->Kind() == ColorSpace::Family::Pattern ||
         !Numbers(ops, static_cast<size_t>(ink.space->Components()), c)) {
@@ -392,14 +390,14 @@ float Interpreter::DrawnWidth() const {
 // Strokes `path` (user space) with the current line.
 void Interpreter::Stroke(const gfx::Path& path) {
     const float width = std::exchange(gs_.line.width, DrawnWidth());
-    canvas_.StrokePath(path, gs_.ctm, gs_.line, gs_.stroke.Paint());
+    canvas_.StrokePath(path, gs_.ctm, gs_.line, PaintOf(gs_.stroke));
     gs_.line.width = width;
 }
 
 void Interpreter::Paint(bool close, bool fill, gfx::FillRule rule, bool stroke) {
     if (close) path_.Close();
     if (fill_ && (fill || stroke) && !open_.empty()) NotePath(stroke);
-    if (fill && gs_.fill.Paints()) canvas_.FillPath(path_, gs_.ctm, rule, gs_.fill.Paint());
+    if (fill && gs_.fill.Paints()) canvas_.FillPath(path_, gs_.ctm, rule, PaintOf(gs_.fill));
     if (stroke && gs_.stroke.Paints()) Stroke(path_);
     if (pendingClip_) Clip(path_, clipRule_);
     pendingClip_ = false;
@@ -555,15 +553,19 @@ void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, con
         if (bitmap && bitmap->width > 0 && bitmap->height > 0) {
             const int x0 = static_cast<int>(Floor(trm.e)) + bitmap->left;
             const int y0 = static_cast<int>(LRound(trm.f)) + bitmap->top;
-            canvas_.DrawMask(bitmap->alpha.data(), bitmap->width, {x0, y0, x0 + bitmap->width, y0 + bitmap->height},
-                             gs_.fill.Premultiplied());
+            const RectI place{x0, y0, x0 + bitmap->width, y0 + bitmap->height};
+            if (gs_.fill.pattern) {
+                canvas_.DrawMask(bitmap->alpha.data(), bitmap->width, place, PaintOf(gs_.fill));
+            } else {
+                canvas_.DrawMask(bitmap->alpha.data(), bitmap->width, place, gs_.fill.Premultiplied());
+            }
         }
         return;
     }
     stats_.glyphOutlines++;
     if (!source.GlyphPath(glyph, s_.glyphPath, &work_) || s_.glyphPath.Empty()) return;
     const Matrix toUser = source.UnitsToEm(glyph).Multiply(fontToText).Multiply(tm_);
-    if (fill) canvas_.FillPath(s_.glyphPath, toUser.Multiply(gs_.ctm), gfx::FillRule::NonZero, gs_.fill.Paint());
+    if (fill) canvas_.FillPath(s_.glyphPath, toUser.Multiply(gs_.ctm), gfx::FillRule::NonZero, PaintOf(gs_.fill));
     if (stroke) {
         s_.userPath = s_.glyphPath.Transformed(toUser);
         Stroke(s_.userPath);
@@ -788,15 +790,15 @@ void Interpreter::Operator(std::string_view op, const Operands& ops, const Conte
             }
             break;
         case 's':
-            if (Is(op, "sc") || Is(op, "scn")) return SetColorComponents(gs_.fill, ops);
+            if (Is(op, "sc") || Is(op, "scn")) return SetColorComponents(gs_.fill, ops, resources);
             if (Is(op, "s")) return Paint(true, false, gfx::FillRule::NonZero, true);
             if (Is(op, "sh")) {
-                if (ops.size() == 1 && ops[0].IsName()) Shade(Resource(resources, "Shading", ops[0].Name()), resources);
+                if (ops.size() == 1 && ops[0].IsName()) Shade(ops[0].Name(), resources);
                 return;
             }
             break;
         case 'S':
-            if (Is(op, "SC") || Is(op, "SCN")) return SetColorComponents(gs_.stroke, ops);
+            if (Is(op, "SC") || Is(op, "SCN")) return SetColorComponents(gs_.stroke, ops, resources);
             if (Is(op, "S")) return Paint(false, false, gfx::FillRule::NonZero, true);
             break;
         case 'm':

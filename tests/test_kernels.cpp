@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -943,6 +944,59 @@ RGUI_TEST("kernels.mul_row") {
             rgui_mul_row_by_alpha_scalar(want.Data(), out.Data(), alpha.data(), n);
             alphas[v].fn(out.Data(), out.Data(), reinterpret_cast<const uint32_t*>(p.Data()), n);
             if (!ok || !SameBytes(out, want)) Report(rows[v].isa, static_cast<int>(n), "length");
+        }
+    }
+}
+
+// ---- shade_line, shade_circles, shade_channels ----
+
+// A number of a gradient: of a usual size, tiny, huge, or none.
+float Slope(Rng& rng) {
+    const float part = static_cast<float>(rng.Range(-100000, 100000)) / 100000;
+    switch (rng.Below(12)) {
+    case 0: return part * 1e30f;
+    case 1: return part * 1e-30f;
+    case 2: return 0;
+    case 3: return rng.Below(8) ? part * 3e38f : std::numeric_limits<float>::quiet_NaN();
+    case 4: case 5: return part * 2000;
+    default: return part * 8;
+    }
+}
+
+RGUI_TEST("kernels.shade") {
+    using rgui::gfx::CirclesRow;
+    using LineFn = void (*)(uint32_t*, const uint32_t*, float, float, float, int, size_t);
+    using CirclesFn = void (*)(uint32_t*, const uint32_t*, float, const CirclesRow*, int, size_t);
+    using ChannelsFn = void (*)(uint32_t*, const float*, const float*, size_t);
+    const auto lines = Variants<LineFn>("kernels.shade", rgui_shade_line_sse2, rgui_shade_line_sse2);  // for both
+    const auto circles = Variants<CirclesFn>("kernels.shade", rgui_shade_circles_sse2, rgui_shade_circles_avx2);
+    const auto channels = Variants<ChannelsFn>("kernels.shade", rgui_shade_channels_sse2, rgui_shade_channels_avx2);
+    std::vector<uint32_t> steps(1026);
+    for (uint32_t i = 0; i < steps.size(); i++) steps[i] = i * 0x01000193u;
+    for (size_t v = 0; v < lines.size(); v++) {
+        Rng rng{0xA24BAED4963EE407ull};
+        for (int testCase = 0; testCase < 20 * kCases; testCase++) {
+            const size_t n = Length(rng, testCase);
+            const int x = rng.Range(0, 16000);
+            const float last = static_cast<float>(rng.Range(1, 1025)), scale = rng.Below(2) ? 100.0f : 1.0f;
+            const CirclesRow row{Slope(rng) * scale, Slope(rng), Slope(rng) * scale, Slope(rng), Slope(rng) * scale, Slope(rng),
+                                 rng.Below(2) ? 1.0f : -1.0f};
+            Buffer got(rng, n * 4, 4 * rng.Below(8));
+            Buffer want = got;
+            const auto pixels = [](Buffer& b) { return reinterpret_cast<uint32_t*>(b.Data()); };
+            rgui_shade_line_scalar(pixels(want), steps.data(), last, row.u, row.du, x, n);
+            lines[v].fn(pixels(got), steps.data(), last, row.u, row.du, x, n);
+            const bool line = SameBytes(got, want);
+            rgui_shade_circles_scalar(pixels(want), steps.data(), last, &row, x, n);
+            circles[v].fn(pixels(got), steps.data(), last, &row, x, n);
+            const bool circle = SameBytes(got, want);
+            const float from[3] = {row.u, row.v, row.w}, by[3] = {row.du, row.dv, row.dw};
+            rgui_shade_channels_scalar(pixels(want), from, by, n);
+            channels[v].fn(pixels(got), from, by, n);
+            if (!line || !circle || !SameBytes(got, want)) {
+                Report(lines[v].isa, testCase, !line ? "line" : !circle ? "circles" : "channels");
+                break;
+            }
         }
     }
 }

@@ -127,6 +127,8 @@ private:
         uint64_t held = 0;
         size_t have = 0;
         part.samples.resize(count);
+        float* const samples = part.samples.data();
+        const double* pair = decode.data();
         for (size_t i = 0; i < count; i++) {
             while (have < depth) {
                 held = held << 8 | *at++;
@@ -134,8 +136,9 @@ private:
             }
             have -= depth;
             const double sample = static_cast<double>(held >> have & ((uint64_t(1) << depth) - 1));
-            const double* const pair = &decode[2 * (i % part.outputs)];
-            part.samples[i] = static_cast<float>(Within(pair[0] + sample * (pair[1] - pair[0]) / most, -1e30, 1e30));
+            samples[i] = static_cast<float>(Within(pair[0] + sample * (pair[1] - pair[0]) / most, -1e30, 1e30));
+            pair += 2;
+            if (pair == decode.data() + decode.size()) pair = decode.data();
         }
         part.cost = static_cast<uint32_t>(20 + 20 * part.inputs + ((10 + part.outputs + part.outputs / 2) << part.inputs));
         return true;

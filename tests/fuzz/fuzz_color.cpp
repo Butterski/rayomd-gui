@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // The preview's functions, colour spaces and stream filters, in the objects of PdfOfObjects. Object 1 is
 // read as a stream, as a function of one to four inputs and as a colour space, whose colours must be
-// opaque and whose rows PixelRows turns into pixels at every depth.
+// opaque and whose rows PixelRows turns into pixels at every depth; as a shading it is placed twice and its
+// rows are drawn whole and in part.
 #include "harness.h"
 
 #include "pdf/colorspace.h"
 #include "pdf/filters.h"
 #include "pdf/function.h"
 #include "pdf/pixel_rows.h"
+#include "pdf/shading.h"
 
 #include <algorithm>
 #include <string>
@@ -42,6 +44,28 @@ int FuzzColor(const uint8_t* data, size_t size) {
         for (const auto& in : kInputs) {
             function->Eval(in, out);
             if (!std::all_of(out, out + function->Outputs(), [](double v) { return v - v == 0; })) Fail("a function's value");
+        }
+    }
+
+    // A shading's rows, its size a small page's.
+    work = fresh();
+    work.pixels = work.geometry = uint64_t(1) << 20;
+    const auto painted = pdf::ColorSpace::Read(*file, file->Get(object, "ColorSpace"), object, work, nullptr);
+    if (painted && painted->Components() > 0) {
+        const auto shading = pdf::Shading::Read(*file, object, *painted, nullptr, work, nullptr);
+        const gfx::RectI area{0, 0, 48, 48};
+        for (const gfx::Matrix& at : {gfx::Matrix{1, 0, 0, -1, 0, 48}, gfx::Matrix{3, 1, -2, 0.5, 20, -9}}) {
+            const auto shader = shading ? shading->Place(at, area, at.b != 0, work) : nullptr;
+            for (int y = area.y0; shader && y < area.y1; y++) {
+                uint32_t row[48];
+                shader->Row(y, 0, 48, row);
+                const bool whole = std::all_of(row, row + 48, [](uint32_t p) { return p >> 24 == 255; });
+                if (shader->Opaque() && !whole) Fail("an opaque shader's hole");
+                uint32_t part[17];
+                shader->Row(y, 20, 17, part);
+                if (!work.Stopped() && !std::equal(part, part + 17, row + 20)) Fail("a shader's row in parts");
+                if (!std::all_of(row, row + 48, [](uint32_t p) { return p == 0 || p >> 24 == 255; })) Fail("a shader's pixel");
+            }
         }
     }
 

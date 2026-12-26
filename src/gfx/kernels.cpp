@@ -2,6 +2,7 @@
 // The C++ references of the kernels (definitions in kernels.h) and their dispatch.
 #include "gfx/kernels.h"
 
+#include "common/exact_math.h"
 #include "gfx/surface.h"
 
 namespace {
@@ -21,6 +22,12 @@ inline uint32_t BlendPixel(uint32_t dst, uint32_t src, uint32_t cov) {
         out |= ((s + d) & 0xFF) << shift;
     }
     return out;
+}
+
+// `v` cut to [0, last], as an index; 0 for a NaN.
+inline int StepAt(float v, float last) {
+    v = v > 0 ? v : 0;
+    return static_cast<int>(v < last ? v : last);
 }
 
 // int32 arithmetic that wraps, as the vector code's does.
@@ -276,6 +283,29 @@ void rgui_mul_row_by_alpha_scalar(uint8_t* out, const uint8_t* a, const uint32_t
     for (size_t i = 0; i < n; i++) out[i] = static_cast<uint8_t>(Mul255(a[i], p[i] >> 24));
 }
 
+void rgui_shade_line_scalar(uint32_t* dst, const uint32_t* steps, float last, float from, float by, int x, size_t n) {
+    for (size_t i = 0; i < n; i++) dst[i] = steps[StepAt(from + by * static_cast<float>(x + static_cast<int>(i)), last)];
+}
+
+void rgui_shade_circles_scalar(uint32_t* dst, const uint32_t* steps, float last, const rgui::gfx::CirclesRow* row, int x,
+                               size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        const float at = static_cast<float>(x + static_cast<int>(i));
+        const float u = row->u + row->du * at, v = row->v + row->dv * at, w = row->w + row->dw * at;
+        // In doubles and rounded again it is the root in floats.
+        const float root = static_cast<float>(RayoMd::ExactMath::Sqrt(static_cast<double>(u * u + v * v)));
+        dst[i] = steps[StepAt(w + row->sign * root, last)];
+    }
+}
+
+void rgui_shade_channels_scalar(uint32_t* dst, const float* from, const float* by, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        const float at = static_cast<float>(i);
+        const auto channel = [&](int c) { return static_cast<uint8_t>(StepAt(from[c] + by[c] * at, 255)); };
+        dst[i] = rgui::gfx::PackArgb(255, channel(2), channel(1), channel(0));
+    }
+}
+
 } // extern "C"
 
 namespace rgui::gfx {
@@ -286,7 +316,8 @@ const Kernels& ScalarKernels() {
                                  rgui_transpose_pixels_scalar, rgui_reverse_pixels_scalar,
                                  rgui_blend_over_scalar,     rgui_rgb_to_bgra_scalar,  rgui_cmyk_to_bgra_scalar,
                                  rgui_span_over_scalar,      rgui_mul_row_scalar,      rgui_mul_row_by_scalar,
-                                 rgui_mul_row_by_alpha_scalar, kImageScalar, "scalar"};
+                                 rgui_mul_row_by_alpha_scalar, rgui_shade_line_scalar, rgui_shade_circles_scalar,
+                                 rgui_shade_channels_scalar, kImageScalar, "scalar"};
     return kernels;
 }
 
@@ -296,13 +327,15 @@ const Kernels& ActiveKernels() {
                               rgui_transpose_pixels_sse2, rgui_reverse_pixels_sse2,
                               rgui_blend_over_sse2,     rgui_rgb_to_bgra_sse2,  rgui_cmyk_to_bgra_sse2,
                               rgui_span_over_sse2,      rgui_mul_row_sse2,      rgui_mul_row_by_sse2,
-                              rgui_mul_row_by_alpha_sse2, kImageSse2, "sse2"};
+                              rgui_mul_row_by_alpha_sse2, rgui_shade_line_sse2, rgui_shade_circles_sse2,
+                              rgui_shade_channels_sse2, kImageSse2, "sse2"};
     static const Kernels avx2{rgui_accumulate_row_avx2, rgui_blend_solid_avx2,  rgui_blend_span_avx2,
                               rgui_ycc_to_bgra_avx2,    rgui_bilinear_row_avx2, rgui_blend_mask_avx2,
                               rgui_transpose_pixels_avx2, rgui_reverse_pixels_avx2,
                               rgui_blend_over_avx2,     rgui_rgb_to_bgra_avx2,  rgui_cmyk_to_bgra_avx2,
                               rgui_span_over_avx2,      rgui_mul_row_avx2,      rgui_mul_row_by_avx2,
-                              rgui_mul_row_by_alpha_avx2, kImageAvx2, "avx2"};
+                              rgui_mul_row_by_alpha_avx2, rgui_shade_line_sse2, rgui_shade_circles_avx2,
+                              rgui_shade_channels_avx2, kImageAvx2, "avx2"};
     // libgcc's check includes the OS saving the ymm state (OSXSAVE and XCR0).
     static const Kernels* const active = [] {
         __builtin_cpu_init();

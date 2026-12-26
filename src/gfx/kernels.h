@@ -42,12 +42,28 @@
 //   and the channel is (hi(4 p, keep) + hi(dark, .black) + 118) >> 8, every sum within 16 bits.
 // mul_row: out[i] = mul255(a[i], b[i]); mul_row_by: out[i] = mul255(a[i], k); mul_row_by_alpha: out[i] =
 //   mul255(a[i], the alpha of p[i]). out may be a.
+// shade_line, shade_circles: dst[i] = steps[v cut to [0, last], its fraction dropped; 0 for a NaN], `last`
+//   a whole number, v in floats, each operation rounded, with X = x + i:
+//   shade_line: v = from + by X (SSE2 alone: most of it is the look into the steps)
+//   shade_circles: v = (w + dw X) + sign sqrt((u + du X)^2 + (v + dv X)^2), the numbers of the CirclesRow.
+// shade_channels: the opaque pixel whose blue, green and red are from[c] + by[c] i in floats, cut to
+//   [0, 255], fractions dropped.
 #pragma once
 
 #include "gfx/kernels_image.h"
 
 #include <cstddef>
 #include <cstdint>
+
+namespace rgui::gfx {
+
+// A row of a gradient between two circles, one within the other (shade_circles).
+struct CirclesRow {
+    float u, du, v, dv, w, dw;
+    float sign;
+};
+
+} // namespace rgui::gfx
 
 extern "C" {
 
@@ -70,6 +86,10 @@ void rgui_cmyk_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n);
 void rgui_mul_row_scalar(uint8_t* out, const uint8_t* a, const uint8_t* b, size_t n);
 void rgui_mul_row_by_scalar(uint8_t* out, const uint8_t* a, uint8_t k, size_t n);
 void rgui_mul_row_by_alpha_scalar(uint8_t* out, const uint8_t* a, const uint32_t* p, size_t n);
+void rgui_shade_line_scalar(uint32_t* dst, const uint32_t* steps, float last, float from, float by, int x, size_t n);
+void rgui_shade_circles_scalar(uint32_t* dst, const uint32_t* steps, float last, const rgui::gfx::CirclesRow* row, int x,
+                               size_t n);
+void rgui_shade_channels_scalar(uint32_t* dst, const float* from, const float* by, size_t n);
 
 // The x86-64 assembly (gfx/x86_64/*.S): same signatures and results, any n including 0, any
 // pointer alignment. The avx2 variants need a CPU with AVX2.
@@ -81,8 +101,8 @@ void rgui_idct_islow_sse2(const int16_t* coefficients, uint8_t* out, size_t stri
 void rgui_ycc_to_bgra_sse2(const uint8_t* const* planes, uint32_t* dst, size_t n);
 void rgui_ycc_to_bgra_avx2(const uint8_t* const* planes, uint32_t* dst, size_t n);
 
-// The intrinsics (gfx/kernels_simd.cpp, gfx/kernels_color.cpp): same signatures and results, any n
-// including 0, any pointer alignment. The avx2 variants need a CPU with AVX2.
+// The intrinsics (gfx/kernels_simd.cpp, kernels_color.cpp, kernels_shade.cpp): same signatures and
+// results, any n including 0, any pointer alignment. The avx2 variants need a CPU with AVX2.
 void rgui_bilinear_row_sse2(const uint32_t* rowA, const uint32_t* rowB, uint32_t wy1, const int32_t* xs,
                             const uint32_t* ws, size_t n, uint32_t* dst);
 void rgui_bilinear_row_avx2(const uint32_t* rowA, const uint32_t* rowB, uint32_t wy1, const int32_t* xs,
@@ -113,6 +133,13 @@ void rgui_mul_row_by_sse2(uint8_t* out, const uint8_t* a, uint8_t k, size_t n);
 void rgui_mul_row_by_avx2(uint8_t* out, const uint8_t* a, uint8_t k, size_t n);
 void rgui_mul_row_by_alpha_sse2(uint8_t* out, const uint8_t* a, const uint32_t* p, size_t n);
 void rgui_mul_row_by_alpha_avx2(uint8_t* out, const uint8_t* a, const uint32_t* p, size_t n);
+void rgui_shade_line_sse2(uint32_t* dst, const uint32_t* steps, float last, float from, float by, int x, size_t n);
+void rgui_shade_circles_sse2(uint32_t* dst, const uint32_t* steps, float last, const rgui::gfx::CirclesRow* row, int x,
+                             size_t n);
+void rgui_shade_circles_avx2(uint32_t* dst, const uint32_t* steps, float last, const rgui::gfx::CirclesRow* row, int x,
+                             size_t n);
+void rgui_shade_channels_sse2(uint32_t* dst, const float* from, const float* by, size_t n);
+void rgui_shade_channels_avx2(uint32_t* dst, const float* from, const float* by, size_t n);
 
 } // extern "C"
 
@@ -162,8 +189,11 @@ struct Kernels {
     void (*mulRow)(uint8_t* out, const uint8_t* a, const uint8_t* b, size_t n);
     void (*mulRowBy)(uint8_t* out, const uint8_t* a, uint8_t k, size_t n);
     void (*mulRowByAlpha)(uint8_t* out, const uint8_t* a, const uint32_t* p, size_t n);
-    ImageKernels image;  // gfx/kernels_image.h
-    const char* isa;     // "scalar", "sse2" or "avx2"
+    void (*shadeLine)(uint32_t* dst, const uint32_t* steps, float last, float from, float by, int x, size_t n);
+    void (*shadeCircles)(uint32_t* dst, const uint32_t* steps, float last, const CirclesRow* row, int x, size_t n);
+    void (*shadeChannels)(uint32_t* dst, const float* from, const float* by, size_t n);
+    ImageKernels image;         // gfx/kernels_image.h
+    const char* isa;            // "scalar", "sse2" or "avx2"
 };
 
 // The fastest kernels this CPU runs, chosen once: avx2 when the CPU (and OS) support AVX2,

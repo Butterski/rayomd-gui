@@ -52,7 +52,7 @@ void Interpreter::DrawImage(const ImageSource& source) {
     const std::shared_ptr<const gfx::Image> image = DecodedImage(source, level);
     if (!image) return;
     if (stencil) {
-        canvas_.DrawStencil(*image, m, gs_.fill.Paint(), true);
+        canvas_.DrawStencil(*image, m, PaintOf(gs_.fill), true);
     } else {
         DrawSampled(image, m, gs_.fill.alpha);
     }
@@ -164,10 +164,11 @@ void Interpreter::DrawForm(const PdfValue& form, const PdfValue& entry, const Pd
     const size_t ignored = ignoredSaves_;
     floor_ = stack_.size();
     ignoredSaves_ = 0;
-    const Matrix tm = tm_, tlm = tlm_;
+    const Matrix tm = tm_, tlm = tlm_, base = base_;
     double m[6] = {1, 0, 0, 1, 0, 0};
     file_.Numbers(file_.Get(form, "Matrix"), m, 6);
     gs_.ctm = Matrix{m[0], m[1], m[2], m[3], m[4], m[5]}.Multiply(gs_.ctm);
+    base_ = gs_.ctm;
     PdfRect box;
     if (file_.Rect(file_.Get(form, "BBox"), box)) {
         gfx::Path clip;
@@ -192,165 +193,87 @@ void Interpreter::DrawForm(const PdfValue& form, const PdfValue& entry, const Pd
     PopClipsTo(gs_.clips);
     tm_ = tm;
     tlm_ = tlm;
+    base_ = base;
 }
 
-// ---- shadings ------------------------------------------------------------------------
+// ---- shadings and patterns -----------------------------------------------------------
 
-// A type-2 function at input x, as a colour.
-bool Interpreter::Exponential(const PdfValue& fn, double x, const ColorSpace& space, uint32_t& color) {
-    double n = 1;
-    file_.Number(file_.Get(fn, "N"), n);
-    if (n != 1) stats_.AddUnknown("shading-exponent");
-    const int comps = space.Components();
-    double c0[ColorSpace::kMaxComponents] = {}, c1[ColorSpace::kMaxComponents];
-    std::fill(c1, c1 + comps, 1.0);
-    const auto& a0 = file_.Get(fn, "C0").Array();
-    const auto& a1 = file_.Get(fn, "C1").Array();
-    if ((!a0.empty() && a0.size() != static_cast<size_t>(comps)) || (!a1.empty() && a1.size() != static_cast<size_t>(comps))) {
-        stats_.AddUnknown("shading:function");
-        return false;
-    }
-    for (size_t i = 0; i < a0.size(); i++) file_.Number(a0[i], c0[i]);
-    for (size_t i = 0; i < a1.size(); i++) file_.Number(a1[i], c1[i]);
-    double d0 = 0, d1 = 1;
-    const auto& domain = file_.Get(fn, "Domain").Array();
-    if (domain.size() == 2) {
-        file_.Number(domain[0], d0);
-        file_.Number(domain[1], d1);
-    }
-    x = std::clamp(x, std::min(d0, d1), std::max(d0, d1));
-    double c[ColorSpace::kMaxComponents];
-    for (int i = 0; i < comps; i++) c[i] = c0[i] + x * (c1[i] - c0[i]);
-    color = space.Rgb(c);
-    return true;
-}
-
-// Stops of `fn` (type 2, or type 3 of type-2 functions) at function inputs.
-bool Interpreter::FunctionStops(const PdfValue& fn, double t0, double t1, const ColorSpace& space, std::vector<Stop>& stops) {
-    const int64_t type = file_.Get(fn, "FunctionType").Int(-1);
-    Stop a{}, b{};
-    if (type == 2) {
-        a.x = t0;
-        b.x = t1;
-        if (!Exponential(fn, t0, space, a.color) || !Exponential(fn, t1, space, b.color)) return false;
-        stops.push_back(a);
-        stops.push_back(b);
-        return true;
-    }
-    if (type != 3) {
-        stats_.AddUnknown("shading:function");
-        return false;
-    }
-    const auto& functions = file_.Get(fn, "Functions").Array();
-    const auto& bounds = file_.Get(fn, "Bounds").Array();
-    const auto& encode = file_.Get(fn, "Encode").Array();
-    const auto& domain = file_.Get(fn, "Domain").Array();
-    const size_t k = functions.size();
-    double d0 = 0, d1 = 1;
-    if (k == 0 || k > 256 || bounds.size() != k - 1 || encode.size() != 2 * k || domain.size() != 2 ||
-        !file_.Number(domain[0], d0) || !file_.Number(domain[1], d1) || !(d1 > d0)) {
-        stats_.AddUnknown("shading:function");
-        return false;
-    }
-    for (size_t i = 0; i < k; i++) {
-        double lo = d0, hi = d1, e0 = 0, e1 = 1;
-        if (i > 0) file_.Number(bounds[i - 1], lo);
-        if (i + 1 < k) file_.Number(bounds[i], hi);
-        file_.Number(encode[2 * i], e0);
-        file_.Number(encode[2 * i + 1], e1);
-        const PdfValue& sub = file_.Resolve(functions[i]);
-        if (file_.Get(sub, "FunctionType").Int(-1) != 2) {
-            stats_.AddUnknown("shading:function");
-            return false;
-        }
-        a.x = lo;
-        b.x = hi;
-        if (!Exponential(sub, e0, space, a.color) || !Exponential(sub, e1, space, b.color)) return false;
-        stops.push_back(a);
-        stops.push_back(b);
-    }
-    return true;
-}
-
-void Interpreter::Shade(const PdfValue& shading, const PdfValue& resources) {
-    // It fills the clip: anywhere, for a band's index.
-    if (fill_) NoteRows(-kInfinity, kInfinity);
-    if (!shading.IsDict()) {
+// The shading `entry` is or refers to, read once a page; nullptr, and noted, for none that can be drawn.
+const Shading* Interpreter::ShadingOf(const PdfValue* entry, const PdfValue& resources) {
+    const PdfValue* const dict = entry ? &file_.Resolve(*entry) : nullptr;
+    if (!dict || !dict->IsDict()) {
         stats_.AddUnknown("shading:missing");
+        return nullptr;
+    }
+    const auto found = shadings_.find(dict);
+    if (found != shadings_.end()) return found->second.get();
+    std::unique_ptr<const Shading> shading;
+    const ColorSpace* const space = SpaceOf(file_.Get(*dict, "ColorSpace"), resources);
+    if (space && space->Components() > 0 && space->Kind() != ColorSpace::Family::Pattern) {
+        std::string reason;
+        shading = Shading::Read(file_, *entry, *space, env_.streams, work_, &reason);
+        if (!shading) stats_.AddUnknown(reason);
+    }
+    return shadings_.emplace(dict, std::move(shading)).first->second.get();
+}
+
+// sh: the shading over all of the clip.
+void Interpreter::Shade(std::string_view name, const PdfValue& resources) {
+    if (fill_) NoteRows(-kInfinity, kInfinity);  // anywhere, for a band's index
+    const PdfValue* entry = nullptr;
+    Resource(resources, "Shading", name, &entry);
+    const Shading* const shading = ShadingOf(entry, resources);
+    if (!shading || gs_.fill.alpha == 0) return;
+    const std::unique_ptr<gfx::Shader> shader = shading->Place(gs_.ctm, canvas_.ClipBounds(), false, work_);
+    if (shader) canvas_.FillClip(gfx::Paint::Shaded(*shader, gs_.fill.alpha));
+}
+
+// The pattern `name` as the ink. It lies in the space of the content that names it, whatever the CTM is.
+void Interpreter::SetPattern(Ink& ink, std::string_view name, const PdfValue& resources) {
+    ink.paintable = false;
+    ink.pattern = nullptr;
+    const PdfValue& dict = Resource(resources, "Pattern", name);
+    if (file_.Get(dict, "PatternType").Int(0) != 2) {
+        stats_.AddUnknown(dict.IsDict() ? "pattern:tiling" : "pattern:missing");
         return;
     }
-    const int64_t type = file_.Get(shading, "ShadingType").Int(0);
-    if (type != 2) {
-        stats_.AddUnknown("shading:" + std::to_string(type));
-        return;
+    if (!Finite(base_.a + base_.b + base_.c + base_.d + base_.e + base_.f)) return;
+    const PatternKey key{&dict, base_.a, base_.b, base_.c, base_.d, base_.e, base_.f};
+    auto found = patterns_.find(key);
+    if (found == patterns_.end()) {
+        constexpr uint64_t kUnits = 2000;  // for the room it takes, too
+        if (!work_.Pay(kUnits)) return;
+        double m[6] = {1, 0, 0, 1, 0, 0};
+        file_.Numbers(file_.Get(dict, "Matrix"), m, 6);
+        PlacedPattern pattern;
+        pattern.shading = ShadingOf(dict.Find("Shading"), resources);
+        pattern.toDevice = Matrix{m[0], m[1], m[2], m[3], m[4], m[5]}.Multiply(base_);
+        found = patterns_.emplace(key, std::move(pattern)).first;
     }
-    if (gs_.fill.alpha == 0) return;
-    const auto& coords = file_.Get(shading, "Coords").Array();
-    double c[4];
-    if (coords.size() != 4) {
-        stats_.AddUnknown("shading:coords");
-        return;
-    }
-    for (int i = 0; i < 4; i++) {
-        if (!file_.Number(coords[static_cast<size_t>(i)], c[i]) || !Finite(c[i])) {
-            stats_.AddUnknown("shading:coords");
-            return;
+    if (!found->second.shading) return;
+    ink.pattern = &found->second;
+    ink.paintable = true;
+}
+
+// The pattern's shader for the whole surface; nullptr when it paints nothing.
+const gfx::Shader* Interpreter::ShaderOf(PlacedPattern& pattern) {
+    if (pattern.placed) return pattern.shader.get();
+    const gfx::Surface& target = canvas_.Target();
+    const int top = canvas_.TargetTop();
+    pattern.shader = pattern.shading->Place(pattern.toDevice, {0, top, target.width, top + target.height}, true, work_);
+    pattern.placed = true;
+    const size_t bytes = pattern.shader ? pattern.shader->Bytes() : 0;
+    if (bytes > 0 && heldShaderBytes_ + bytes > RenderLimits::kHeldShaderBytes) {
+        // The others are made again, and paid again, when they are painted with again.
+        for (auto& [key, other] : patterns_) {
+            if (&other == &pattern) continue;
+            other.shader.reset();
+            other.placed = false;
         }
+        heldShaderBytes_ = 0;
     }
-    const ColorSpace* const space = SpaceOf(file_.Get(shading, "ColorSpace"), resources);
-    if (!space || space->Kind() == ColorSpace::Family::Pattern) return;
-    double t0 = 0, t1 = 1;
-    const auto& domain = file_.Get(shading, "Domain").Array();
-    if (domain.size() == 2) {
-        file_.Number(domain[0], t0);
-        file_.Number(domain[1], t1);
-    }
-    if (!(t1 != t0) || !Finite(t0) || !Finite(t1)) return;
-    const PdfValue& fn = file_.Get(shading, "Function");
-    if (!fn.IsDict()) {
-        stats_.AddUnknown("shading:function");
-        return;
-    }
-    std::vector<Stop> stops;
-    if (!FunctionStops(fn, t0, t1, *space, stops)) return;
-    auto gradient = std::make_shared<gfx::LinearGradient>();
-    gradient->p0 = {ToFloat(c[0]), ToFloat(c[1])};
-    gradient->p1 = {ToFloat(c[2]), ToFloat(c[3])};
-    const auto& extend = file_.Get(shading, "Extend").Array();
-    gradient->extendStart = extend.size() == 2 && file_.Resolve(extend[0]).Bool(false);
-    gradient->extendEnd = extend.size() == 2 && file_.Resolve(extend[1]).Bool(false);
-    gradient->alpha = gs_.fill.alpha;
-    float last = 0;
-    for (const Stop& stop : stops) {
-        double offset = (stop.x - t0) / (t1 - t0);
-        if (!Finite(offset)) offset = 0;
-        const float o = std::max(last, static_cast<float>(std::clamp(offset, 0.0, 1.0)));
-        last = o;
-        gradient->stops.push_back({o, static_cast<uint8_t>(stop.color >> 16), static_cast<uint8_t>(stop.color >> 8),
-                                   static_cast<uint8_t>(stop.color)});
-    }
-    // The region: the clip's bounds, brought back to user space.
-    Matrix inverse;
-    if (!gs_.ctm.Invert(inverse)) return;
-    const RectI clip = canvas_.ClipBounds();
-    if (clip.Empty()) return;
-    const double xs[4] = {static_cast<double>(clip.x0), static_cast<double>(clip.x1), static_cast<double>(clip.x1),
-                          static_cast<double>(clip.x0)};
-    const double ys[4] = {static_cast<double>(clip.y0), static_cast<double>(clip.y0), static_cast<double>(clip.y1),
-                          static_cast<double>(clip.y1)};
-    gfx::Path& region = s_.region;
-    region.Clear();
-    for (int i = 0; i < 4; i++) {
-        double x = 0, y = 0;
-        inverse.Apply(xs[i], ys[i], x, y);
-        if (i == 0) {
-            region.MoveTo(ToFloat(x), ToFloat(y));
-        } else {
-            region.LineTo(ToFloat(x), ToFloat(y));
-        }
-    }
-    region.Close();
-    canvas_.FillPath(region, gs_.ctm, gfx::FillRule::NonZero, gfx::Paint::Gradient(std::move(gradient)));
+    heldShaderBytes_ += bytes;
+    return pattern.shader.get();
 }
 
 } // namespace rgui::pdf

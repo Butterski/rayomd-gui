@@ -13,7 +13,8 @@ list(APPEND RGUI_TEST_SOURCES
     test_pdf_images.cpp
     test_pdf_limits.cpp
     test_pdf_reader.cpp
-    test_pdf_render.cpp)
+    test_pdf_render.cpp
+    test_pdf_shading.cpp)
 
 # The JPEG decoder against libjpeg-turbo's djpeg.
 find_program(RGUI_DJPEG_PROGRAM djpeg)

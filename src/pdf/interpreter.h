@@ -10,32 +10,44 @@
 #include "pdf/content.h"
 #include "pdf/pagework.h"
 #include "pdf/renderer.h"
+#include "pdf/shading.h"
 #include "text/glyphcache.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
 namespace rgui::pdf {
 
+// A shading pattern where the content that names it puts it.
+struct PlacedPattern {
+    const Shading* shading = nullptr;
+    gfx::Matrix toDevice;
+    std::unique_ptr<gfx::Shader> shader;  // made when it is first painted with
+    bool placed = false;                  // `shader` is there, or there is nothing to paint
+};
+
 // What a path or text is filled or stroked with.
 struct Ink {
     const ColorSpace* space = nullptr;  // held by the interpreter
+    PlacedPattern* pattern = nullptr;   // held there too; in place of the colour
     uint32_t color = 0xFF000000u;       // 0xFFRRGGBB
     uint8_t alpha = 255;
-    bool paintable = true;              // false: a colour that is not drawn (a pattern)
+    bool paintable = true;              // false: a colour that is not drawn
 
     bool Paints() const { return paintable && alpha > 0; }
     uint32_t Premultiplied() const {
-        return gfx::Premultiply(static_cast<uint8_t>(color >> 16), static_cast<uint8_t>(color >> 8), static_cast<uint8_t>(color), alpha);
+        return gfx::Premultiply(static_cast<uint8_t>(color >> 16), static_cast<uint8_t>(color >> 8),
+                                static_cast<uint8_t>(color), alpha);
     }
-    gfx::Paint Paint() const { return gfx::Paint::Solid(Premultiplied()); }
 };
 
 struct GState {
@@ -75,7 +87,6 @@ struct Scratch {
     gfx::Canvas canvas;
     gfx::Path glyphPath;
     gfx::Path userPath;
-    gfx::Path region;
     std::list<SampledImage> sampled;  // most recently used first, at most kSampledBytes
     size_t sampledBytes = 0;
 };
@@ -113,12 +124,6 @@ private:
     using RectI = gfx::RectI;
     using Operands = std::vector<PdfValue>;
 
-    // A colour at an input of a shading's function.
-    struct Stop {
-        double x;
-        uint32_t color;
-    };
-
     // ---- the groups of a band's BandIndex
     bool Pass(ContentLexer& lexer, size_t at, size_t& next) const;
     void OpenGroup(size_t at);
@@ -148,7 +153,9 @@ private:
     void ExtGState(const PdfValue& dict);
     void SetColorSpace(Ink& ink, const PdfValue& name, const PdfValue& resources);
     void SetColor(Ink& ink, int components, const Operands& ops);
-    void SetColorComponents(Ink& ink, const Operands& ops);
+    void SetColorComponents(Ink& ink, const Operands& ops, const PdfValue& resources);
+    void SetPattern(Ink& ink, std::string_view name, const PdfValue& resources);
+    gfx::Paint PaintOf(const Ink& ink);
     void Mix(Ink& ink, const double* c);
 
     // ---- paths
@@ -187,9 +194,9 @@ private:
     void DrawSampled(const std::shared_ptr<const gfx::Image>& image, const Matrix& m, uint8_t opacity);
     bool OutsideClip(const Matrix& m) const;
     void DrawForm(const PdfValue& form, const PdfValue& entry, const PdfValue& resources, int depth);
-    bool Exponential(const PdfValue& fn, double x, const ColorSpace& space, uint32_t& color);
-    bool FunctionStops(const PdfValue& fn, double t0, double t1, const ColorSpace& space, std::vector<Stop>& stops);
-    void Shade(const PdfValue& shading, const PdfValue& resources);
+    const Shading* ShadingOf(const PdfValue* entry, const PdfValue& resources);
+    void Shade(std::string_view name, const PdfValue& resources);
+    const gfx::Shader* ShaderOf(PlacedPattern& pattern);
 
     void Operator(std::string_view op, const Operands& ops, const ContentLexer& lexer, const PdfValue& resources, int depth);
 
@@ -201,7 +208,9 @@ private:
     PageWork& work_;
     uint64_t maskLimit_;
     uint64_t heldImageBytes_ = 0;  // memoized images the image cache does not keep
+    uint64_t heldShaderBytes_ = 0;  // of patterns_
     GState gs_;
+    Matrix base_;               // the space patterns lie in: the page's, or that of the form being run
     std::vector<GState> stack_;
     size_t floor_ = 0;          // saves a Q may not restore past (the running form's)
     size_t ignoredSaves_ = 0;   // q beyond kMaxSaves, matched by Qs that do nothing
@@ -229,9 +238,19 @@ private:
     Matrix tlm_;
     std::unordered_map<const PdfValue*, std::shared_ptr<const PdfFont>> fonts_;
     std::unordered_map<const PdfValue*, std::shared_ptr<const ColorSpace>> spaces_;
+    std::unordered_map<const PdfValue*, std::unique_ptr<const Shading>> shadings_;
+    // By their dictionaries and base_.
+    using PatternKey = std::tuple<const PdfValue*, double, double, double, double, double, double>;
+    std::map<PatternKey, PlacedPattern> patterns_;
     // Decoded images by dictionary address with the level in its low bits (values are aligned).
     std::unordered_map<uintptr_t, std::shared_ptr<const gfx::Image>> images_;
 };
+
+inline gfx::Paint Interpreter::PaintOf(const Ink& ink) {
+    if (!ink.pattern) return gfx::Paint::Solid(ink.Premultiplied());
+    const gfx::Shader* const shader = ShaderOf(*ink.pattern);
+    return shader ? gfx::Paint::Shaded(*shader, ink.alpha) : gfx::Paint::Solid(0);
+}
 
 inline bool SameMatrix(const gfx::Matrix& x, const gfx::Matrix& y) {
     return x.a == y.a && x.b == y.b && x.c == y.c && x.d == y.d && x.e == y.e && x.f == y.f;

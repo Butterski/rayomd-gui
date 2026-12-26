@@ -9,6 +9,7 @@
 #include "gfx/canvas.h"
 #include "gfx/crc32.h"
 #include "gfx/kernels.h"
+#include "gfx/mesh.h"
 #include "gfx/path.h"
 #include "gfx/png_write.h"
 #include "gfx/raster.h"
@@ -486,51 +487,116 @@ RGUI_TEST("gfx.canvas_rect_and_mask") {
     CHECK(canvas.ClipBounds() == (RectI{0, 0, 16, 8}));
 }
 
-RGUI_TEST("gfx.canvas_gradient") {
-    Pixels px(128, 2, 0xFF102030u);
-    Canvas canvas(px.surface);
-    auto g = std::make_shared<LinearGradient>();
-    g->p0 = {10, 0};
-    g->p1 = {110, 0};
-    g->stops = {{0, 0, 0, 0}, {1, 255, 255, 255}};
-    g->extendStart = false;
-    g->extendEnd = false;
-    Path rect;
-    rect.AddRect(0, 0, 128, 1);
-    canvas.FillPath(rect, {}, FillRule::NonZero, Paint::Gradient(g));
-    CHECK_EQ(px.At(9, 0), 0xFF102030u);    // t < 0, not extended: unpainted
-    CHECK_EQ(px.At(10, 0), 0xFF010101u);   // t = 0.005
-    CHECK_EQ(px.At(59, 0), 0xFF7E7E7Eu);   // t = 0.495 -> 126
-    CHECK_EQ(px.At(109, 0), 0xFFFEFEFEu);  // t = 0.995
-    CHECK_EQ(px.At(110, 0), 0xFF102030u);  // t > 1, not extended
-    // Extended, three stops, half alpha, in a scaled space: x' = 2x.
-    g->extendStart = g->extendEnd = true;
-    g->stops = {{0, 255, 0, 0}, {0.5f, 0, 255, 0}, {1, 0, 0, 255}};
-    g->p0 = {5, 0};
-    g->p1 = {55, 0};  // device 10 .. 110
-    g->alpha = 128;
-    Path row1;
-    row1.AddRect(0, 1, 64, 1);
-    canvas.FillPath(row1, Matrix::Scale(2, 1), FillRule::NonZero, Paint::Gradient(g));
-    // x = 0: t clamped to 0, red at alpha 128 over 0xFF102030.
-    const uint32_t keep = 127;
-    auto over = [&](uint32_t r, uint32_t gg, uint32_t b) {
-        return PackArgb(255, static_cast<uint8_t>(Mul255(r, 128) + Mul255(0x10, keep)),
-                        static_cast<uint8_t>(Mul255(gg, 128) + Mul255(0x20, keep)),
-                        static_cast<uint8_t>(Mul255(b, 128) + Mul255(0x30, keep)));
-    };
-    CHECK_EQ(px.At(0, 1), over(255, 0, 0));
-    CHECK_EQ(px.At(120, 1), over(0, 0, 255));
-    // Device 60.5 / 2 = 30.25 user: t = 0.505 -> index 129 of 255: (0, 252, 3) between green and blue.
-    CHECK_EQ(px.At(60, 1), over(0, 252, 3));
-    // A gradient of no length paints nothing.
-    g->p1 = g->p0;
-    Pixels px2(4, 4, 0xFF000000u);
-    Canvas c2(px2.surface);
-    Path all;
-    all.AddRect(0, 0, 4, 4);
-    c2.FillPath(all, {}, FillRule::NonZero, Paint::Gradient(g));
-    CHECK_EQ(px2.At(1, 1), 0xFF000000u);
+// One colour everywhere, or the pixel's place in blue and green.
+class TestShader final : public rgui::gfx::Shader {
+public:
+    explicit TestShader(uint32_t color, bool places = false) : color_(color), places_(places) {}
+    void Row(int y, int x0, int n, uint32_t* out) const override {
+        for (int i = 0; i < n; i++) out[i] = places_ ? 0xFF000000u | static_cast<uint32_t>(y << 8 | (x0 + i)) : color_;
+    }
+    bool Opaque() const override { return places_ || color_ >> 24 == 255; }
+
+private:
+    uint32_t color_;
+    bool places_;
+};
+
+// A shader of one colour draws what the colour does, every way there is and under every clip.
+RGUI_TEST("gfx.canvas_shader") {
+    std::vector<uint8_t> glyph(12 * 10);
+    for (size_t i = 0; i < glyph.size(); ++i) glyph[i] = static_cast<uint8_t>(i * 29);
+    Image stencil;
+    stencil.width = 9;
+    stencil.height = 7;
+    for (uint32_t i = 0; i < 63; ++i) stencil.pixels.push_back((i * 37 & 255) << 24);
+    Path shape, round;
+    shape.AddRect(3.5f, 2.25f, 60, 21);
+    round.AddRoundRect(4.5f, 3, 70, 24, 6);
+    for (const uint32_t color : {0xFF90A0B0u, 0x60504030u, 0u}) {
+        const TestShader shader(color);
+        for (int clip = 0; clip < 4; ++clip) {
+            Pixels one(80, 30, 0xFF405060u), other(80, 30, 0xFF405060u);
+            for (int round2 = 0; round2 < 2; ++round2) {
+                Canvas canvas(round2 ? other.surface : one.surface);
+                const Paint paint = round2 ? Paint::Shaded(shader, 255) : Paint::Solid(color);
+                Path box;
+                box.AddRect(1.3f, 1.6f, 70, 26.2f);
+                if (clip & 1) canvas.PushClipPath(box, {}, FillRule::NonZero);
+                if (clip & 2) canvas.PushClipPath(round, {}, FillRule::NonZero);
+                canvas.FillPath(shape, {}, FillRule::NonZero, paint);
+                canvas.StrokePath(round, {}, {}, paint);
+                canvas.DrawMask(glyph.data(), 12, {60, 15, 72, 25}, paint);
+                canvas.DrawStencil(stencil, {30.5, 0, 0, 12.25, 3.5, 14.75}, paint, true);
+                canvas.PushClipRect({5, 4, 50, 9});
+                canvas.FillClip(paint);
+            }
+            CHECK(one.data == other.data);
+        }
+    }
+    // Its rows are asked for by the device's coordinates, in a band too; its alpha is coverage.
+    Pixels band(40, 10, 0xFFFFFFFFu);
+    Canvas canvas;
+    canvas.SetTarget(band.surface, 100);
+    const TestShader places(0, true);
+    canvas.PushClipRect({7, 95, 30, 105});
+    canvas.FillClip(Paint::Shaded(places, 255));
+    CHECK_EQ(band.At(7, 0), 0xFF006407u);
+    CHECK_EQ(band.At(29, 4), 0xFF00681Du);
+    CHECK_EQ(band.At(30, 4), 0xFFFFFFFFu);
+    CHECK_EQ(band.At(7, 5), 0xFFFFFFFFu);
+    canvas.PopClip();
+    const TestShader black(0xFF000000u);
+    canvas.FillClip(Paint::Shaded(black, 51));
+    CHECK_EQ(band.At(35, 9), 0xFFCCCCCCu);
+}
+
+// Triangles that share a side leave no pixel between them and draw none twice.
+RGUI_TEST("gfx.mesh") {
+    using rgui::gfx::MeshPainter;
+    using rgui::gfx::MeshPoint;
+    uint32_t state = 7;
+    const auto next = [&state] { return (state = state * 1103515245 + 12345) >> 8 & 0xFFFF; };
+    constexpr int kSide = 60, kCells = 6;
+    for (int round = 0; round < 200; ++round) {
+        MeshPoint at[kCells + 1][kCells + 1];
+        for (int j = 0; j <= kCells; ++j) {
+            for (int i = 0; i <= kCells; ++i) {
+                const bool edge = i == 0 || j == 0 || i == kCells || j == kCells;
+                at[j][i].x = 10.0 * i + (edge ? 0 : next() / 65536.0 * 4.8 - 2.4);
+                at[j][i].y = 10.0 * j + (edge ? 0 : next() / 65536.0 * 4.8 - 2.4);
+                at[j][i].c[0] = at[j][i].c[1] = at[j][i].c[2] = 1;
+            }
+        }
+        rgui::gfx::WorkBudget budget;
+        budget.pixels = 1000000;
+        std::vector<int> times(kSide * kSide, 0);
+        for (int j = 0; j < kCells; ++j) {
+            for (int i = 0; i < kCells; ++i) {
+                for (const bool lower : {false, true}) {
+                    std::vector<uint32_t> own(kSide * kSide, 0);
+                    MeshPainter(own.data(), {0, 0, kSide, kSide}, nullptr, 0, budget)
+                        .Triangle(lower ? at[j + 1][i + 1] : at[j][i], at[j][i + 1], at[j + 1][i]);
+                    for (size_t k = 0; k < own.size(); ++k) times[k] += own[k] != 0;
+                }
+            }
+        }
+        CHECK(std::all_of(times.begin(), times.end(), [](int n) { return n == 1; }));
+    }
+    // Colours from corner to corner, and places among steps.
+    std::vector<uint32_t> pixels(100, 0);
+    rgui::gfx::WorkBudget budget;
+    const MeshPoint a{0, 0, {0, 0, 0}}, b{10, 0, {100, 200, 0}}, c{0, 10, {0, 0, 250}};
+    MeshPainter(pixels.data(), {0, 0, 10, 10}, nullptr, 0, budget).Triangle(a, b, c);
+    CHECK_EQ(pixels[0], 0xFF0D0A05u);
+    CHECK_EQ(pixels[8], 0xFF0DAA55u);
+    CHECK_EQ(pixels[99], 0u);
+    const uint32_t steps[3] = {1, 2, 3};
+    const MeshPoint d{0, 0, {0, 0, 0}}, e{10, 0, {3, 0, 0}}, f{0, 10, {0, 0, 0}};
+    MeshPainter(pixels.data(), {0, 0, 10, 10}, steps, 2, budget).Triangle(d, e, f);
+    CHECK(pixels[0] == 1 && pixels[4] == 2 && pixels[8] == 3);
+    const MeshPoint nowhere{std::numeric_limits<double>::infinity(), 5, {}};
+    MeshPainter(pixels.data(), {0, 0, 10, 10}, steps, 2, budget).Triangle(d, nowhere, f);
+    CHECK_EQ(pixels[99], 0u);
 }
 
 RGUI_TEST("gfx.canvas_clip_path") {

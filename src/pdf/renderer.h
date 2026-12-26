@@ -5,8 +5,8 @@
 // What it draws: paths (fill, stroke, both; nonzero and even-odd), clips (W, W*), the line
 // state (w J j M d), colours in the spaces of pdf/colorspace.h, ExtGState /ca /CA /LW /LC /LJ /ML /D,
 // text in the fonts of pdf/fonts.h (render modes 0-3; 4-7 as 0-3), images (pdf/images.h), form
-// XObjects nested at most 16 deep, and axial shadings (ShadingType 2, FunctionType 2 or 3 of
-// type-2 functions). The pages of other programs' PDF files that the engine puts into a document
+// XObjects nested at most 16 deep, and shadings of every type (pdf/shading.h), by themselves and as
+// patterns. The pages of other programs' PDF files that the engine puts into a document
 // come as such forms, their streams compressed as they were (pdf/filters.h). Marked content and
 // compatibility sections are skipped. Whatever else a page uses is left out and named in
 // RenderStats::unknown.
@@ -35,8 +35,8 @@ namespace rgui::pdf {
 
 struct RenderStats {
     // What the page uses that the renderer does not draw, each once, in the order met:
-    // "op:<operator>", "font:<what>", "image:<reason>", "shading:<what>", "shading-exponent",
-    // "colorspace:<name>", "pattern", "filter:<name>", "contents", "form-depth", "operators",
+    // "op:<operator>", "font:<what>", "image:<reason>", "shading:<what>", "pattern:<what>",
+    // "colorspace:<name>", "filter:<name>", "contents", "form-depth", "operators",
     // "gs:<key>", "clip-depth"; and where the page's limits stopped it: "budget" (glyphs,
     // pixels, dashes or decoding), "geometry" (segments and outline points).
     std::vector<std::string> unknown;
@@ -106,6 +106,8 @@ struct RenderLimits {
     // Decoded images the page keeps for its later uses beyond those the image cache keeps;
     // past this, an image is decoded again (and paid again) at each use.
     static constexpr uint64_t kHeldImageBytes = uint64_t(64) << 20;
+    // Pixels of the meshes that patterns are, kept for later uses on the page.
+    static constexpr uint64_t kHeldShaderBytes = uint64_t(64) << 20;
     // Clips deeper than this, or clip masks past kMaskPerPagePixel times the page's pixels plus
     // kMaskBase bytes, are intersected into the top clip ("clip-depth"); a clip set again
     // before a q always is, so masks follow the q nesting (at most 64 deep), not the clip count.

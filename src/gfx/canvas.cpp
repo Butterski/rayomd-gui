@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The canvas (plan Phase 4 step 5): fills, gradients, strokes, images and masks under a stack of
+// The canvas (plan Phase 4 step 5): fills, strokes, images and masks under a stack of
 // rectangle and path clips. Every span is limited to the clip rectangle, which a path clip
 // shrinks to its mask's bounds, and its coverage is multiplied by the mask row where there is one.
 #include "gfx/canvas.h"
@@ -90,34 +90,6 @@ struct ColumnTable {
     std::vector<int32_t> xs;
     std::vector<uint32_t> ws;
 };
-
-// The gradient's colour at t in [0, 1], interpolated in RGB, then premultiplied.
-uint32_t GradientColor(const LinearGradient& g, double t) {
-    const std::vector<GradientStop>& s = g.stops;
-    const GradientStop* a = &s.front();
-    const GradientStop* b = &s.front();
-    if (t <= s.front().offset) {
-        b = a;
-    } else if (t >= s.back().offset) {
-        a = b = &s.back();
-    } else {
-        for (size_t i = 0; i + 1 < s.size(); ++i) {
-            if (t < s[i + 1].offset) {
-                a = &s[i];
-                b = &s[i + 1];
-                break;
-            }
-        }
-    }
-    const double span = static_cast<double>(b->offset) - a->offset;
-    const double f = span > 0 ? (t - a->offset) / span : 1.0;
-    auto mix = [f](uint8_t x, uint8_t y) {
-        const double v = x + (static_cast<double>(y) - x) * f;
-        const int i = static_cast<int>(v + 0.5);
-        return static_cast<uint8_t>(i < 0 ? 0 : (i > 255 ? 255 : i));
-    };
-    return Premultiply(mix(a->r, b->r), mix(a->g, b->g), mix(a->b, b->b), g.alpha);
-}
 
 // SSE2, the x86-64 baseline, 16 coverage bytes at a time.
 
@@ -224,7 +196,6 @@ struct Canvas::Impl {
     std::vector<uint8_t> cov;
     std::vector<uint32_t> src;
     std::vector<uint8_t> full;
-    uint32_t lut[256] = {};
     Path outline;
     Path unitSquare;
     ColumnTable columns;
@@ -385,8 +356,19 @@ struct Canvas::Impl {
         if (w > start) k.blendSpan(dst + start, s + start, c + start, static_cast<size_t>(w - start));
     }
 
+    // One row of `paint` under coverage c[0..w), which may be `cov`.
+    void PaintRow(int y, int x0, int w, const uint8_t* c, const Paint& paint) {
+        if (!paint.shader) return SolidRow(y, x0, w, c, paint.color);
+        if (paint.alpha != 255) {
+            k.mulRowBy(cov.data(), c, paint.alpha, static_cast<size_t>(w));
+            c = cov.data();
+        }
+        paint.shader->Row(y, x0, w, src.data());
+        SpanRow(y, x0, w, src.data(), c, paint.shader->Opaque());
+    }
+
     struct SolidSink;
-    struct GradientSink;
+    struct ShaderSink;
     struct ImageSink;
     struct StencilSink;
     struct SamplesSink;
@@ -409,48 +391,14 @@ struct Canvas::Impl::SolidSink final : SpanSink {
     bool Splittable() const override { return true; }
 };
 
-struct Canvas::Impl::GradientSink final : SpanSink {
+struct Canvas::Impl::ShaderSink final : SpanSink {
     Impl& c;
-    const LinearGradient& g;
-    Matrix inv;
-    double gx, gy, g2;
-    GradientSink(Impl& canvas, const LinearGradient& gradient, const Matrix& inverse)
-        : c(canvas), g(gradient), inv(inverse) {
-        gx = static_cast<double>(g.p1.x) - g.p0.x;
-        gy = static_cast<double>(g.p1.y) - g.p0.y;
-        g2 = gx * gx + gy * gy;
-    }
+    const Paint& paint;
+    ShaderSink(Impl& canvas, const Paint& with) : c(canvas), paint(with) {}
     void Span(int y, int x0, int w, const uint8_t* alpha) override {
-        const uint8_t* a = c.Masked(alpha, y, x0, w);
-        uint8_t* cov = c.cov.data();
-        if (a != cov) std::memcpy(cov, a, static_cast<size_t>(w));
-        uint32_t* src = c.src.data();
-        const double px = x0 + 0.5, py = y + 0.5;
-        const double ux = inv.a * px + inv.c * py + inv.e - g.p0.x;
-        const double uy = inv.b * px + inv.d * py + inv.f - g.p0.y;
-        const double t0 = (ux * gx + uy * gy) / g2;
-        const double dt = (inv.a * gx + inv.b * gy) / g2;
-        for (int i = 0; i < w; ++i) {
-            double t = t0 + dt * i;
-            if (!(t >= 0)) {
-                if (!g.extendStart) {
-                    cov[i] = 0;
-                    src[i] = 0;
-                    continue;
-                }
-                t = 0;
-            } else if (t > 1) {
-                if (!g.extendEnd) {
-                    cov[i] = 0;
-                    src[i] = 0;
-                    continue;
-                }
-                t = 1;
-            }
-            src[i] = c.lut[static_cast<int>(t * 255 + 0.5)];
-        }
-        c.SpanRow(y, x0, w, src, cov, g.alpha == 255);
+        c.PaintRow(y, x0, w, c.Masked(alpha, y, x0, w), paint);
     }
+    bool Splittable() const override { return true; }
 };
 
 namespace {
@@ -585,27 +533,27 @@ struct Canvas::Impl::ImageSink final : SpanSink {
     }
 
     void Span(int y, int x0, int w, const uint8_t* alpha) override {
-        const uint8_t* cov = Coverage(c, alpha, y, x0, w, opacity);
-        SampleSpan(image, inv, smooth, y, x0, w, cov, c.src.data(), c.columns, c.k);
-        c.SpanRow(y, x0, w, c.src.data(), cov, image.opaque && opacity == 255);
+        const uint8_t* covered = Coverage(c, alpha, y, x0, w, opacity);
+        SampleSpan(image, inv, smooth, y, x0, w, covered, c.src.data(), c.columns, c.k);
+        c.SpanRow(y, x0, w, c.src.data(), covered, image.opaque && opacity == 255);
     }
 };
 
-// A colour through the samples' alpha.
+// A paint through the samples' alpha.
 struct Canvas::Impl::StencilSink final : SpanSink {
     Impl& c;
     const Image& image;
     Matrix inv;  // device to image pixels
-    uint32_t color;
+    const Paint& paint;
     bool smooth;
-    StencilSink(Impl& canvas, const Image& img, const Matrix& inverse, uint32_t col, bool sm)
-        : c(canvas), image(img), inv(inverse), color(col), smooth(sm) {}
+    StencilSink(Impl& canvas, const Image& img, const Matrix& inverse, const Paint& with, bool sm)
+        : c(canvas), image(img), inv(inverse), paint(with), smooth(sm) {}
 
     void Span(int y, int x0, int w, const uint8_t* alpha) override {
-        const uint8_t* cov = c.Masked(alpha, y, x0, w);
+        const uint8_t* covered = c.Masked(alpha, y, x0, w);
         SampleSpan(image, inv, smooth, y, x0, w, nullptr, c.src.data(), c.columns, c.k);
-        c.k.mulRowByAlpha(c.cov.data(), cov, c.src.data(), static_cast<size_t>(w));
-        c.SolidRow(y, x0, w, c.cov.data(), color);
+        c.k.mulRowByAlpha(c.cov.data(), covered, c.src.data(), static_cast<size_t>(w));
+        c.PaintRow(y, x0, w, c.cov.data(), paint);
     }
 };
 
@@ -622,10 +570,9 @@ struct Canvas::Impl::SamplesSink final : SpanSink {
         if (y < s.rect.y0 || y >= s.rect.y1) return;
         const int a = std::max(x0, s.rect.x0), b = std::min(x0 + w, s.rect.x1);
         if (a >= b) return;
-        const uint8_t* cov = ImageSink::Coverage(c, alpha + (a - x0), y, a, b - a, opacity);
-        const uint32_t* src = s.pixels.data() + static_cast<size_t>(y - s.rect.y0) * static_cast<size_t>(s.rect.Width()) +
-                              static_cast<size_t>(a - s.rect.x0);
-        c.SpanRow(y, a, b - a, src, cov, s.opaque && opacity == 255);
+        const uint8_t* covered = ImageSink::Coverage(c, alpha + (a - x0), y, a, b - a, opacity);
+        const uint32_t* row = s.pixels.data() + static_cast<size_t>(y - s.rect.y0) * static_cast<size_t>(s.rect.Width());
+        c.SpanRow(y, a, b - a, row + (a - s.rect.x0), covered, s.opaque && opacity == 255);
     }
     bool Splittable() const override { return true; }
 };
@@ -693,24 +640,27 @@ void Canvas::FillRect(RectI rect, uint32_t color) {
     }
 }
 
+void Canvas::FillClip(const Paint& paint) {
+    Impl& c = *impl_;
+    const RectI r = c.Clip().rect;
+    if (!paint.shader) return FillRect(r, paint.color);
+    if (r.Empty()) return;
+    // Rows may take long, so they are paid, and the budget asked, one by one.
+    for (int y = r.y0; y < r.y1 && c.Spend(static_cast<uint64_t>(r.Width())); ++y) {
+        c.PaintRow(y, r.x0, r.Width(), c.Masked(c.full.data(), y, r.x0, r.Width()), paint);
+    }
+}
+
 void Canvas::FillPath(const Path& path, const Matrix& m, FillRule rule, const Paint& paint) {
     Impl& c = *impl_;
     if (c.Clip().rect.Empty() || path.Empty() || c.Stopped()) return;
-    if (paint.gradient) {
-        const LinearGradient& g = *paint.gradient;
-        Matrix inv;
-        if (g.stops.empty() || !m.Invert(inv)) return;
-        const double gx = static_cast<double>(g.p1.x) - g.p0.x, gy = static_cast<double>(g.p1.y) - g.p0.y;
-        if (!(gx * gx + gy * gy > 0)) return;
-        for (int i = 0; i < 256; ++i) c.lut[i] = GradientColor(g, i / 255.0);
-        c.raster.Reset(c.Clip().rect);
-        c.raster.AddPath(path, m);
-        Impl::GradientSink sink(c, g, inv);
+    c.raster.Reset(c.Clip().rect);
+    c.raster.AddPath(path, m);
+    if (paint.shader) {
+        Impl::ShaderSink sink(c, paint);
         c.raster.Sweep(rule, sink);
         return;
     }
-    c.raster.Reset(c.Clip().rect);
-    c.raster.AddPath(path, m);
     Impl::SolidSink sink(c, paint.color);
     c.raster.Sweep(rule, sink);
 }
@@ -766,13 +716,13 @@ void Canvas::DrawStencil(const Image& image, const Matrix& unitSquareToDevice, c
     Impl& c = *impl_;
     const RectI clip = c.Clip().rect;
     Matrix inv;
-    if (clip.Empty() || (paint.color >> 24) == 0 || !Complete(image) || c.Stopped() ||
+    if (clip.Empty() || (!paint.shader && (paint.color >> 24) == 0) || !Complete(image) || c.Stopped() ||
         !DeviceToImage(image, unitSquareToDevice, inv)) {
         return;
     }
     c.raster.Reset(clip);
     c.raster.AddPath(c.unitSquare, unitSquareToDevice);
-    Impl::StencilSink sink(c, image, inv, paint.color, smooth);
+    Impl::StencilSink sink(c, image, inv, paint, smooth);
     c.raster.Sweep(FillRule::NonZero, sink);
 }
 
@@ -827,6 +777,18 @@ void Canvas::DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t colo
     for (int y = r.y0; y < r.y1; ++y) {
         const uint8_t* row = first + static_cast<ptrdiff_t>(y - r.y0) * stride;
         c.k.blendSolid(c.Dst(y, r.x0), c.Masked(row, y, r.x0, r.Width()), static_cast<size_t>(r.Width()), color);
+    }
+}
+
+void Canvas::DrawMask(const uint8_t* alpha, int stride, RectI dst, const Paint& paint) {
+    if (!paint.shader) return DrawMask(alpha, stride, dst, paint.color);
+    Impl& c = *impl_;
+    const RectI r = dst.Intersect(c.Clip().rect);
+    if (alpha == nullptr || r.Empty() || !c.Spend(Impl::Area(r))) return;
+    const uint8_t* const first = alpha + static_cast<ptrdiff_t>(r.y0 - dst.y0) * stride + (r.x0 - dst.x0);
+    for (int y = r.y0; y < r.y1; ++y) {
+        const uint8_t* const row = first + static_cast<ptrdiff_t>(y - r.y0) * stride;
+        c.PaintRow(y, r.x0, r.Width(), c.Masked(row, y, r.x0, r.Width()), paint);
     }
 }
 

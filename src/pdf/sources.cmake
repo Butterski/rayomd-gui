@@ -30,6 +30,8 @@ list(APPEND RGUI_CORE_SOURCES
     pdf/pixel_rows.cpp
     pdf/reader.cpp
     pdf/renderer.cpp
+    pdf/shading.cpp
+    pdf/shading_mesh.cpp
     pdf/stream_rows.cpp
     pdf/syntax.cpp)
 

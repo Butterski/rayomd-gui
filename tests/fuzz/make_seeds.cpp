@@ -2,7 +2,7 @@
 // rgui-fuzz-seeds <source dir> <out dir>: the starting corpus of every harness, in
 // <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few
 // export variants), the font programs embedded in them plus two system fonts, the JPEG test
-// data and the JPEGs inside the PDFs, functions, colour spaces and images, fonts of PDF files, the bundled Omarchy
+// data and the JPEGs inside the PDFs, functions, colour spaces, shadings and images, fonts of PDF files, the bundled Omarchy
 // themes and the theme fixtures, an EPUB and a DOCX the engine builds, EPUB chapters and style sheets,
 // pictures of every type, fontconfig files, a settings file, Markdown for the editor's helpers, DOCX
 // bodies, the XKB keymaps and Compose fixture, formulas as Office Math and MathML, D-Bus messages built
@@ -321,6 +321,54 @@ void Images(const fs::path& source) {
     for (const char* name : {"cmyk.jpg", "gray-progressive.jpg", "420-restart-rows.jpg"}) {
         Write("image", name,
               image("/Width 157 /Height 113", "/Filter /DCTDecode", Read(source / "tests/data/jpeg" / name)));
+    }
+}
+
+// A shading of each type, alone and on a page, by itself and as a pattern.
+void Shadings() {
+    const auto stream = [](const std::string& entries, const std::string& data) {
+        return "<< " + entries + " /Length " + std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream";
+    };
+    const std::string ramp = " /ColorSpace /DeviceRGB /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0.5 1] /N 1.7 >> ";
+    const std::string mesh = " /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 48 0 48 0 1]";
+    std::string triangles, lattice, coons, tensor;
+    for (const char* const vertex : {"\0\x10\x10\x20", "\0\xF0\x20\x90", "\0\x40\xE0\xF0", "\1\xF0\xF0\x10", "\2\x90\x90\x80"}) {
+        triangles.append(vertex, 4);
+    }
+    for (int i = 0; i < 9; i++) lattice += {static_cast<char>(i % 3 * 100), static_cast<char>(i / 3 * 100), static_cast<char>(i * 25)};
+    const char around[] = "\x20\x20\x10\x50\x30\x90\x20\xD0\x50\xF0\x90\xB0\xD0\xD0\xF0\x90\xB0\x50\xD0\x20\x90\x10\x50\x30";
+    const char next[] = "\x50\xF0\x90\xB0\xD0\xF8\xF0\x90\xB0\x50\xD0\x20\x90\x10\x50\x30";
+    coons = std::string(1, '\0') + std::string(around, 24) + "\x10\x60\xA0\xF0" + "\2" + std::string(next, 16) + "\x40\xE0";
+    tensor = std::string(1, '\0') + std::string(around, 24) + "\x50\x50\x50\xA0\xA0\xA0\xA0\x50" + "\x10\x60\xA0\xF0";
+    const std::string shadings[] = {
+        "<< /ShadingType 1 /Matrix [40 5 -5 40 4 2] /ColorSpace /DeviceGray /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1] >> >>",
+        "<< /ShadingType 2 /Coords [5 5 40 20] /Extend [true false] /Background [0 1 0]" + ramp + ">>",
+        "<< /ShadingType 3 /Coords [20 20 2 24 24 20] /Extend [true true] /BBox [4 4 44 40]" + ramp + ">>",
+        "<< /ShadingType 3 /Coords [10 20 4 36 24 9] /Extend [false true]" + ramp + ">>",
+        stream("/ShadingType 4" + mesh, triangles),
+        stream("/ShadingType 5 /VerticesPerRow 3" + mesh, lattice),
+        stream("/ShadingType 6" + mesh, coons),
+        stream("/ShadingType 7" + mesh, tensor),
+        stream("/ShadingType 7" + mesh + " /Function << /FunctionType 2 /Domain [0 1] /N 2 >>", tensor),
+    };
+    int number = 0;
+    for (const std::string& shading : shadings) {
+        const std::string name = "shading-" + std::to_string(++number);
+        Write("color", name, shading);
+        const std::string content = "/S sh /Pattern cs /P scn 8 8 30 30 re f /Pattern CS /P SCN 3 w 0 0 m 48 48 l S";
+        const std::string bodies[] = {"<< /Pages 2 0 R >>", "<< /Kids [3 0 R] /Count 1 >>",
+                                      "<< /Type /Page /MediaBox [0 0 48 48] /Contents 4 0 R /Resources << /Shading << /S 5 0 R >> "
+                                      "/Pattern << /P << /PatternType 2 /Matrix [0.5 0 0 0.5 9 9] /Shading 5 0 R >> >> >> >>",
+                                      stream("", content), shading};
+        std::string pdf = "%PDF-1.7\n", table = "0000000000 65535 f \n";
+        for (int i = 0; i < 5; i++) {
+            char entry[32];
+            std::snprintf(entry, sizeof entry, "%010zu 00000 n \n", pdf.size());
+            table += entry;
+            pdf += std::to_string(i + 1) + " 0 obj\n" + bodies[i] + "\nendobj\n";
+        }
+        const std::string at = std::to_string(pdf.size());
+        Write("pdf", name + ".pdf", pdf + "xref\n0 6\n" + table + "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + at + "\n%%EOF\n");
     }
 }
 
@@ -724,6 +772,7 @@ int main(int argc, char** argv) {
     Ccitt();
     Jbig2();
     Jpx(source);
+    Shadings();
     Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");

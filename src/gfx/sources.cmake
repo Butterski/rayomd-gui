@@ -5,7 +5,9 @@ list(APPEND RGUI_CORE_SOURCES
     gfx/kernels.cpp
     gfx/kernels_color.cpp
     gfx/kernels_image.cpp
+    gfx/kernels_shade.cpp
     gfx/kernels_simd.cpp
+    gfx/mesh.cpp
     gfx/path.cpp
     gfx/png_write.cpp
     gfx/raster.cpp

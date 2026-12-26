@@ -6,6 +6,7 @@
 #include "gfx/geometry.h"
 #include "gfx/path.h"
 #include "gfx/raster.h"
+#include "gfx/shader.h"
 #include "gfx/stroke.h"
 #include "gfx/surface.h"
 
@@ -15,33 +16,14 @@
 
 namespace rgui::gfx {
 
-struct GradientStop {
-    float offset = 0;  // 0..1, ascending
-    uint8_t r = 0;
-    uint8_t g = 0;
-    uint8_t b = 0;
-};
-
-// An axial gradient in the space of the path it fills (before the path's matrix): a pixel takes
-// t = ((p - p0) . (p1 - p0)) / |p1 - p0|^2, p its centre mapped back through the inverse matrix.
-// Below 0 or above 1, t is clamped where extendStart / extendEnd is set and the pixel is left
-// unpainted where it is not. The colour is interpolated in RGB, then premultiplied with alpha.
-struct LinearGradient {
-    PointF p0;
-    PointF p1;
-    std::vector<GradientStop> stops;
-    bool extendStart = true;
-    bool extendEnd = true;
-    uint8_t alpha = 255;
-};
-
-// A solid premultiplied colour, or a gradient when `gradient` is set.
+// What an area is painted with: a premultiplied colour, or, where `shader` is set, its colours times `alpha`.
 struct Paint {
     uint32_t color = 0xFF000000u;
-    std::shared_ptr<const LinearGradient> gradient;
+    const Shader* shader = nullptr;
+    uint8_t alpha = 255;
 
-    static Paint Solid(uint32_t premultiplied) { return Paint{premultiplied, nullptr}; }
-    static Paint Gradient(std::shared_ptr<const LinearGradient> g) { return Paint{0, std::move(g)}; }
+    static Paint Solid(uint32_t premultiplied) { return Paint{premultiplied, nullptr, 255}; }
+    static Paint Shaded(const Shader& shader, uint8_t alpha) { return Paint{0, &shader, alpha}; }
 };
 
 // An image resampled for one placement on a surface: the device rectangle the image covers
@@ -70,6 +52,8 @@ public:
 
     // An opaque colour is stored; otherwise blended with full coverage.
     void FillRect(RectI rect, uint32_t color);
+    // All the clip lets through.
+    void FillClip(const Paint& paint);
     void FillPath(const Path& path, const Matrix& m, FillRule rule, const Paint& paint);
     void StrokePath(const Path& path, const Matrix& m, const StrokeStyle& style, const Paint& paint);
 
@@ -98,6 +82,7 @@ public:
     // An 8-bit coverage mask (glyphs, icons) in `color`: alpha row r starts at alpha + r * stride
     // and covers dst.y0 + r; dst's size is the mask's.
     void DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t color);
+    void DrawMask(const uint8_t* alpha, int stride, RectI dst, const Paint& paint);
 
     // Clips: a rectangle intersects the current clip; a path is rasterized into an 8-bit mask
     // over its bounds within the current clip, times any mask already there. A path that is an

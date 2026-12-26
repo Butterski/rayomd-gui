@@ -162,7 +162,7 @@ bool RenderRows(const PdfFile& file, int page, const PdfRect& box, int widthPx, 
     scratch.canvas.SetTarget(gfx::Surface{});
     // A page with unusually large paths, masks or outlines leaves no big buffers behind.
     scratch.canvas.Trim(kKeptScratchBytes);
-    for (gfx::Path* path : {&scratch.glyphPath, &scratch.userPath, &scratch.region}) {
+    for (gfx::Path* path : {&scratch.glyphPath, &scratch.userPath}) {
         if (path->Points().capacity() * sizeof(gfx::PointF) > kKeptScratchBytes) *path = gfx::Path();
     }
     st.geometry = RenderLimits::kGeometry - work.geometry;
