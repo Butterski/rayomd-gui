@@ -39,8 +39,10 @@ std::string Plain(std::string_view text) {
             space = true;
             continue;
         }
-        const bool object = out.size() >= doc::kObjectBytes && out.compare(out.size() - doc::kObjectBytes, doc::kObjectBytes, doc::kObject) == 0;
-        if (space && !out.empty() && !object) out += ' ';
+        const auto object = [&] {
+            return out.size() >= doc::kObjectBytes && out.compare(out.size() - doc::kObjectBytes, doc::kObjectBytes, doc::kObject) == 0;
+        };
+        if (space && !out.empty() && !object()) out += ' ';
         space = false;
         out += text[i];
     }
@@ -861,7 +863,7 @@ void PageEditor::Around(size_t at, size_t& begin, size_t& end) const {
 
 // Whether `text` between `before` and `after` on a line of text is certain to show as it is and to leave the
 // rest as it was, without reading the line as Markdown.
-bool Certain(std::string_view text, std::string_view before, std::string_view after) {
+static bool Certain(std::string_view text, std::string_view before, std::string_view after) {
     const auto syntax = [](std::string_view s) { return s.find_first_of("*_~`[]<>&\\$|") != std::string_view::npos; };
     if (std::none_of(text.begin(), text.end(), Punctuation)) {
         // Letters are, but for those that belong to a tag, a reference or an address, or stand at a delimiter,
@@ -880,7 +882,7 @@ bool Certain(std::string_view text, std::string_view before, std::string_view af
 
 // The same in inline code: nothing in it is syntax but its own marks, the space beside them, of which one at both
 // ends is none of the code's, and a cell's bar behind a backslash. In a <code> element all is syntax.
-bool CertainCode(std::string_view text, std::string_view before, std::string_view after) {
+static bool CertainCode(std::string_view text, std::string_view before, std::string_view after) {
     const size_t mark = before.rfind('`'), element = before.rfind("<code");
     if (element != std::string_view::npos && (mark == std::string_view::npos || mark < element)) return std::none_of(text.begin(), text.end(), Punctuation);
     if (text.find('`') != std::string_view::npos || before.empty() || after.empty()) return false;
@@ -2267,7 +2269,9 @@ void PageEditor::PasteBlocks(const Paragraph& p, std::string_view text) {
     };
     if (atStart && !p.empty) {
         // Above the paragraph, which goes on behind the last line of text, in that one's block if it has one.
-        const std::string lead = p.prefix.substr(0, prefix.quoteEnd) + std::string(prefix.list ? prefix.indent : 0, ' ');
+        // A last line that is an item takes the place of the paragraph's own marker: as deep in the text as that is here.
+        const size_t deep = open && lines.size() > 1 && lastPrefix.list ? lastPrefix.indent : 0;
+        const std::string lead = p.prefix.substr(0, prefix.quoteEnd) + std::string(prefix.list ? prefix.indent - std::min(prefix.indent, deep) : 0, ' ');
         std::string above;
         size_t caret = 0;
         if (open && lines.size() > 1) {

@@ -316,6 +316,8 @@ RGUI_TEST("app.pageedit.clipboard") {
     CHECK_EQ(Rig("a \x01 b").Paste("**x**").Markdown(), "a **x** b");
     CHECK_EQ(Rig("a\n\n\x01").Paste("one\ntwo").Markdown(), "a\n\none\n\ntwo");
     CHECK_EQ(Rig("a\x01" "b").Paste("one\ntwo").Markdown(), "aone\n\ntwob");
+    // The last item pasted is as deep as the one it takes the place of.
+    CHECK_EQ(Rig("a\n\n  - \x01" "b").Paste("1. x\n\n  - ").Markdown(), "a\n\n1. x\n\n  - b");
     CHECK_EQ(Rig("a\x01").Paste("- one\n- two\n").Markdown(), "a\n\n- one\n- two");
     CHECK_EQ(Rig("- a\n- \x01").Paste("- one\n- two").Markdown(), "- a\n- one\n  - two");
     CHECK_EQ(Rig("| a\x01 | b |\n|---|---|\n| c | d |").Paste("1|2\n3").Markdown(), "| a1\\|2<br>3 | b |\n|---|---|\n| c | d |");
