@@ -720,9 +720,8 @@ void Canvas::StrokePath(const Path& path, const Matrix& m, const StrokeStyle& st
     FillPath(c.outline, m, FillRule::NonZero, paint);
 }
 
-bool Canvas::CopiedImageRect(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, RectI& rect) {
-    if (!image.opaque || opacity != 255 || !Complete(image)) return false;
-    const Matrix& m = unitSquareToDevice;
+// Whether each pixel of `image` is one of the device, those in `rect`: at scale 1 and an integer translation.
+static bool WholePixels(const Image& image, const Matrix& m, RectI& rect) {
     if (!(m.b == 0 && m.c == 0 && m.a == image.width && m.d == image.height && m.e > -1e9 && m.e < 1e9 &&
           m.f > -1e9 && m.f < 1e9 && m.e == RayoMd::ExactMath::Floor(m.e) && m.f == RayoMd::ExactMath::Floor(m.f))) {
         return false;
@@ -732,21 +731,29 @@ bool Canvas::CopiedImageRect(const Image& image, const Matrix& unitSquareToDevic
     return true;
 }
 
+bool Canvas::CopiedImageRect(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, RectI& rect) {
+    if (!image.opaque || opacity != 255 || !Complete(image)) return false;
+    return WholePixels(image, unitSquareToDevice, rect);
+}
+
 void Canvas::DrawImage(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth) {
     Impl& c = *impl_;
     const RectI clip = c.Clip().rect;
     if (clip.Empty() || opacity == 0 || !Complete(image) || c.Stopped()) return;
     const Matrix& m = unitSquareToDevice;
-    // An opaque image at an integer translation and scale 1: rows copied as they are.
-    RectI copied;
-    if (CopiedImageRect(image, m, opacity, copied) && c.Clear(copied.Intersect(clip))) {
-        const RectI r = copied.Intersect(clip);
+    // At an integer translation and scale 1 its rows are the samples: copied as they are where nothing shows through.
+    RectI whole;
+    if (WholePixels(image, m, whole)) {
+        const RectI r = whole.Intersect(clip);
         if (r.Empty() || !c.Spend(Impl::Area(r))) return;
-        for (int y = r.y0; y < r.y1; ++y) {
-            std::memcpy(c.Dst(y, r.x0),
-                        image.pixels.data() + static_cast<size_t>(y - copied.y0) * image.width + (r.x0 - copied.x0),
-                        static_cast<size_t>(r.Width()) * sizeof(uint32_t));
+        const bool solid = image.opaque && opacity == 255;
+        const int width = r.Width();
+        const uint32_t* row = image.pixels.data() + static_cast<size_t>(r.y0 - whole.y0) * static_cast<size_t>(image.width) + (r.x0 - whole.x0);
+        if (solid && c.Clear(r)) {
+            for (int y = r.y0; y < r.y1; ++y, row += image.width) std::memcpy(c.Dst(y, r.x0), row, static_cast<size_t>(width) * sizeof(uint32_t));
+            return;
         }
+        for (int y = r.y0; y < r.y1; ++y, row += image.width) c.SpanRow(y, r.x0, width, row, c.Share(y, r, opacity, nullptr), solid);
         return;
     }
     Matrix inv;

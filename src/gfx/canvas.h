@@ -69,8 +69,8 @@ public:
     // The image fills the unit square mapped by `unitSquareToDevice`: the square's point (u, v)
     // is image pixel position (u * width, v * height), v = 0 at the image's first row. Each
     // covered pixel samples the image at its centre mapped back (bilinear with edge clamping when
-    // `smooth`, else nearest), times `opacity`. An opaque image at an integer translation and
-    // scale 1, with no clip mask, is copied row by row.
+    // `smooth`, else nearest), times `opacity`. At an integer translation and scale 1 the image's
+    // rows are blended as they are, an opaque one with no clip mask copied.
     void DrawImage(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth);
     // Where DrawImage copies `image` row by row when the clip has no mask: an opaque, complete
     // image at full opacity, scale 1 and an integer translation, its device rectangle in

@@ -774,7 +774,7 @@ RGUI_TEST("gfx.canvas_image") {
         Pixels fast(32, 16, 0xFF203040u), general(32, 16, 0xFF203040u);
         Canvas a(fast.surface), b(general.surface);
         a.DrawImage(image, at, 255, smooth);
-        b.PushClipPath(MaskRect(0, 0, 32, 16), {}, FillRule::NonZero);  // a mask: the general path
+        b.PushClipPath(MaskRect(0, 0, 32, 16), {}, FillRule::NonZero);  // a mask: blended, not copied
         b.DrawImage(image, at, 255, smooth);
         CHECK(fast.data == general.data);
         CHECK_EQ(fast.At(5, 3), image.pixels[0]);
@@ -931,6 +931,45 @@ RGUI_TEST("gfx.canvas_image_upright") {
         }
         CHECK(same);
         if (!same) break;
+    }
+}
+
+// An image at scale 1 on whole pixels is blended without being sampled: as its samples are, whatever its alpha, the opacity,
+// the clip and its mask.
+RGUI_TEST("gfx.canvas_image_whole_pixels") {
+    uint32_t state = 2463534242u;
+    const auto next = [&](int below) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return static_cast<int>(state % static_cast<uint32_t>(below));
+    };
+    for (int round = 0; round < 300; ++round) {
+        Image image;
+        image.width = 1 + next(40);
+        image.height = 1 + next(12);
+        image.opaque = next(3) == 0;
+        for (int i = 0; i < image.width * image.height; ++i) {
+            const uint8_t alpha = image.opaque ? 255 : static_cast<uint8_t>(next(3) == 0 ? next(256) : next(2) * 255);
+            image.pixels.push_back(Premultiply(static_cast<uint8_t>(next(256)), static_cast<uint8_t>(next(256)), static_cast<uint8_t>(next(256)), alpha));
+        }
+        const Matrix at{static_cast<double>(image.width), 0, 0, static_cast<double>(image.height), static_cast<double>(next(40) - 8), static_cast<double>(next(24) - 6)};
+        const uint8_t opacity = static_cast<uint8_t>(next(2) == 0 ? 255 : 1 + next(255));
+        const RectI clip{next(20), next(10), 20 + next(28), 10 + next(14)};
+        const int mask = next(3);  // of a shape, of a rectangle between pixels, none
+        Path circle, between;
+        circle.AddRoundRect(4, 1, 38, 21, 10);
+        between.AddRect(4.25f, 1.5f, 33.5f, 19.25f);
+        Pixels direct(48, 24, 0xFF405060u), sampled(48, 24, 0xFF405060u);
+        for (Pixels* const pixels : {&direct, &sampled}) {
+            Canvas canvas(pixels->surface);
+            canvas.PushClipRect(clip);
+            if (mask < 2) canvas.PushClipPath(mask == 0 ? circle : between, {}, FillRule::NonZero);
+            ImageSamples samples;
+            if (pixels == &direct) canvas.DrawImage(image, at, opacity, true);
+            else if (canvas.SampleImage(image, at, true, samples)) canvas.DrawSamples(samples, at, opacity);
+        }
+        CHECK(direct.data == sampled.data);
     }
 }
 
