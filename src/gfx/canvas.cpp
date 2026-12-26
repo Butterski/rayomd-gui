@@ -120,6 +120,19 @@ inline int RunEnd(const uint8_t* c, int i, int n, uint8_t v) {
     return i;
 }
 
+// Whether p[0..n) is nothing.
+inline bool Empty(const uint32_t* p, int n) {
+    int i = 0;
+    __m128i any = _mm_setzero_si128();
+    for (; i + 8 <= n; i += 8) {
+        any = _mm_or_si128(any, _mm_or_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i)),
+                                             _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 4))));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(any, _mm_setzero_si128())) != 0xFFFF) return false;
+    }
+    while (i < n && p[i] == 0) ++i;
+    return i == n;
+}
+
 // The coverage of a path that is an upright rectangle under `m`, over the pixels of `clip` it touches, as
 // the rasterizer gives it to the byte: false for any other path. `out.r` is empty when it covers none.
 bool UprightBox(const Path& path, const Matrix& m, const RectI& clip, Box& out) {
@@ -205,6 +218,17 @@ struct Canvas::Impl {
         bool fill;  // FillOver, else blended
     };
     std::vector<Run> runs;  // SolidRows'
+    struct LayerState {
+        Surface target;  // what it lies on
+        int top;
+        RectI bounds;
+        size_t clips;    // under its own
+        Layer kind;
+    };
+    std::vector<LayerState> layers;
+    std::vector<PixelVector> layerPixels;  // by depth, kept for the next; as wide as the surface
+    uint64_t layerHeld = 0;                // pixels of all in `layers`
+    std::vector<uint8_t> maskRow;
     const Kernels& k = ActiveKernels();
 
     Impl() {
@@ -370,6 +394,14 @@ struct Canvas::Impl {
         paint.shader->Row(y, x0, w, src.data());
         SpanRow(y, x0, w, src.data(), c, paint.shader->Opaque());
     }
+
+    // What a row of a layer takes beside its pixels, in pixels, from its start to its end.
+    static constexpr uint64_t kLayerRow = 64;
+
+    // Back to what the innermost layer lies on; its pixels stay in layerPixels until the next begins.
+    LayerState LeaveLayer();
+    // The coverage of row y of `r` by the clip, `opacity` and `mask`; full.data() where all of it is whole.
+    const uint8_t* Share(int y, const RectI& r, uint8_t opacity, const MaskPlane* mask);
 
     struct SolidSink;
     struct ShaderSink;
@@ -615,6 +647,10 @@ void Canvas::SetTarget(const Surface& target, int top) {
     c.clips.assign(1, ClipState());
     if (valid) c.clips.front().rect = {0, top, target.width, top + target.height};
     c.maskDepth = 0;
+    if (!c.layers.empty()) {
+        c.layers.clear();
+        c.layerHeld = 0;
+    }
     if (valid) c.Reserve(static_cast<size_t>(target.width));
 }
 
@@ -914,6 +950,136 @@ void Canvas::IntersectClipPath(const Path& path, const Matrix& m, FillRule rule)
     }
 }
 
+const RectI& Canvas::SurfaceBounds() const {
+    return impl_->clips.front().rect;
+}
+
+bool Canvas::BeginLayer(const RectI& bounds, Layer kind) {
+    Impl& c = *impl_;
+    const int width = c.target.width;
+    const RectI columns{0, 0, width, std::numeric_limits<int>::max()};
+    const RectI r = bounds.Intersect(kind == Layer::Mask ? columns : c.Clip().rect);
+    if (r.Empty() || c.layers.size() >= kMaxLayers) return false;
+    const uint64_t pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(r.Height());
+    const uint64_t room = 4 * Impl::Area(SurfaceBounds()) + (uint64_t(4) << 20);
+    if (c.layerHeld + pixels > room) return false;
+    if (!c.Spend(Impl::Area(r) + Impl::kLayerRow * static_cast<uint64_t>(r.Height()))) return false;
+    if (c.layerPixels.size() == c.layers.size()) c.layerPixels.emplace_back();
+    PixelVector& held = c.layerPixels[c.layers.size()];
+    held.resize(static_cast<size_t>(pixels));
+    const Surface layer{held.data(), width, r.Height(), width};
+    for (int y = r.y0; y < r.y1; ++y) {
+        uint32_t* const row = layer.Row(y - r.y0) + r.x0;
+        if (kind == Layer::OnBackdrop) {
+            std::memcpy(row, c.Dst(y, r.x0), static_cast<size_t>(r.Width()) * sizeof(uint32_t));
+        } else {
+            std::memset(row, 0, static_cast<size_t>(r.Width()) * sizeof(uint32_t));
+        }
+    }
+    c.layers.push_back({c.target, c.top, r, c.clips.size(), kind});
+    c.layerHeld += pixels;
+    c.target = layer;
+    c.top = r.y0;
+    ClipState clip;
+    clip.rect = r;
+    c.clips.push_back(clip);
+    return true;
+}
+
+Canvas::Impl::LayerState Canvas::Impl::LeaveLayer() {
+    const LayerState layer = layers.back();
+    layers.pop_back();
+    layerHeld -= static_cast<uint64_t>(target.width) * static_cast<uint64_t>(target.height);
+    // Clips left in it, then its own, which has a mask when one was set in place.
+    for (; clips.size() > layer.clips; clips.pop_back()) {
+        const int under = clips.size() > layer.clips + 1 ? clips[clips.size() - 2].mask : -1;
+        if (clips.back().mask != under) --maskDepth;
+    }
+    target = layer.target;
+    top = layer.top;
+    return layer;
+}
+
+const uint8_t* Canvas::Impl::Share(int y, const RectI& r, uint8_t opacity, const MaskPlane* mask) {
+    const int w = r.Width();
+    const size_t n = static_cast<size_t>(w);
+    const uint8_t* share = Masked(full.data(), y, r.x0, w);
+    if (opacity != 255) {
+        k.mulRowBy(cov.data(), share, opacity, n);
+        share = cov.data();
+    }
+    if (!mask) return share;
+    const RectI inside = r.Intersect(mask->bounds);
+    if (inside.Empty() || y < inside.y0 || y >= inside.y1) {
+        k.mulRowBy(cov.data(), share, mask->outside, n);
+        return cov.data();
+    }
+    const uint8_t* row = mask->alpha.data() + static_cast<ptrdiff_t>(y - mask->bounds.y0) * mask->bounds.Width() +
+                         (inside.x0 - mask->bounds.x0);
+    if (inside.Width() < w) {
+        maskRow.assign(n, mask->outside);
+        std::memcpy(maskRow.data() + (inside.x0 - r.x0), row, static_cast<size_t>(inside.Width()));
+        row = maskRow.data();
+    }
+    k.mulRow(cov.data(), share, row, n);
+    return cov.data();
+}
+
+void Canvas::EndLayer(BlendMode mode, uint8_t opacity, const MaskPlane* mask) {
+    Impl& c = *impl_;
+    if (c.layers.empty()) return;
+    const Surface pixels = c.target;
+    const Impl::LayerState layer = c.LeaveLayer();
+    const RectI& r = layer.bounds;
+    // The modes that take the channels together are in C++ alone.
+    if (!c.Spend((mode < BlendMode::Hue ? 2 : 8) * Impl::Area(r))) return;
+    const int w = r.Width();
+    const size_t n = static_cast<size_t>(w);
+    const BlendKernels& blend = *c.k.blend;
+    for (int y = r.y0; y < r.y1; ++y) {
+        const uint32_t* row = pixels.Row(y - r.y0) + r.x0;
+        if (layer.kind == Layer::Isolated && Empty(row, w)) continue;
+        const uint8_t* const share = c.Share(y, r, opacity, mask);
+        const bool whole = share == c.full.data();
+        uint32_t* const dst = c.Dst(y, r.x0);
+        if (layer.kind == Layer::OnBackdrop) {
+            if (whole) {
+                std::memcpy(dst, row, n * sizeof(uint32_t));
+            } else {
+                blend.between(dst, row, share, n);
+            }
+        } else if (mode == BlendMode::Normal && !whole) {
+            c.SpanRow(y, r.x0, w, row, share, false);
+        } else {
+            if (!whole) {
+                blend.scale(c.src.data(), row, share, n);
+                row = c.src.data();
+            }
+            blend.modes[static_cast<size_t>(mode)](dst, row, n);
+        }
+    }
+}
+
+void Canvas::EndLayerAsMask(bool luminosity, uint32_t ground, const uint8_t* transfer, MaskPlane& mask) {
+    Impl& c = *impl_;
+    if (c.layers.empty()) return;
+    const Surface pixels = c.target;
+    mask.bounds = c.LeaveLayer().bounds;
+    const size_t n = static_cast<size_t>(mask.bounds.Width());
+    mask.alpha.resize(n * static_cast<size_t>(mask.bounds.Height()));
+    if (!c.Spend(2 * Impl::Area(mask.bounds))) return;
+    uint8_t* out = mask.alpha.data();
+    for (int y = 0; y < pixels.height; ++y, out += n) {
+        const uint32_t* const row = pixels.Row(y) + mask.bounds.x0;
+        if (luminosity) {
+            c.k.blend->luminosity(out, row, ground, n);
+        } else {
+            c.k.mulRowByAlpha(out, c.full.data(), row, n);
+        }
+        for (size_t i = 0; transfer && i < n; ++i) out[i] = transfer[out[i]];
+    }
+}
+
 size_t Canvas::ClipDepth() const {
     return impl_->clips.size() - 1;
 }
@@ -938,6 +1104,12 @@ void Canvas::Trim(size_t bytes) {
     }
     if (c.spare.alpha.capacity() > bytes) c.spare = MaskBuffer();
     if (c.outline.Points().capacity() * sizeof(PointF) > bytes) c.outline = Path();
+    // Of layers the outermost alone is kept: most pages have none in another.
+    if (!c.layerPixels.empty()) {
+        c.layerPixels.resize(1);
+        PixelVector& first = c.layerPixels.front();
+        if (first.capacity() * sizeof(uint32_t) > bytes) PixelVector().swap(first);
+    }
 }
 
 void FillPixels(uint32_t* p, size_t n, uint32_t v) {

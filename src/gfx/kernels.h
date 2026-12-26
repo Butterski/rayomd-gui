@@ -50,6 +50,7 @@
 //   [0, 255], fractions dropped, with X = x + i.
 #pragma once
 
+#include "gfx/kernels_blend.h"
 #include "gfx/kernels_image.h"
 
 #include <cstddef>
@@ -193,6 +194,7 @@ struct Kernels {
     void (*shadeCircles)(uint32_t* dst, const uint32_t* steps, float last, const CirclesRow* row, int x, size_t n);
     void (*shadeChannels)(uint32_t* dst, const float* from, const float* by, int x, size_t n);
     ImageKernels image;         // gfx/kernels_image.h
+    const BlendKernels* blend;  // gfx/kernels_blend.h
     const char* isa;            // "scalar", "sse2" or "avx2"
 };
 

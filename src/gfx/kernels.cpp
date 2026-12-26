@@ -317,7 +317,7 @@ const Kernels& ScalarKernels() {
                                  rgui_blend_over_scalar,     rgui_rgb_to_bgra_scalar,  rgui_cmyk_to_bgra_scalar,
                                  rgui_span_over_scalar,      rgui_mul_row_scalar,      rgui_mul_row_by_scalar,
                                  rgui_mul_row_by_alpha_scalar, rgui_shade_line_scalar, rgui_shade_circles_scalar,
-                                 rgui_shade_channels_scalar, kImageScalar, "scalar"};
+                                 rgui_shade_channels_scalar, kImageScalar, &kBlendScalar, "scalar"};
     return kernels;
 }
 
@@ -328,14 +328,14 @@ const Kernels& ActiveKernels() {
                               rgui_blend_over_sse2,     rgui_rgb_to_bgra_sse2,  rgui_cmyk_to_bgra_sse2,
                               rgui_span_over_sse2,      rgui_mul_row_sse2,      rgui_mul_row_by_sse2,
                               rgui_mul_row_by_alpha_sse2, rgui_shade_line_sse2, rgui_shade_circles_sse2,
-                              rgui_shade_channels_sse2, kImageSse2, "sse2"};
+                              rgui_shade_channels_sse2, kImageSse2, &kBlendSse2, "sse2"};
     static const Kernels avx2{rgui_accumulate_row_avx2, rgui_blend_solid_avx2,  rgui_blend_span_avx2,
                               rgui_ycc_to_bgra_avx2,    rgui_bilinear_row_avx2, rgui_blend_mask_avx2,
                               rgui_transpose_pixels_avx2, rgui_reverse_pixels_avx2,
                               rgui_blend_over_avx2,     rgui_rgb_to_bgra_avx2,  rgui_cmyk_to_bgra_avx2,
                               rgui_span_over_avx2,      rgui_mul_row_avx2,      rgui_mul_row_by_avx2,
                               rgui_mul_row_by_alpha_avx2, rgui_shade_line_sse2, rgui_shade_circles_avx2,
-                              rgui_shade_channels_avx2, kImageAvx2, "avx2"};
+                              rgui_shade_channels_avx2, kImageAvx2, &kBlendAvx2, "avx2"};
     // libgcc's check includes the OS saving the ymm state (OSXSAVE and XCR0).
     static const Kernels* const active = [] {
         __builtin_cpu_init();

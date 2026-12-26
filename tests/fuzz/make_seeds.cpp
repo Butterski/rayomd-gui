@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // rgui-fuzz-seeds <source dir> <out dir>: the starting corpus of every harness, in
-// <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few
-// export variants), the font programs embedded in them plus two system fonts, the JPEG test
-// data and the JPEGs inside the PDFs, functions, colour spaces, shadings and images, fonts of PDF files, the bundled Omarchy
-// themes and the theme fixtures, an EPUB and a DOCX the engine builds, EPUB chapters and style sheets,
-// pictures of every type, fontconfig files, a settings file, Markdown for the editor's helpers, DOCX
-// bodies, the XKB keymaps and Compose fixture, formulas as Office Math and MathML, D-Bus messages built
-// with our encoder, and Wayland event streams for every event of every object FuzzWlWire makes.
+// <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few export
+// variants), the font programs embedded in them plus two system fonts, the JPEG test data and the JPEGs inside
+// the PDFs, functions, colour spaces, shadings, transparency groups and images, fonts of PDF files, the bundled
+// Omarchy themes and the theme fixtures, an EPUB and a DOCX the engine builds, EPUB chapters and style sheets,
+// pictures of every type, fontconfig files, a settings file, Markdown for the editor's helpers, DOCX bodies, the
+// XKB keymaps and Compose fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder,
+// and Wayland event streams for every event of every object FuzzWlWire makes.
 #include "harness.h"
 
 #include "../ccitt_encoder.h"
@@ -324,11 +324,49 @@ void Images(const fs::path& source) {
     }
 }
 
+std::string StreamOf(const std::string& entries, const std::string& data) {
+    return "<< " + entries + " /Length " + std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream";
+}
+
+// A file of the objects 1..N, of which 1 is the catalog.
+template <size_t N>
+std::string PdfOf(const std::string (&bodies)[N]) {
+    std::string pdf = "%PDF-1.7\n", table = "0000000000 65535 f \n";
+    for (size_t i = 0; i < N; i++) {
+        char entry[32];
+        std::snprintf(entry, sizeof entry, "%010zu 00000 n \n", pdf.size());
+        table += entry;
+        pdf += std::to_string(i + 1) + " 0 obj\n" + bodies[i] + "\nendobj\n";
+    }
+    const std::string at = std::to_string(pdf.size()), size = std::to_string(N + 1);
+    return pdf + "xref\n0 " + size + "\n" + table + "trailer\n<< /Size " + size + " /Root 1 0 R >>\nstartxref\n" + at + "\n%%EOF\n";
+}
+
+// Pages with blend modes, soft masks and groups.
+void Groups() {
+    const char* const modes[] = {"Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn", "HardLight",
+                                 "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminosity"};
+    int number = 0;
+    for (const char* const mode : modes) {
+        const bool alpha = number % 2 == 1;
+        const std::string group = " /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /CS /DeviceRGB /I " +
+                                  std::string(number % 3 == 0 ? "true" : "false") + " /K " + (number % 5 == 4 ? "true" : "false") + " >>";
+        const std::string content = "0 1 0.5 rg 0 0 30 48 re f /B gs 1 0.2 0 rg 4 4 24 40 re B /M gs /X Do /N gs 9 9 20 20 re W f "
+                                    "/B gs BT /F 20 Tf 5 5 Td (fj) Tj ET /S sh";
+        const std::string bodies[] = {
+            "<< /Pages 2 0 R >>", "<< /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /MediaBox [0 0 48 48] /Contents 4 0 R /Resources 5 0 R >>", StreamOf("", content),
+            "<< /ExtGState << /B << /BM /" + std::string(mode) + " /ca 0.7 >> /N << /SMask /None /BM [/Normal] >> /M << /SMask << /S /" +
+                (alpha ? "Alpha" : "Luminosity") + " /G 6 0 R /BC [0.2 0.9 0.1] /TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> >> >> >> "
+                "/XObject << /X 7 0 R >> /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /Shading << /S << /ShadingType 2 "
+                "/Coords [0 0 48 0] /ColorSpace /DeviceGray /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >> >>",
+            StreamOf(group, "0.6 g 0 0 20 40 re f"), StreamOf(group + " /Resources 5 0 R", "/B gs 0 0 1 rg 8 8 30 30 re f")};
+        Write("pdf", "group-" + std::to_string(++number) + ".pdf", PdfOf(bodies));
+    }
+}
+
 // A shading of each type, alone and on a page, by itself and as a pattern.
 void Shadings() {
-    const auto stream = [](const std::string& entries, const std::string& data) {
-        return "<< " + entries + " /Length " + std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream";
-    };
     const std::string ramp = " /ColorSpace /DeviceRGB /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0.5 1] /N 1.7 >> ";
     const std::string mesh = " /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 48 0 48 0 1]";
     std::string triangles, lattice, coons, tensor;
@@ -345,11 +383,11 @@ void Shadings() {
         "<< /ShadingType 2 /Coords [5 5 40 20] /Extend [true false] /Background [0 1 0]" + ramp + ">>",
         "<< /ShadingType 3 /Coords [20 20 2 24 24 20] /Extend [true true] /BBox [4 4 44 40]" + ramp + ">>",
         "<< /ShadingType 3 /Coords [10 20 4 36 24 9] /Extend [false true]" + ramp + ">>",
-        stream("/ShadingType 4" + mesh, triangles),
-        stream("/ShadingType 5 /VerticesPerRow 3" + mesh, lattice),
-        stream("/ShadingType 6" + mesh, coons),
-        stream("/ShadingType 7" + mesh, tensor),
-        stream("/ShadingType 7" + mesh + " /Function << /FunctionType 2 /Domain [0 1] /N 2 >>", tensor),
+        StreamOf("/ShadingType 4" + mesh, triangles),
+        StreamOf("/ShadingType 5 /VerticesPerRow 3" + mesh, lattice),
+        StreamOf("/ShadingType 6" + mesh, coons),
+        StreamOf("/ShadingType 7" + mesh, tensor),
+        StreamOf("/ShadingType 7" + mesh + " /Function << /FunctionType 2 /Domain [0 1] /N 2 >>", tensor),
     };
     int number = 0;
     for (const std::string& shading : shadings) {
@@ -359,16 +397,8 @@ void Shadings() {
         const std::string bodies[] = {"<< /Pages 2 0 R >>", "<< /Kids [3 0 R] /Count 1 >>",
                                       "<< /Type /Page /MediaBox [0 0 48 48] /Contents 4 0 R /Resources << /Shading << /S 5 0 R >> "
                                       "/Pattern << /P << /PatternType 2 /Matrix [0.5 0 0 0.5 9 9] /Shading 5 0 R >> >> >> >>",
-                                      stream("", content), shading};
-        std::string pdf = "%PDF-1.7\n", table = "0000000000 65535 f \n";
-        for (int i = 0; i < 5; i++) {
-            char entry[32];
-            std::snprintf(entry, sizeof entry, "%010zu 00000 n \n", pdf.size());
-            table += entry;
-            pdf += std::to_string(i + 1) + " 0 obj\n" + bodies[i] + "\nendobj\n";
-        }
-        const std::string at = std::to_string(pdf.size());
-        Write("pdf", name + ".pdf", pdf + "xref\n0 6\n" + table + "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + at + "\n%%EOF\n");
+                                      StreamOf("", content), shading};
+        Write("pdf", name + ".pdf", PdfOf(bodies));
     }
 }
 
@@ -773,6 +803,7 @@ int main(int argc, char** argv) {
     Jbig2();
     Jpx(source);
     Shadings();
+    Groups();
     Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");

@@ -28,6 +28,7 @@ using rgui::pdf::RenderPage;
 using rgui::pdf::RenderStats;
 using rgui::pdftest::MakePdf;
 using rgui::pdftest::Compress;
+using rgui::pdftest::NoHelvetica;
 using rgui::pdftest::PagePdf;
 using rgui::pdftest::Stream;
 using rgui::pdftest::TestEnvironment;
@@ -72,17 +73,6 @@ size_t DarkPixels(const Image& image) {
 
 const char kHelvetica[] = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
                           "/Encoding /WinAnsiEncoding >> >> >>";
-
-// True (with a skip line) when the test environment has no face for Helvetica.
-bool NoHelvetica(const char* test) {
-    RenderStats stats;
-    Render(PagePdf("BT /F1 10 Tf (H) Tj ET", kHelvetica), 20, &stats);
-    if (Has(stats, "font:no-substitute:Helvetica")) {
-        std::printf("skip %s: no face for Helvetica (Liberation Sans, Arimo, ...)\n", test);
-        return true;
-    }
-    return false;
-}
 
 } // namespace
 

@@ -50,33 +50,46 @@ Interpreter::Interpreter(const PdfFile& file, const RenderEnvironment& env, Rend
 void Interpreter::Run(std::string_view content, const PdfValue& resources, int depth) {
     // What a page may run again and again is paid by the byte: blanks and comments are no operators to count.
     if (depth > 0 && !work_.Pay(content.size())) {
-        stopped_ = true;
+        halt_ = kStopped;
         return;
     }
     ContentLexer lexer(content);
+    Loop<false>(lexer, resources, depth);
+    if (halt_ == kEffects) Loop<true>(lexer, resources, depth);
+}
+
+// The operators from where `lexer` is, to the end or a halt: a blend mode or mask that an operator sets
+// ends the plain loop, whose operators need not look for one, and starts the other, which goes to the end.
+template <bool kWithEffects>
+void Interpreter::Loop(ContentLexer& lexer, const PdfValue& resources, int depth) {
     std::string_view op;
     Operands operands;
     const bool indexed = depth == 0 && band_ && (band_->skip || fill_);
     size_t next = 0;   // the first of band_->skip not passed yet
-    while (!stopped_) {
+    while (kWithEffects ? halt_ != kStopped : !halt_) {
         const size_t at = lexer.Offset();
         if (indexed && Pass(lexer, at, next)) continue;
         if (!lexer.Next(op, operands)) break;
         if (++stats_.operators > RenderLimits::kOperators) {
             stats_.AddUnknown("operators");
-            stopped_ = true;
+            halt_ = kStopped;
             break;
         }
         if ((stats_.operators & 63) == 0 && !work_.Poll()) {
-            stopped_ = true;
+            halt_ = kStopped;
             break;
         }
         if (indexed && fill_ && op.size() == 1 && op[0] == 'q') OpenGroup(at);
-        Operator(op, operands, lexer, resources, depth);
+        if constexpr (kWithEffects) {
+            WithEffects(op, operands, lexer, resources, depth);
+        } else {
+            Operator(op, operands, lexer, resources, depth);
+        }
         if (indexed && fill_) CloseGroups(lexer.Offset());
         // A limit of the canvas, the rasterizer or the stroker ran out (RenderPage names it).
-        if (work_.Stopped()) stopped_ = true;
+        if (work_.Stopped()) halt_ = kStopped;
     }
+    if (kWithEffects && halt_ != kStopped) halt_ = kRunning;
 }
 
 // ---- the groups of a band's BandIndex -------------------------------------------------
@@ -149,13 +162,16 @@ __attribute__((noinline)) void Interpreter::NotePath(bool stroke) {
         y1 = std::max(y1, y);
     }
     if (y0 > y1) return;  // no points
-    double reach = 0;
-    if (stroke) {
-        const float width = std::exchange(gs_.line.width, DrawnWidth());
-        reach = gfx::StrokeReach(m, gs_.line);
-        gs_.line.width = width;
-    }
+    const double reach = stroke ? Reach() : 0;
     NoteRows(y0 - reach, y1 + reach);
+}
+
+// How far from its path the current stroke may draw, in pixels.
+double Interpreter::Reach() {
+    const float width = std::exchange(gs_.line.width, DrawnWidth());
+    const double reach = gfx::StrokeReach(gs_.ctm, gs_.line);
+    gs_.line.width = width;
+    return reach;
 }
 
 // The rows of the unit square under `m` (an image).
@@ -257,7 +273,7 @@ void Interpreter::Restore() {
     PopClipsTo(gs_.clips);
 }
 
-void Interpreter::PopClipsTo(size_t clips) {
+void Interpreter::PopClipsTo(uint32_t clips) {
     while (clipDepth_ > clips) {
         canvas_.PopClip();
         clipDepth_--;
@@ -268,7 +284,7 @@ void Interpreter::PopClipsTo(size_t clips) {
 // save level (no q since the last one) is intersected into the top clip in place: Q drops
 // both at once anyway. Past kClipDepth clips or the page's mask bytes, every clip is.
 void Interpreter::Clip(const gfx::Path& path, gfx::FillRule rule) {
-    const size_t levelClips = stack_.empty() ? 0 : stack_.back().clips;
+    const uint32_t levelClips = stack_.empty() ? 0 : stack_.back().clips;
     bool inPlace = clipDepth_ > levelClips;
     if (!inPlace && clipDepth_ > 0 &&
         (clipDepth_ >= RenderLimits::kClipDepth || canvas_.MaskBytes() > maskLimit_)) {
@@ -331,10 +347,9 @@ void Interpreter::ExtGState(const PdfValue& dict) {
         SetDash(dash.Array()[0], phase);
     }
     const PdfValue& mask = file_.Get(dict, "SMask");
-    if (!mask.IsNull() && !mask.IsName("None")) stats_.AddUnknown("gs:SMask");
+    if (!mask.IsNull()) SetMask(mask);
     const PdfValue& bm = file_.Get(dict, "BM");
-    const PdfValue& mode = bm.IsArray() && !bm.Array().empty() ? file_.Resolve(bm.Array()[0]) : bm;
-    if (!mode.IsNull() && !mode.IsName("Normal") && !mode.IsName("Compatible")) stats_.AddUnknown("gs:BM");
+    if (!bm.IsNull()) SetBlend(bm);
 }
 
 // ---- colour --------------------------------------------------------------------------
@@ -523,11 +538,11 @@ __attribute__((noinline)) bool Interpreter::BandText(const Matrix& fontToText, b
 inline bool Interpreter::CountGlyph() {
     if (++stats_.glyphs > RenderLimits::kGlyphs) {
         stats_.AddUnknown("budget");
-        stopped_ = true;
+        halt_ = kStopped;
     } else if (!work_.Poll()) {
-        stopped_ = true;
+        halt_ = kStopped;
     }
-    return !stopped_;
+    return !halt_;
 }
 
 void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText, GlyphRun& run,
@@ -572,19 +587,6 @@ void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, con
     }
 }
 
-// Moves the text matrix past `glyph`, along the line or down it.
-inline void Interpreter::Advance(const PdfGlyph& glyph, bool down) {
-    const double along = glyph.width / 1000.0 * gs_.fontSize + gs_.charSpacing + (glyph.wordSpace ? gs_.wordSpacing : 0);
-    if (down) {
-        tm_.e += along * tm_.c;
-        tm_.f += along * tm_.d;
-        return;
-    }
-    const double tx = along * gs_.hscale;
-    tm_.e += tx * tm_.a;
-    tm_.f += tx * tm_.b;
-}
-
 void Interpreter::ShowText(std::string_view bytes) {
     const PdfFont* font = gs_.font;
     if (!font) return;
@@ -603,7 +605,7 @@ void Interpreter::ShowText(std::string_view bytes) {
     if (font->Vertical()) return ShowDownwards(*font, bytes, fontToText, run, fill, stroke);
     size_t at = 0;
     PdfGlyph g;
-    while (!stopped_ && font->Next(bytes, at, g)) {
+    while (!halt_ && font->Next(bytes, at, g)) {
         if (draws && g.shown) DrawGlyph(*source, g.glyph, fontToText, run, fill, stroke);
         Advance(g, false);
     }
@@ -615,7 +617,7 @@ __attribute__((noinline)) void Interpreter::ShowDownwards(const PdfFont& font, s
     const text::GlyphSource* source = font.Source();
     size_t at = 0;
     PdfGlyph g;
-    while (!stopped_ && font.Next(bytes, at, g)) {
+    while (!halt_ && font.Next(bytes, at, g)) {
         if ((fill || stroke) && source && g.shown) {
             const Matrix fromOrigin = Matrix::Translate(-g.originX / 1000.0, -g.originY / 1000.0).Multiply(fontToText);
             DrawGlyph(*source, g.glyph, fromOrigin, run, fill, stroke);
@@ -654,7 +656,7 @@ bool Interpreter::TextOperator(std::string_view op, const Operands& ops, const P
     } else if (Is(op, "Ts")) {
         if (Numbers(ops, 1, v)) gs_.rise = v[0];
     } else if (Is(op, "Tr")) {
-        if (Numbers(ops, 1, v) && v[0] >= 0 && v[0] <= 7) gs_.mode = static_cast<int>(v[0]);
+        if (Numbers(ops, 1, v) && v[0] >= 0 && v[0] <= 7) gs_.mode = static_cast<uint8_t>(v[0]);
     } else if (Is(op, "Tf")) {
         if (ops.size() == 2 && ops[0].IsName() && ops[1].IsNumber() && Finite(ops[1].Number())) {
             gs_.font = FontOf(resources, ops[0].Name());
@@ -679,9 +681,7 @@ bool Interpreter::TextOperator(std::string_view op, const Operands& ops, const P
             if (item.IsString()) {
                 ShowText(item.String());
             } else if (item.IsNumber() && Finite(item.Number())) {
-                const double back = -item.Number() / 1000.0 * gs_.fontSize;
-                const bool down = gs_.font && gs_.font->Vertical();
-                tm_ = (down ? Matrix::Translate(0, back) : Matrix::Translate(back * gs_.hscale, 0)).Multiply(tm_);
+                MoveBack(item.Number(), gs_.font && gs_.font->Vertical());
             }
         }
     } else if (Is(op, "'")) {

@@ -3,6 +3,7 @@ list(APPEND RGUI_CORE_SOURCES
     gfx/canvas.cpp
     gfx/crc32.c
     gfx/kernels.cpp
+    gfx/kernels_blend.cpp
     gfx/kernels_color.cpp
     gfx/kernels_image.cpp
     gfx/kernels_shade.cpp

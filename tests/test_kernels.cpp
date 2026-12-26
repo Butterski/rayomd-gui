@@ -7,6 +7,7 @@
 #include "runner.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -999,6 +1000,162 @@ RGUI_TEST("kernels.shade") {
             }
         }
     }
+}
+
+// ---- blend modes, between, scale, luminosity ----
+
+using rgui::gfx::BlendKernels;
+using rgui::gfx::BlendMode;
+
+std::vector<Variant<const BlendKernels*>> BlendVariants(const char* test) {
+    return Variants<const BlendKernels*>(test, &rgui::gfx::kBlendSse2, &rgui::gfx::kBlendAvx2);
+}
+
+// Every channel under every alpha over every channel of an opaque pixel, for the modes in whole numbers and
+// in floats; then pixels of any alphas, premultiplied or not, at every length.
+RGUI_TEST("kernels.blend_modes") {
+    const BlendKernels& reference = rgui::gfx::kBlendScalar;
+    for (const auto& variant : BlendVariants("kernels.blend_modes")) {
+        for (size_t mode = 1; mode < static_cast<size_t>(BlendMode::Hue); mode++) {
+            std::vector<uint32_t> under(256), src(256), expect, got;
+            for (uint32_t d = 0; d < 256; d++) under[d] = 0xFF000000u | d << 16 | (255 - d) << 8 | (d ^ 0x55);
+            bool ok = true;
+            for (uint32_t sa = 0; sa < 256 && ok; sa++) {
+                for (uint32_t s = 0; s <= sa && ok; s++) {
+                    std::fill(src.begin(), src.end(), sa << 24 | s << 16 | s << 8 | s);
+                    expect = got = under;
+                    reference.modes[mode](expect.data(), src.data(), src.size());
+                    variant.fn->modes[mode](got.data(), src.data(), src.size());
+                    ok = expect == got && (sa > 0 || got == under);
+                    for (const uint32_t pixel : got) ok = ok && pixel >> 24 == 255;
+                    if (!ok) Report(variant.isa, static_cast<int>(mode), std::to_string(s) + " of " + std::to_string(sa));
+                }
+            }
+            Rng rng{0x94D049BB133111EBull + mode};
+            for (int testCase = 0; testCase < 2 * kCases && ok; testCase++) {
+                const size_t n = Length(rng, testCase);
+                std::vector<uint32_t> d(n + 1), s(n + 1);
+                for (uint32_t& pixel : d) pixel = Pixel(rng, static_cast<uint32_t>(testCase % 3));
+                for (uint32_t& pixel : s) pixel = Pixel(rng, static_cast<uint32_t>(testCase % 3));
+                Buffer dst(rng, n * 4, rng.Below(32)), from(rng, n * 4, rng.Below(32));
+                dst.Put(d.data(), n * 4);
+                from.Put(s.data(), n * 4);
+                Buffer want = dst;
+                reference.modes[mode](d.data(), s.data(), n);
+                want.Put(d.data(), n * 4);
+                variant.fn->modes[mode](reinterpret_cast<uint32_t*>(dst.Data()),
+                                        reinterpret_cast<const uint32_t*>(from.Data()), n);
+                ok = SameBytes(dst, want);
+                if (!ok) Report(variant.isa, testCase, "mode " + std::to_string(mode));
+                // No channel of premultiplied pixels ends above its alpha: the next blend would overflow.
+                for (size_t i = 0; i < n && testCase % 3 == 0; i++) {
+                    for (int shift = 0; shift < 24; shift += 8) CHECK((d[i] >> shift & 255) <= d[i] >> 24);
+                }
+            }
+        }
+    }
+}
+
+// The modes against their formulas (ISO 32000-1 tables 136 and 137) in doubles, unpremultiplied.
+RGUI_TEST("kernels.blend_formulas") {
+    const auto light = [](double b, double s) { return s <= 0.5 ? 2 * b * s : b + (2 * s - 1) - b * (2 * s - 1); };
+    const auto value = [&](size_t mode, double b, double s) -> double {
+        switch (static_cast<BlendMode>(mode)) {
+        case BlendMode::Multiply: return b * s;
+        case BlendMode::Screen: return b + s - b * s;
+        case BlendMode::Overlay: return light(s, b);
+        case BlendMode::Darken: return std::min(b, s);
+        case BlendMode::Lighten: return std::max(b, s);
+        case BlendMode::ColorDodge: return b <= 0 ? 0.0 : s >= 1 ? 1.0 : std::min(1.0, b / (1 - s));
+        case BlendMode::ColorBurn: return b >= 1 ? 1.0 : s <= 0 ? 0.0 : 1 - std::min(1.0, (1 - b) / s);
+        case BlendMode::HardLight: return light(b, s);
+        case BlendMode::SoftLight: {
+            const double d = b <= 0.25 ? ((16 * b - 12) * b + 4) * b : std::sqrt(b);
+            return s <= 0.5 ? b - (1 - 2 * s) * b * (1 - b) : b + (2 * s - 1) * (d - b);
+        }
+        case BlendMode::Difference: return b > s ? b - s : s - b;
+        default: return b + s - 2 * b * s;
+        }
+    };
+    Rng rng{99};
+    for (size_t mode = 1; mode < static_cast<size_t>(BlendMode::Hue); mode++) {
+        double worst = 0;
+        for (int i = 0; i < 20000; i++) {
+            const uint32_t s = Premultiplied(rng), d = i & 1 ? Premultiplied(rng) : Premultiplied(rng) | 0xFF000000u;
+            uint32_t out = d;
+            rgui::gfx::kBlendScalar.modes[mode](&out, &s, 1);
+            const double sa = (s >> 24) / 255.0, da = (d >> 24) / 255.0;
+            if (sa == 0 || da == 0) continue;
+            const double cs = (s & 255) / 255.0, cd = (d & 255) / 255.0;
+            const double want = cs * (1 - da) + cd * (1 - sa) + sa * da * value(mode, cd / da, cs / sa);
+            const double off = (out & 255) - 255 * want, alpha = (out >> 24) - 255 * (sa + da - sa * da);
+            worst = std::max({worst, off < 0 ? -off : off, alpha < 0 ? -alpha : alpha});
+        }
+        CHECK(worst < 0.51);
+        if (worst >= 0.51) std::printf("  mode %zu: %.3f\n", mode, worst);
+    }
+    // The four that take the channels together: a grey takes no hue, a colour keeps its luminosity.
+    const auto blend = [](BlendMode mode, uint32_t under, uint32_t over) {
+        rgui::gfx::kBlendScalar.modes[static_cast<size_t>(mode)](&under, &over, 1);
+        return under;
+    };
+    CHECK_EQ(blend(BlendMode::Hue, 0xFF808080u, 0xFFFF0000u), 0xFF808080u);
+    CHECK_EQ(blend(BlendMode::Saturation, 0xFFC04020u, 0xFF777777u), 0xFF636363u);
+    CHECK_EQ(blend(BlendMode::Color, 0xFF808080u, 0xFF0000FFu), 0xFF7070FFu);
+    CHECK_EQ(blend(BlendMode::Luminosity, 0xFF336699u, 0xFFFFFFFFu), 0xFFFFFFFFu);
+    CHECK_EQ(blend(BlendMode::Luminosity, 0xFF336699u, 0u), 0xFF336699u);
+}
+
+RGUI_TEST("kernels.blend_masks") {
+    const BlendKernels& reference = rgui::gfx::kBlendScalar;
+    for (const auto& variant : BlendVariants("kernels.blend_masks")) {
+        // Every pair of channels under every share.
+        std::vector<uint32_t> d(256), s(256), expect(256), got(256);
+        std::vector<uint8_t> share(256), one(256), other(256);
+        bool ok = true;
+        for (uint32_t k = 0; k < 256 && ok; k++) {
+            std::fill(share.begin(), share.end(), static_cast<uint8_t>(k));
+            for (uint32_t v = 0; v < 256 && ok; v++) {
+                for (uint32_t i = 0; i < 256; i++) {
+                    d[i] = i * 0x01010101u;
+                    s[i] = v * 0x01000100u | i << 16 | (255 - i);
+                }
+                expect = got = d;
+                reference.between(expect.data(), s.data(), share.data(), 256);
+                variant.fn->between(got.data(), s.data(), share.data(), 256);
+                ok = expect == got && got[v] >> 24 == v;  // equal channels stay
+                reference.scale(expect.data(), s.data(), share.data(), 256);
+                variant.fn->scale(got.data(), s.data(), share.data(), 256);
+                ok = ok && expect == got;
+                if (!ok) Report(variant.isa, static_cast<int>(k), "channel " + std::to_string(v));
+            }
+        }
+        Rng rng{0xBF58476D1CE4E5B9ull};
+        for (int testCase = 0; testCase < kCases && ok; testCase++) {
+            const size_t n = Length(rng, testCase);
+            Buffer from(rng, n * 4, rng.Below(32)), k(rng, n, rng.Below(32));
+            Buffer out(rng, n * 4, rng.Below(32)), bytes(rng, n, rng.Below(32));
+            Buffer want = out, wantBytes = bytes;
+            const auto pixels = [](Buffer& b) { return reinterpret_cast<uint32_t*>(b.Data()); };
+            reference.between(pixels(want), pixels(from), k.Data(), n);
+            variant.fn->between(pixels(out), pixels(from), k.Data(), n);
+            ok = SameBytes(want, out);
+            reference.scale(pixels(want), pixels(from), k.Data(), n);
+            variant.fn->scale(pixels(out), pixels(from), k.Data(), n);
+            ok = ok && SameBytes(want, out);
+            const uint32_t ground = rng.U32();
+            reference.luminosity(wantBytes.Data(), pixels(from), ground, n);
+            variant.fn->luminosity(bytes.Data(), pixels(from), ground, n);
+            ok = ok && SameBytes(wantBytes, bytes);
+            if (!ok) Report(variant.isa, testCase, "length");
+        }
+    }
+    const uint32_t colors[] = {0xFFFFFFFFu, 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0, 0x80800000u};
+    uint8_t lum[6];
+    reference.luminosity(lum, colors, 0xFF000000u, 6);
+    CHECK(lum[0] == 255 && lum[1] == 77 && lum[2] == 150 && lum[3] == 28 && lum[4] == 0 && lum[5] == 39);
+    reference.luminosity(lum, colors + 4, 0xFFFFFFFFu, 1);
+    CHECK_EQ(int(lum[0]), 255);
 }
 
 // ---- idct_islow, reduceBlock ----

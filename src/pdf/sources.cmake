@@ -18,6 +18,7 @@ list(APPEND RGUI_CORE_SOURCES
     pdf/function_eval.cpp
     pdf/images.cpp
     pdf/interpreter.cpp
+    pdf/interpreter_effects.cpp
     pdf/interpreter_xobject.cpp
     pdf/jbig2.cpp
     pdf/jbig2_coding.cpp

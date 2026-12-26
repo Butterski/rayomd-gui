@@ -109,4 +109,20 @@ inline std::string PagePdf(const std::string& content, const std::string& resour
     return MakePdf(bodies);
 }
 
+// Whether the system has no face for Helvetica; says that `test` is skipped then.
+inline bool NoHelvetica(const char* test) {
+    const auto file = pdf::PdfFile::Parse(
+        PagePdf("BT /F1 10 Tf (H) Tj ET",
+                "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"), nullptr);
+    gfx::Image image;
+    pdf::RenderStats stats;
+    if (file) pdf::RenderPage(*file, 0, 20, image, &stats, TestEnvironment());
+    for (const std::string& what : stats.unknown) {
+        if (what != "font:no-substitute:Helvetica") continue;
+        std::printf("skip %s: no face for Helvetica (Liberation Sans, Arimo, ...)\n", test);
+        return true;
+    }
+    return false;
+}
+
 } // namespace rgui::pdftest

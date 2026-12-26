@@ -435,7 +435,8 @@ RGUI_TEST("pdf.shading_patterns") {
     const std::string ramp = std::string("/Shading << /ShadingType 2 /Coords [0 0 100 0]") + kRamp;
     const std::string axial = "<< /PatternType 2 " + ramp + ">> >>";
     const std::string ground = "<< /PatternType 2 /Matrix [0.5 0 0 1 20 0] " + ramp + "/Background [0.4] >> >>";
-    const std::string resources = "<< /Pattern << /P " + axial + " /G " + ground + " /T << /PatternType 1 >> >> "
+    const std::string resources = "<< /Pattern << /P " + axial + " /G " + ground + " /T << /PatternType 1 >> "
+                                  "/E << /PatternType 2 /ExtGState << /ca 0.5 >> " + ramp + ">> >> >> "
                                   "/XObject << /F 5 0 R >> /ExtGState << /H << /ca 0.5 >> >> >>";
     const std::string form = Stream("/Pattern cs /P scn 0 0 100 10 re f",
                                     " /Subtype /Form /BBox [0 0 100 100] /Matrix [0.5 0 0 1 10 0] "
@@ -473,8 +474,8 @@ RGUI_TEST("pdf.shading_patterns") {
         }
     }
     // What is not drawn is named.
-    Render(PagePdf("/Pattern cs /T scn 0 0 9 9 re f /X scn 0 0 9 9 re f", resources, 100, 100, {form}), 100, stats);
-    CHECK((stats.unknown == std::vector<std::string>{"pattern:tiling", "pattern:missing"}));
+    Render(PagePdf("/Pattern cs /T scn 0 0 9 9 re f /X scn 0 0 9 9 re f /E scn", resources, 100, 100, {form}), 100, stats);
+    CHECK((stats.unknown == std::vector<std::string>{"pattern:tiling", "pattern:missing", "pattern:ExtGState"}));
 }
 
 // The rows of a page drawn by themselves are those of the whole page.

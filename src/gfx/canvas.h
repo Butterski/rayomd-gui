@@ -4,6 +4,7 @@
 #pragma once
 
 #include "gfx/geometry.h"
+#include "gfx/kernels_blend.h"
 #include "gfx/path.h"
 #include "gfx/raster.h"
 #include "gfx/shader.h"
@@ -32,6 +33,14 @@ struct ImageSamples {
     RectI rect;
     std::vector<uint32_t> pixels;  // rect.Width() per row
     bool opaque = true;
+};
+
+// How much of what a layer holds comes through at each pixel: `alpha` within `bounds`, a row
+// bounds.Width() long, `outside` anywhere else.
+struct MaskPlane {
+    RectI bounds;
+    uint8_t outside = 0;
+    std::vector<uint8_t> alpha;
 };
 
 class Canvas {
@@ -100,6 +109,24 @@ public:
     // Clip entries pushed (the surface's own not counted), and bytes of masks in use.
     size_t ClipDepth() const;
     size_t MaskBytes() const;
+
+    // Layers: what is drawn between BeginLayer and its end goes into pixels of its own, over `bounds` within
+    // the clip, under that rectangle as the only clip. An Isolated layer starts with nothing, OnBackdrop
+    // with what is under it; a Mask one does not care for the clip, only for the surface's columns.
+    // False, nothing begun, where there is nothing to cover, past kMaxLayers or 4 times the surface's
+    // pixels and 4 M held by all, and without budget: a layer costs the pixels it covers and
+    // something a row, its end twice the pixels, from BlendMode::Hue on eight times.
+    enum class Layer : uint8_t { Isolated, OnBackdrop, Mask };
+    static constexpr size_t kMaxLayers = 16;
+    bool BeginLayer(const RectI& bounds, Layer kind);
+    // Draws the layer on what it lies on, under the clip there, times `opacity` and `mask` (nullptr:
+    // none): an Isolated one in `mode`, one OnBackdrop in the place of its backdrop.
+    void EndLayer(BlendMode mode, uint8_t opacity, const MaskPlane* mask);
+    // Makes the layer a mask instead: the luminosity of its pixels over the opaque `ground`, or their
+    // alpha; through `transfer`, 256 bytes, when given. mask.outside stays.
+    void EndLayerAsMask(bool luminosity, uint32_t ground, const uint8_t* transfer, MaskPlane& mask);
+    // The surface's rectangle, whatever layer is drawn into.
+    const RectI& SurfaceBounds() const;
 
     // The budget every later drawing call spends (gfx/budget.h; nullptr: unlimited): fills and
     // strokes through the rasterizer and stroker, rectangles, masks and copied images one pixel

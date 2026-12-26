@@ -38,6 +38,7 @@ using rgui::pdf::RenderPage;
 using rgui::pdf::RenderStats;
 using rgui::pdftest::MakePdf;
 using rgui::pdftest::Compress;
+using rgui::pdftest::NoHelvetica;
 using rgui::pdftest::PagePdf;
 using rgui::pdftest::Stream;
 using rgui::pdftest::TestEnvironment;
@@ -84,17 +85,6 @@ void Print(const char* what, const RenderStats& stats, double ms) {
 
 const char kHelvetica[] = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
                           "/Encoding /WinAnsiEncoding >> >> >>";
-
-bool NoHelvetica(const char* test) {
-    RenderStats stats;
-    double ms = 0;
-    Render(PagePdf("BT /F1 10 Tf (H) Tj ET", kHelvetica), 20, stats, ms);
-    if (Has(stats, "font:no-substitute:Helvetica")) {
-        std::printf("skip %s: no face for Helvetica (Liberation Sans, Arimo, ...)\n", test);
-        return true;
-    }
-    return false;
-}
 
 // The page of 30 half-transparent page-size fills at 4000 px: ~0.5 G blended pixels, within the
 // pixel limit, slow on purpose.

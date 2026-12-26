@@ -127,9 +127,9 @@ bool RenderRows(const PdfFile& file, int page, const PdfRect& box, int widthPx, 
     Band band{s, static_cast<double>(top), static_cast<double>(top) + rows};
     std::shared_ptr<const std::vector<BandIndex::Group>> groups;
     std::vector<BandIndex::Group> filled;
-    bool fill = false;
+    bool fill = false, asGroup = false;
     if (index && rows < heightPx) {
-        groups = index->Get(fill);
+        groups = index->Get(fill, asGroup);
         band.skip = groups.get();
         if (fill) band.fill = &filled;
     }
@@ -140,22 +140,34 @@ bool RenderRows(const PdfFile& file, int page, const PdfRect& box, int widthPx, 
     scratch.glyphs.BeginFrame();
     scratch.canvas.SetTarget(gfx::Surface{pixels.data(), widthPx, rows, widthPx}, top);
     scratch.canvas.SetBudget(&work);
-    {
+    // Once, or once more from the start for a page that turns out to need drawing as a group.
+    for (bool again = true; again;) {
         Interpreter interpreter(file, environment, st, scratch, work, Matrix{s, 0, 0, -s, -box.x0 * s, box.y1 * s},
                                 RenderLimits::kMaskPerPagePixel * bandPixels + RenderLimits::kMaskBase,
                                 rows < heightPx ? &band : nullptr);
         std::string_view content;
         std::string error;
         const bool read = file.PageContent(page, content, &error);
-        if (read) {
+        if (read && asGroup) {
+            interpreter.RunAsGroup(content, file.PageResources(page));
+        } else if (read) {
             interpreter.Run(content, file.PageResources(page), 0);
         } else {
             st.AddUnknown(error.empty() ? "contents" : error);
         }
+        again = interpreter.NeedsGroup();
+        if (again) {
+            asGroup = true;
+            st = RenderStats();
+            filled.clear();
+            gfx::Fill(pixels, static_cast<size_t>(bandPixels), 0xFFFFFFFFu);
+            scratch.canvas.SetTarget(gfx::Surface{pixels.data(), widthPx, rows, widthPx}, top);
+            continue;
+        }
         // An index is kept only of the whole content, read to its end.
         if (fill) {
             const bool whole = read && !interpreter.Stopped() && work.stop == gfx::WorkBudget::Stop::None;
-            index->Fill(whole ? Kept(filled) : nullptr);
+            index->Fill(whole ? Kept(filled) : nullptr, asGroup);
         }
     }
     scratch.canvas.SetBudget(nullptr);
@@ -229,17 +241,20 @@ bool RenderPageRows(const PdfFile& file, int page, int widthPx, int top, int row
     return RenderRows(file, page, box, widthPx, heightPx, top, rows, out, st, environment, index);
 }
 
-std::shared_ptr<const std::vector<BandIndex::Group>> BandIndex::Get(bool& fill) {
+std::shared_ptr<const std::vector<BandIndex::Group>> BandIndex::Get(bool& fill, bool& asGroup) {
     std::lock_guard<std::mutex> lock(mutex_);
+    asGroup = asGroup_;
     fill = !groups_ && !filling_;
     filling_ = filling_ || fill;
     return groups_;
 }
 
-void BandIndex::Fill(std::shared_ptr<const std::vector<Group>> groups) {
+void BandIndex::Fill(std::shared_ptr<const std::vector<Group>> groups, bool asGroup) {
     std::lock_guard<std::mutex> lock(mutex_);
     filling_ = false;
-    if (groups) groups_ = std::move(groups);
+    if (!groups) return;
+    groups_ = std::move(groups);
+    asGroup_ = asGroup;
 }
 
 std::shared_ptr<gfx::Image> NewRecycledImage() {

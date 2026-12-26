@@ -1549,6 +1549,84 @@ RGUI_TEST("gfx.canvas_clip_in_place") {
     }
 }
 
+// Layers: clips at their end, what they leave behind, and what refuses one.
+RGUI_TEST("gfx.canvas_layers") {
+    using rgui::gfx::BlendMode;
+    using rgui::gfx::MaskPlane;
+    using Layer = Canvas::Layer;
+    constexpr uint32_t kBlue = 0xFF0000FFu, kWhite = 0xFFFFFFFFu;
+    Pixels px(48, 40, kBlue);
+    Canvas canvas(px.surface);
+    // Half of a white square, through a soft clip and a mask that is smaller than it.
+    MaskPlane mask;
+    mask.bounds = {8, 8, 20, 30};
+    mask.outside = 51;
+    mask.alpha.assign(12 * 22, 255);
+    canvas.PushClipPath(MaskRect(4.5f, 4, 30, 30), {}, FillRule::NonZero);
+    CHECK(canvas.BeginLayer({2, 6, 30, 40}, Layer::Isolated));
+    CHECK(canvas.ClipBounds() == (RectI{4, 6, 30, 34}));
+    CHECK_EQ(canvas.ClipDepth(), size_t(2));
+    canvas.FillRect({0, 0, 48, 40}, kWhite);
+    canvas.PushClipRect({10, 10, 12, 12});  // left in it: gone with it
+    canvas.EndLayer(BlendMode::Normal, 128, &mask);
+    CHECK_EQ(canvas.ClipDepth(), size_t(1));
+    CHECK_EQ(px.At(10, 10), 0xFF8080FFu);   // 255 * 128
+    CHECK_EQ(px.At(25, 10), 0xFF1A1AFFu);   // * 51 outside the mask
+    CHECK_EQ(px.At(4, 10), 0xFF0D0DFFu);    // and half of the clip's edge
+    CHECK(px.At(3, 10) == kBlue && px.At(10, 5) == kBlue && px.At(31, 10) == kBlue && px.At(10, 34) == kBlue);
+    canvas.PopClip();
+    // On the backdrop: what is not drawn stays to the bit, at any opacity.
+    for (size_t i = 0; i < px.data.size(); ++i) px.data[i] = static_cast<uint32_t>(i) * 2654435761u | 0xFF000000u;
+    const std::vector<uint32_t> before = px.data;
+    for (const int opacity : {255, 254, 128, 1, 0}) {
+        CHECK(canvas.BeginLayer({0, 0, 48, 40}, Layer::OnBackdrop));
+        canvas.EndLayer(BlendMode::Normal, static_cast<uint8_t>(opacity), nullptr);
+        CHECK(px.data == before);
+    }
+    CHECK(canvas.BeginLayer({0, 0, 48, 40}, Layer::OnBackdrop));
+    canvas.FillRect({0, 0, 10, 10}, kWhite);
+    canvas.EndLayer(BlendMode::Normal, 255, nullptr);
+    CHECK(px.At(9, 9) == kWhite && px.At(10, 9) == before[9 * 48 + 10]);
+    // A mask of a layer: beyond the clip, but not the surface's columns.
+    canvas.PushClipRect({0, 0, 4, 4});
+    CHECK(canvas.BeginLayer({-5, 30, 60, 50}, Layer::Mask));
+    CHECK(canvas.ClipBounds() == (RectI{0, 30, 48, 50}));
+    canvas.FillRect({0, 30, 24, 50}, 0x80800000u);
+    uint8_t turned[256];
+    for (int i = 0; i < 256; ++i) turned[i] = static_cast<uint8_t>(255 - i);
+    canvas.EndLayerAsMask(true, 0xFFFFFFFFu, turned, mask);
+    CHECK(mask.bounds == (RectI{0, 30, 48, 50}));
+    CHECK(mask.alpha.size() == 48 * 20 && mask.alpha[0] == 89 && mask.alpha[47] == 0 && mask.outside == 51);
+    CHECK(canvas.BeginLayer({0, 0, 8, 8}, Layer::Mask));
+    canvas.FillRect({0, 0, 4, 8}, 0x80800000u);
+    canvas.EndLayerAsMask(false, 0, nullptr, mask);
+    CHECK(mask.alpha.size() == 64 && mask.alpha[3] == 128 && mask.alpha[4] == 0);
+    canvas.PopClip();
+    CHECK(px.At(9, 9) == kWhite);
+    // Nothing to cover, too many, no budget; the canvas goes on where it was.
+    CHECK(!canvas.BeginLayer({50, 0, 60, 10}, Layer::Isolated));
+    for (size_t i = 0; i < Canvas::kMaxLayers; ++i) CHECK(canvas.BeginLayer({0, 0, 48, 40}, Layer::Isolated));
+    CHECK(!canvas.BeginLayer({0, 0, 48, 40}, Layer::Isolated));
+    canvas.FillRect({0, 0, 1, 1}, kBlue);
+    for (size_t i = 0; i < Canvas::kMaxLayers; ++i) canvas.EndLayer(BlendMode::Normal, 255, nullptr);
+    CHECK(px.At(0, 0) == kBlue && px.At(9, 9) == kWhite && canvas.ClipDepth() == 0);
+    canvas.EndLayer(BlendMode::Normal, 255, nullptr);  // none
+    WorkBudget budget;
+    budget.pixels = 100;
+    canvas.SetBudget(&budget);
+    CHECK(!canvas.BeginLayer({0, 0, 48, 40}, Layer::Isolated));
+    CHECK(budget.Stopped());
+    canvas.SetBudget(nullptr);
+    // More pixels than all may hold: 4 of the surface and 4 M.
+    Pixels large(1024, 2048, kBlue);
+    canvas.SetTarget(large.surface);
+    int held = 0;
+    while (canvas.BeginLayer({0, 0, 1024, 2048}, Layer::Isolated)) ++held;
+    CHECK_EQ(held, 6);
+    for (; held > 0; --held) canvas.EndLayer(BlendMode::Normal, 255, nullptr);
+    CHECK_EQ(large.At(500, 500), kBlue);
+}
+
 // Once the budget is spent the canvas draws nothing more.
 RGUI_TEST("gfx.canvas_budget") {
     Pixels px(64, 64, 0xFF000000u);

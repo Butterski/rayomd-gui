@@ -2,7 +2,7 @@
 // Draws the operators of a page's content (ISO 32000-1 sections 8 and 9) on a canvas: the inside of
 // renderer.h, which says what is drawn. interpreter.cpp has the operators, the graphics state,
 // paths, clips and text, everything a page of text runs through; interpreter_xobject.cpp images,
-// forms and shadings.
+// forms and shadings; interpreter_effects.cpp blend modes, soft masks and transparency groups.
 #pragma once
 
 #include "gfx/canvas.h"
@@ -50,13 +50,25 @@ struct Ink {
     }
 };
 
+// A soft mask of the graphics state (ISO 32000-1 section 11.6.5.3) where it was set.
+struct SoftMask {
+    const PdfValue* dict = nullptr;
+    gfx::Matrix ctm;
+    std::shared_ptr<const gfx::MaskPlane> plane;  // made when something is first drawn through it,
+    gfx::RectI known;                             // for these pixels
+    bool making = false;                          // it is not drawn through itself
+};
+
 struct GState {
     gfx::Matrix ctm;
     Ink fill;
     Ink stroke;
     gfx::StrokeStyle line;
-    size_t clips = 0;             // canvas clips in effect
-    // Text state.
+    uint32_t clips = 0;           // canvas clips in effect
+    // The effects, for which what is drawn goes through a layer (Interpreter::WithEffects).
+    gfx::BlendMode blend = gfx::BlendMode::Normal;
+    uint8_t mode = 0;             // of text, whose state follows
+    SoftMask* mask = nullptr;     // held by the interpreter
     const PdfFont* font = nullptr;
     double fontSize = 0;
     double charSpacing = 0;
@@ -64,7 +76,8 @@ struct GState {
     double hscale = 1;
     double leading = 0;
     double rise = 0;
-    int mode = 0;
+
+    bool HasEffects() const { return mask || blend != gfx::BlendMode::Normal; }
 };
 
 // An image resampled for its place on a page (gfx::Canvas::SampleImage).
@@ -112,7 +125,11 @@ public:
     Interpreter(const PdfFile& file, const RenderEnvironment& env, RenderStats& stats, Scratch& scratch, PageWork& work,
                 const gfx::Matrix& base, uint64_t maskLimit, const Band* band);
 
-    bool Stopped() const { return stopped_; }
+    bool Stopped() const { return halt_ == kStopped; }
+    // Stopped at a blend mode that the paper would change: the page is to be drawn again, as the isolated
+    // group it is (ISO 32000-1 section 11.4.7), with RunAsGroup.
+    bool NeedsGroup() const { return needsGroup_; }
+    void RunAsGroup(std::string_view content, const PdfValue& resources);
 
     // Content at form depth `depth`. The page's (depth 0) in a band with a BandIndex: the groups
     // the index knows to lie outside the band are passed over; or, filling it, every group is
@@ -123,6 +140,9 @@ private:
     using Matrix = gfx::Matrix;
     using RectI = gfx::RectI;
     using Operands = std::vector<PdfValue>;
+
+    template <bool kWithEffects>
+    void Loop(ContentLexer& lexer, const PdfValue& resources, int depth);
 
     // ---- the groups of a band's BandIndex
     bool Pass(ContentLexer& lexer, size_t at, size_t& next) const;
@@ -143,7 +163,7 @@ private:
     // ---- graphics state
     void Save();
     void Restore();
-    void PopClipsTo(size_t clips);
+    void PopClipsTo(uint32_t clips);
     void Clip(const gfx::Path& path, gfx::FillRule rule);
     void SetDash(const PdfValue& array, double phase);
     void SetLineWidth(double w);
@@ -160,6 +180,7 @@ private:
 
     // ---- paths
     float DrawnWidth() const;
+    double Reach();
     void Stroke(const gfx::Path& path);
     void Paint(bool close, bool fill, gfx::FillRule rule, bool stroke);
     void PathOperator(char op, const Operands& ops);
@@ -182,10 +203,38 @@ private:
     void ShowText(std::string_view bytes);
     void SkipText(const PdfFont& font, std::string_view bytes);
     void Advance(const PdfGlyph& glyph, bool down);
+    void MoveBack(double thousandths, bool down);
     void ShowDownwards(const PdfFont& font, std::string_view bytes, const Matrix& fontToText, GlyphRun& run, bool fill,
                        bool stroke);
     void MoveLine(double tx, double ty);
     bool TextOperator(std::string_view op, const Operands& ops, const PdfValue& resources);
+
+    // ---- blend modes, masks and groups (interpreter_effects.cpp)
+    void SetMask(const PdfValue& mask);
+    void SetBlend(const PdfValue& mode);
+    void WithEffects(std::string_view op, const Operands& ops, const ContentLexer& lexer, const PdfValue& resources,
+                     int depth);
+    struct Touched {
+        RectI box;
+        bool ownMask = false;  // an image's, which takes the place of the state's
+    };
+    Touched Touches(std::string_view op, const Operands& ops, const PdfValue& resources);
+    RectI PathBox(bool stroke);
+    RectI TextBox(std::string_view op, const Operands& ops);
+    std::shared_ptr<const gfx::MaskPlane> PlaneOf(SoftMask* mask, const RectI& box, int depth);
+    void MakePlane(const SoftMask& mask, gfx::MaskPlane& plane, const RectI& within, int depth);
+    bool NamesBlend(const PdfValue& resources, int depth);
+    // A group while it is drawn.
+    struct Group {
+        bool begun = false;
+        bool layered = false;
+        bool isolated = false;  // isolated_ around it
+        gfx::BlendMode blend = gfx::BlendMode::Normal;
+        uint8_t opacity = 255;
+        std::shared_ptr<const gfx::MaskPlane> mask;
+    };
+    void BeginGroup(const PdfValue& dict, const PdfValue& resources, int depth, Group& group);
+    void EndGroup(const Group& group);
 
     // ---- XObjects and shadings (interpreter_xobject.cpp)
     void Do(std::string_view name, const PdfValue& resources, int depth);
@@ -214,7 +263,7 @@ private:
     std::vector<GState> stack_;
     size_t floor_ = 0;          // saves a Q may not restore past (the running form's)
     size_t ignoredSaves_ = 0;   // q beyond kMaxSaves, matched by Qs that do nothing
-    size_t clipDepth_ = 0;
+    uint32_t clipDepth_ = 0;
     const Band* band_;
     std::vector<BandIndex::Group>* fill_;   // the BandIndex's groups this band fills
     // The groups being read, innermost last: the stack size before their q, the text matrices
@@ -228,7 +277,11 @@ private:
         double y1;
     };
     std::vector<Open> open_;
-    bool stopped_ = false;
+    // Why the loop of operators ends before its content.
+    enum Halt : uint8_t { kRunning, kEffects, kStopped };
+    Halt halt_ = kRunning;
+    bool isolated_ = false;    // what is drawn on is a layer that began with nothing, or the page as a group
+    bool needsGroup_ = false;
     gfx::Path path_;
     bool hasCurrent_ = false;
     double curX_ = 0, curY_ = 0, startX_ = 0, startY_ = 0;
@@ -239,9 +292,21 @@ private:
     std::unordered_map<const PdfValue*, std::shared_ptr<const PdfFont>> fonts_;
     std::unordered_map<const PdfValue*, std::shared_ptr<const ColorSpace>> spaces_;
     std::unordered_map<const PdfValue*, std::unique_ptr<const Shading>> shadings_;
-    // By their dictionaries and base_.
-    using PatternKey = std::tuple<const PdfValue*, double, double, double, double, double, double>;
-    std::map<PatternKey, PlacedPattern> patterns_;
+    // By their dictionaries and base_, or the CTM.
+    using PlaceKey = std::tuple<const PdfValue*, double, double, double, double, double, double>;
+    static PlaceKey KeyOf(const PdfValue& dict, const Matrix& m) { return {&dict, m.a, m.b, m.c, m.d, m.e, m.f}; }
+    std::map<PlaceKey, PlacedPattern> patterns_;
+    // Made on a page with the first effect.
+    struct Effects {
+        std::map<PlaceKey, SoftMask> masks;
+        uint64_t planeBytes = 0;  // of `masks`
+        std::unordered_map<const PdfValue*, bool> namesBlend;  // by resources
+    };
+    std::unique_ptr<Effects> effects_;
+    Effects& TheEffects() {
+        if (!effects_) effects_ = std::make_unique<Effects>();
+        return *effects_;
+    }
     // Decoded images by dictionary address with the level in its low bits (values are aligned).
     std::unordered_map<uintptr_t, std::shared_ptr<const gfx::Image>> images_;
 };
@@ -250,6 +315,25 @@ inline gfx::Paint Interpreter::PaintOf(const Ink& ink) {
     if (!ink.pattern) return gfx::Paint::Solid(ink.Premultiplied());
     const gfx::Shader* const shader = ShaderOf(*ink.pattern);
     return shader ? gfx::Paint::Shaded(*shader, ink.alpha) : gfx::Paint::Solid(0);
+}
+
+// Moves the text matrix past `glyph`, along the line or down it.
+inline void Interpreter::Advance(const PdfGlyph& glyph, bool down) {
+    const double along = glyph.width / 1000.0 * gs_.fontSize + gs_.charSpacing + (glyph.wordSpace ? gs_.wordSpacing : 0);
+    if (down) {
+        tm_.e += along * tm_.c;
+        tm_.f += along * tm_.d;
+        return;
+    }
+    const double tx = along * gs_.hscale;
+    tm_.e += tx * tm_.a;
+    tm_.f += tx * tm_.b;
+}
+
+// A number of TJ.
+inline void Interpreter::MoveBack(double thousandths, bool down) {
+    const double by = -thousandths / 1000.0 * gs_.fontSize;
+    tm_ = (down ? Matrix::Translate(0, by) : Matrix::Translate(by * gs_.hscale, 0)).Multiply(tm_);
 }
 
 inline bool SameMatrix(const gfx::Matrix& x, const gfx::Matrix& y) {

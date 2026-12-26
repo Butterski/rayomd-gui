@@ -166,21 +166,39 @@ void Interpreter::DrawForm(const PdfValue& form, const PdfValue& entry, const Pd
     ignoredSaves_ = 0;
     const Matrix tm = tm_, tlm = tlm_, base = base_;
     double m[6] = {1, 0, 0, 1, 0, 0};
-    file_.Numbers(file_.Get(form, "Matrix"), m, 6);
+    PdfRect box;
+    bool boxed = false;
+    const PdfValue* inner = &resources;
+    const PdfValue* group = nullptr;
+    for (const PdfDictEntry& e : form.Entries()) {
+        switch (e.key.size()) {
+            case 4: if (e.key == "BBox") boxed = file_.Rect(e.value, box); break;
+            case 5: if (e.key == "Group") group = &file_.Resolve(e.value); break;
+            case 6: if (e.key == "Matrix") file_.Numbers(e.value, m, 6); break;
+            case 9:
+                if (e.key == "Resources") {
+                    const PdfValue& own = file_.Resolve(e.value);
+                    if (own.IsDict()) inner = &own;
+                }
+                break;
+            default: break;
+        }
+    }
     gs_.ctm = Matrix{m[0], m[1], m[2], m[3], m[4], m[5]}.Multiply(gs_.ctm);
     base_ = gs_.ctm;
-    PdfRect box;
-    if (file_.Rect(file_.Get(form, "BBox"), box)) {
+    if (boxed) {
         gfx::Path clip;
         clip.AddRect(ToFloat(box.x0), ToFloat(box.y0), ToFloat(box.Width()), ToFloat(box.Height()));
         Clip(clip, gfx::FillRule::NonZero);
     }
-    const PdfValue& own = file_.Get(form, "Resources");
+    Group layer;
+    if (group && file_.Get(*group, "S").IsName("Transparency")) BeginGroup(*group, *inner, depth, layer);
     gfx::Path path;
     std::swap(path, path_);
     const bool pendingClip = pendingClip_;
     pendingClip_ = false;
-    Run(content.bytes, own.IsDict() ? own : resources, depth + 1);
+    Run(content.bytes, *inner, depth + 1);
+    if (layer.begun) EndGroup(layer);
     std::swap(path, path_);
     pendingClip_ = pendingClip;
     // Back to the state before the form: past every save the form left open, then its own.
@@ -238,13 +256,15 @@ void Interpreter::SetPattern(Ink& ink, std::string_view name, const PdfValue& re
         return;
     }
     if (!Finite(base_.a + base_.b + base_.c + base_.d + base_.e + base_.f)) return;
-    const PatternKey key{&dict, base_.a, base_.b, base_.c, base_.d, base_.e, base_.f};
+    const PlaceKey key = KeyOf(dict, base_);
     auto found = patterns_.find(key);
     if (found == patterns_.end()) {
         constexpr uint64_t kUnits = 2000;  // for the room it takes, too
         if (!work_.Pay(kUnits)) return;
         double m[6] = {1, 0, 0, 1, 0, 0};
         file_.Numbers(file_.Get(dict, "Matrix"), m, 6);
+        // What its own state asks for is not looked at.
+        if (file_.Get(dict, "ExtGState").IsDict()) stats_.AddUnknown("pattern:ExtGState");
         PlacedPattern pattern;
         pattern.shading = ShadingOf(dict.Find("Shading"), resources);
         pattern.toDevice = Matrix{m[0], m[1], m[2], m[3], m[4], m[5]}.Multiply(base_);
@@ -258,9 +278,7 @@ void Interpreter::SetPattern(Ink& ink, std::string_view name, const PdfValue& re
 // The pattern's shader for the whole surface; nullptr when it paints nothing.
 const gfx::Shader* Interpreter::ShaderOf(PlacedPattern& pattern) {
     if (pattern.placed) return pattern.shader.get();
-    const gfx::Surface& target = canvas_.Target();
-    const int top = canvas_.TargetTop();
-    pattern.shader = pattern.shading->Place(pattern.toDevice, {0, top, target.width, top + target.height}, true, work_);
+    pattern.shader = pattern.shading->Place(pattern.toDevice, canvas_.SurfaceBounds(), true, work_);
     pattern.placed = true;
     const size_t bytes = pattern.shader ? pattern.shader->Bytes() : 0;
     if (bytes > 0 && heldShaderBytes_ + bytes > RenderLimits::kHeldShaderBytes) {
