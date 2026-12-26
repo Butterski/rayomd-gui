@@ -23,29 +23,24 @@ namespace {
 // is the first).
 struct Box {
     RectI r;
+    RectI whole;  // what of it is covered whole
     uint8_t cover[3][3];
 
     static int Part(int at, int first, int end) { return at == first ? 0 : at == end - 1 ? 2 : 1; }
     uint8_t At(int x, int y) const { return cover[Part(y, r.y0, r.y1)][Part(x, r.x0, r.x1)]; }
     // Whether it covers all of `part`, which lies in it.
     bool Whole(const RectI& part) const {
-        for (const int y : {part.y0, part.y0 + 1, part.y1 - 1}) {
-            for (const int x : {part.x0, part.x0 + 1, part.x1 - 1}) {
-                if (x < part.x1 && y < part.y1 && At(x, y) != 255) return false;
-            }
-        }
-        return true;
+        return part.x0 >= whole.x0 && part.x1 <= whole.x1 && part.y0 >= whole.y0 && part.y1 <= whole.y1;
     }
-    // The part of it in `part`, times `other` there, which covers it too.
-    Box Times(const RectI& part, const Box* other) const {
-        Box out{part, {}};
+    // It times `other` there, which covers all of it too.
+    Box Times(const Box& other) const {
+        Box out{r, whole.Intersect(other.whole), {}};
         for (int row = 0; row < 3; ++row) {
             for (int column = 0; column < 3; ++column) {
-                const int y = row == 0 ? part.y0 : row == 1 ? part.y0 + 1 : part.y1 - 1;
-                const int x = column == 0 ? part.x0 : column == 1 ? part.x0 + 1 : part.x1 - 1;
-                if (x >= part.x1 || y >= part.y1) continue;  // no such row or column
-                const uint8_t own = At(x, y);
-                out.cover[row][column] = other ? static_cast<uint8_t>(Mul255(own, other->At(x, y))) : own;
+                const int y = row == 0 ? r.y0 : row == 1 ? r.y0 + 1 : r.y1 - 1;
+                const int x = column == 0 ? r.x0 : column == 1 ? r.x0 + 1 : r.x1 - 1;
+                if (x >= r.x1 || y >= r.y1) continue;  // no such row or column
+                out.cover[row][column] = static_cast<uint8_t>(Mul255(cover[row][column], other.At(x, y)));
             }
         }
         return out;
@@ -132,49 +127,6 @@ inline int RunEnd(const uint8_t* c, int i, int n, uint8_t v) {
     return i;
 }
 
-// Mul255 of 16 byte pairs: with t = a b + 128, (t + (t >> 8)) >> 8 is (257 t) >> 16.
-inline __m128i Mul255x16(__m128i a, __m128i b) {
-    const __m128i zero = _mm_setzero_si128();
-    const __m128i half = _mm_set1_epi16(128), up = _mm_set1_epi16(257);
-    const __m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(a, zero), _mm_unpacklo_epi8(b, zero)), half);
-    const __m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(a, zero), _mm_unpackhi_epi8(b, zero)), half);
-    return _mm_packus_epi16(_mm_mulhi_epu16(lo, up), _mm_mulhi_epu16(hi, up));
-}
-
-// out[i] = Mul255(a[i], b[i]) for i in [0, n); out may be a.
-inline void MulRow(const uint8_t* a, const uint8_t* b, uint8_t* out, int n) {
-    int i = 0;
-    for (; i + 16 <= n; i += 16) {
-        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i));
-        const __m128i y = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), Mul255x16(x, y));
-    }
-    for (; i < n; ++i) out[i] = static_cast<uint8_t>(Mul255(a[i], b[i]));
-}
-
-// out[i] = Mul255(a[i], the alpha of p[i]) for i in [0, n); out may be a.
-inline void MulRowByAlpha(const uint8_t* a, const uint32_t* p, uint8_t* out, int n) {
-    int i = 0;
-    for (; i + 16 <= n; i += 16) {
-        const auto alphas = [&](int at) { return _mm_srli_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + at)), 24); };
-        const __m128i y = _mm_packus_epi16(_mm_packs_epi32(alphas(0), alphas(4)), _mm_packs_epi32(alphas(8), alphas(12)));
-        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), Mul255x16(x, y));
-    }
-    for (; i < n; ++i) out[i] = static_cast<uint8_t>(Mul255(a[i], p[i] >> 24));
-}
-
-// out[i] = Mul255(a[i], k) for i in [0, n).
-inline void MulRowBy(const uint8_t* a, uint8_t k, uint8_t* out, int n) {
-    const __m128i y = _mm_set1_epi8(static_cast<char>(k));
-    int i = 0;
-    for (; i + 16 <= n; i += 16) {
-        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), Mul255x16(x, y));
-    }
-    for (; i < n; ++i) out[i] = static_cast<uint8_t>(Mul255(a[i], k));
-}
-
 // The coverage of a path that is an upright rectangle under `m`, over the pixels of `clip` it touches, as
 // the rasterizer gives it to the byte: false for any other path. `out.r` is empty when it covers none.
 bool UprightBox(const Path& path, const Matrix& m, const RectI& clip, Box& out) {
@@ -203,13 +155,15 @@ bool UprightBox(const Path& path, const Matrix& m, const RectI& clip, Box& out) 
     const int64_t x0 = x[left], x1 = std::max(x[side], x[side + 2]), top = std::min(y[0], y[2]), end = std::max(y[0], y[2]);
     out.r = {};
     if (x0 == x1 || top == end || x0 == right || top == bottom) return true;
-    out.r = {clip.x0 + static_cast<int>(x0 >> 8), clip.y0 + static_cast<int>(top >> 8), clip.x0 + static_cast<int>((x1 + 255) >> 8),
-             clip.y0 + static_cast<int>((end + 255) >> 8)};
+    out.r = {clip.x0 + static_cast<int>(x0 >> 8), clip.y0 + static_cast<int>(top >> 8),
+             clip.x0 + static_cast<int>((x1 + 255) >> 8), clip.y0 + static_cast<int>((end + 255) >> 8)};
     // Of an outline whose left side runs downwards the rasterizer rounds the coverage down, else up.
     const bool down = y[left] < y[(left + 1) & 3];
     const auto covered = [](int64_t from, int64_t to, int64_t pixel) {
         return std::max<int64_t>(std::min(to, (pixel + 1) << 8) - std::max(from, pixel << 8), 0);
     };
+    out.whole = {out.r.x0 + ((x0 & 255) != 0), out.r.y0 + ((top & 255) != 0), out.r.x1 - ((x1 & 255) != 0),
+                 out.r.y1 - ((end & 255) != 0)};
     for (int row = 0; row < 3; ++row) {
         const int64_t high = row == 1 ? 256 : covered(top, end, row == 0 ? top >> 8 : (end - 1) >> 8);
         for (int column = 0; column < 3; ++column) {
@@ -289,7 +243,7 @@ struct Canvas::Impl {
     const uint8_t* Masked(const uint8_t* alpha, int y, int x0, int w) {
         const ClipState& c = Clip();
         if (c.mask >= 0) {
-            MulRow(alpha, MaskRow(c.mask, y, x0), cov.data(), w);
+            k.mulRow(cov.data(), alpha, MaskRow(c.mask, y, x0), static_cast<size_t>(w));
             alpha = cov.data();
         }
         return c.boxed ? Boxed(c.box, alpha, y, x0, w, cov.data()) : alpha;
@@ -302,13 +256,13 @@ struct Canvas::Impl {
 
     // alpha[0..w) times what `box` covers of the pixels from x0 on in row y: `alpha` itself where it
     // covers all, else in `out`, which may be alpha.
-    static const uint8_t* Boxed(const Box& box, const uint8_t* alpha, int y, int x0, int w, uint8_t* out) {
+    const uint8_t* Boxed(const Box& box, const uint8_t* alpha, int y, int x0, int w, uint8_t* out) const {
         const uint8_t* const cover = box.cover[Box::Part(y, box.r.y0, box.r.y1)];
         const uint8_t first = box.At(x0, y), last = box.At(x0 + w - 1, y);
         if (first == 255 && last == 255 && (cover[1] == 255 || w <= 2)) return alpha;
         const uint8_t left = alpha[0], right = alpha[w - 1];
         if (cover[1] != 255) {
-            MulRowBy(alpha, cover[1], out, w);
+            k.mulRowBy(out, alpha, cover[1], static_cast<size_t>(w));
         } else if (out != alpha) {
             std::memcpy(out, alpha, static_cast<size_t>(w));
         }
@@ -385,13 +339,17 @@ struct Canvas::Impl {
         int start = 0;
         int i = 0;
         for (;;) {
-            i = NextStop(c, i, w, opaqueSrc);
+            i = NextStop(c, i, w, true);
             if (i >= w) break;
             const uint8_t v = c[i];
             const int end = RunEnd(c, i + 1, w, v);
             if (end - i >= kMinRun) {
                 if (i > start) k.blendSpan(dst + start, s + start, c + start, static_cast<size_t>(i - start));
-                if (v == 255) std::memcpy(dst + i, s + i, static_cast<size_t>(end - i) * sizeof(uint32_t));
+                if (v == 255 && opaqueSrc) {
+                    std::memcpy(dst + i, s + i, static_cast<size_t>(end - i) * sizeof(uint32_t));
+                } else if (v == 255) {
+                    k.spanOver(dst + i, s + i, static_cast<size_t>(end - i));
+                }
                 start = end;
             }
             i = end;
@@ -594,7 +552,7 @@ struct Canvas::Impl::ImageSink final : SpanSink {
         const uint8_t* a = canvas.Masked(alpha, y, x0, w);
         if (opacity == 255) return a;
         uint8_t* cov = canvas.cov.data();
-        MulRowBy(a, opacity, cov, w);
+        canvas.k.mulRowBy(cov, a, opacity, static_cast<size_t>(w));
         return cov;
     }
 
@@ -618,7 +576,7 @@ struct Canvas::Impl::StencilSink final : SpanSink {
     void Span(int y, int x0, int w, const uint8_t* alpha) override {
         const uint8_t* cov = c.Masked(alpha, y, x0, w);
         SampleSpan(image, inv, smooth, y, x0, w, nullptr, c.src.data(), c.columns, c.k);
-        MulRowByAlpha(cov, c.src.data(), c.cov.data(), w);
+        c.k.mulRowByAlpha(c.cov.data(), cov, c.src.data(), static_cast<size_t>(w));
         c.SolidRow(y, x0, w, c.cov.data(), color);
     }
 };
@@ -780,7 +738,8 @@ void Canvas::DrawStencil(const Image& image, const Matrix& unitSquareToDevice, c
     Impl& c = *impl_;
     const RectI clip = c.Clip().rect;
     Matrix inv;
-    if (clip.Empty() || (paint.color >> 24) == 0 || !Complete(image) || c.Stopped() || !DeviceToImage(image, unitSquareToDevice, inv)) {
+    if (clip.Empty() || (paint.color >> 24) == 0 || !Complete(image) || c.Stopped() ||
+        !DeviceToImage(image, unitSquareToDevice, inv)) {
         return;
     }
     c.raster.Reset(clip);
@@ -862,7 +821,7 @@ bool Canvas::Impl::RasterMask(const Path& path, const Matrix& m, FillRule rule, 
     raster.Sweep(rule, sink);
     for (int y = bounds.y0; y < bounds.y1 && (old.mask >= 0 || old.boxed); ++y) {
         uint8_t* row = mask.alpha.data() + static_cast<ptrdiff_t>(y - bounds.y0) * bounds.Width();
-        if (old.mask >= 0) MulRow(row, MaskRow(old.mask, y, bounds.x0), row, bounds.Width());
+        if (old.mask >= 0) k.mulRow(row, row, MaskRow(old.mask, y, bounds.x0), static_cast<size_t>(bounds.Width()));
         if (old.boxed) Boxed(old.box, row, y, bounds.x0, bounds.Width(), row);
     }
     return true;
@@ -871,7 +830,7 @@ bool Canvas::Impl::RasterMask(const Path& path, const Matrix& m, FillRule rule, 
 void Canvas::Impl::Narrow(ClipState& state, const Box& box) {
     state.rect = box.r;
     if (box.r.Empty()) return;
-    state.box = box.Times(box.r, state.boxed ? &state.box : nullptr);
+    state.box = state.boxed ? box.Times(state.box) : box;
     state.boxed = !state.box.Whole(box.r);
 }
 

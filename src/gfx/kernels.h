@@ -30,13 +30,18 @@
 // reverse_pixels: dst[i] = src[n - 1 - i] for i in [0, n). The two do not overlap.
 // blend_over: blend_solid of n pixels under full coverage, for a premultiplied colour (no channel above
 //   its alpha).
+// span_over: blend_span of n pixels under full coverage.
 // rgb_to_bgra: dst[i] = 0xFF, src[3i], src[3i + 1], src[3i + 2] as 0xAARRGGBB. Reads 3n bytes.
-// cmyk_to_bgra: four inks a pixel, 0 to 255, as the colours of printing inks on paper, opaque. In
-//   unsigned 16-bit words, m(a, b) = (a b) >> 16 and mix(a, b, t) = a - m(a, t) + m(b, t): with
-//   t = 257 ink, per channel the eight solid colours of kInk (128 a level) are mixed by yellow,
-//   magenta and cyan into p, w = m(m(65535 - tc, 65535 - tm), 65535 - ty) is what the paper
-//   shows, q = m(p, 6554) + m(w, kBlack) the colour under full black, and the channel is
-//   (mix(p, q, tk) + 64) >> 7.
+// cmyk_to_bgra: four inks a pixel, 0 to 255, as the colours of printing inks on paper, opaque: the eight
+//   solid colours of cyan, magenta and yellow mixed in all three, then black, which leaves a tenth of
+//   them and has a colour of its own on what paper shows. With c = 257 cyan and so on, x1 = x >> 1,
+//   hi(a, b) = (a b) >> 16 (towards minus infinity), my = hi(m, y1), cy = hi(c, y1), cm = hi(c, m1),
+//   cmy = hi(m, cy) and the numbers of a channel's InkCurve:
+//     p = paper + hi(.y, y1) + hi(.m, m1) + hi(.my, my) + hi(.c, c1) + hi(.cy, cy) + hi(.cm, cm) + hi(.cmy, cmy),
+//     dark = hi(hi(hi(65535 - c, 65535 - m), 65535 - y), k), keep = 65535 - hi(k, 58982),
+//   and the channel is (hi(4 p, keep) + hi(dark, .black) + 118) >> 8, every sum within 16 bits.
+// mul_row: out[i] = mul255(a[i], b[i]); mul_row_by: out[i] = mul255(a[i], k); mul_row_by_alpha: out[i] =
+//   mul255(a[i], the alpha of p[i]). out may be a.
 #pragma once
 
 #include "gfx/kernels_image.h"
@@ -58,9 +63,13 @@ void rgui_blend_mask_scalar(uint32_t* dst, size_t dstStride, const uint8_t* mask
 void rgui_transpose_pixels_scalar(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
                                   size_t h);
 void rgui_reverse_pixels_scalar(uint32_t* dst, const uint32_t* src, size_t n);
+void rgui_span_over_scalar(uint32_t* dst, const uint32_t* src, size_t n);
 void rgui_blend_over_scalar(uint32_t* dst, size_t n, uint32_t color);
 void rgui_rgb_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n);
 void rgui_cmyk_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n);
+void rgui_mul_row_scalar(uint8_t* out, const uint8_t* a, const uint8_t* b, size_t n);
+void rgui_mul_row_by_scalar(uint8_t* out, const uint8_t* a, uint8_t k, size_t n);
+void rgui_mul_row_by_alpha_scalar(uint8_t* out, const uint8_t* a, const uint32_t* p, size_t n);
 
 // The x86-64 assembly (gfx/x86_64/*.S): same signatures and results, any n including 0, any
 // pointer alignment. The avx2 variants need a CPU with AVX2.
@@ -72,8 +81,8 @@ void rgui_idct_islow_sse2(const int16_t* coefficients, uint8_t* out, size_t stri
 void rgui_ycc_to_bgra_sse2(const uint8_t* const* planes, uint32_t* dst, size_t n);
 void rgui_ycc_to_bgra_avx2(const uint8_t* const* planes, uint32_t* dst, size_t n);
 
-// The intrinsics (gfx/kernels_simd.cpp, gfx/kernels_color.cpp): same signatures and results, any n including 0, any
-// pointer alignment. The avx2 variants need a CPU with AVX2.
+// The intrinsics (gfx/kernels_simd.cpp, gfx/kernels_color.cpp): same signatures and results, any n
+// including 0, any pointer alignment. The avx2 variants need a CPU with AVX2.
 void rgui_bilinear_row_sse2(const uint32_t* rowA, const uint32_t* rowB, uint32_t wy1, const int32_t* xs,
                             const uint32_t* ws, size_t n, uint32_t* dst);
 void rgui_bilinear_row_avx2(const uint32_t* rowA, const uint32_t* rowB, uint32_t wy1, const int32_t* xs,
@@ -82,6 +91,8 @@ void rgui_blend_solid_sse2(uint32_t* dst, const uint8_t* coverage, size_t n, uin
 void rgui_blend_solid_avx2(uint32_t* dst, const uint8_t* coverage, size_t n, uint32_t color);
 void rgui_blend_over_sse2(uint32_t* dst, size_t n, uint32_t color);
 void rgui_blend_over_avx2(uint32_t* dst, size_t n, uint32_t color);
+void rgui_span_over_sse2(uint32_t* dst, const uint32_t* src, size_t n);
+void rgui_span_over_avx2(uint32_t* dst, const uint32_t* src, size_t n);
 void rgui_blend_mask_sse2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
                           uint32_t color);
 void rgui_blend_mask_avx2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
@@ -96,18 +107,41 @@ void rgui_rgb_to_bgra_sse2(const uint8_t* src, uint32_t* dst, size_t n);
 void rgui_rgb_to_bgra_avx2(const uint8_t* src, uint32_t* dst, size_t n);
 void rgui_cmyk_to_bgra_sse2(const uint8_t* src, uint32_t* dst, size_t n);
 void rgui_cmyk_to_bgra_avx2(const uint8_t* src, uint32_t* dst, size_t n);
+void rgui_mul_row_sse2(uint8_t* out, const uint8_t* a, const uint8_t* b, size_t n);
+void rgui_mul_row_avx2(uint8_t* out, const uint8_t* a, const uint8_t* b, size_t n);
+void rgui_mul_row_by_sse2(uint8_t* out, const uint8_t* a, uint8_t k, size_t n);
+void rgui_mul_row_by_avx2(uint8_t* out, const uint8_t* a, uint8_t k, size_t n);
+void rgui_mul_row_by_alpha_sse2(uint8_t* out, const uint8_t* a, const uint32_t* p, size_t n);
+void rgui_mul_row_by_alpha_avx2(uint8_t* out, const uint8_t* a, const uint32_t* p, size_t n);
 
 } // extern "C"
 
 namespace rgui::gfx {
 
-// cmyk_to_bgra's constants, red, green and blue: the colours of solid inks as programs for print
-// show them, by cyan (4), magenta (2) and yellow (1), and what black adds to a tenth of paper.
-inline constexpr uint16_t kInk[3][8] = {
-    {255 * 128, 255 * 128, 236 * 128, 237 * 128, 0, 0, 46 * 128, 54 * 128},
-    {255 * 128, 242 * 128, 0, 28 * 128, 174 * 128, 166 * 128, 49 * 128, 54 * 128},
-    {255 * 128, 0, 140 * 128, 36 * 128, 239 * 128, 81 * 128, 146 * 128, 57 * 128}};
-inline constexpr uint16_t kBlack[3] = {1216, 704, 832};
+// A channel of cmyk_to_bgra: the product of the inks' shares by these numbers. The colours of solid inks
+// are given by levels, `solid` by cyan (4), magenta (2) and yellow (1), as programs for print show them;
+// `black` is what black adds to a tenth of paper, in 128ths of a level.
+struct InkCurve {
+    int paper, y, m, my, c, cy, cm, cmy, black;
+
+    static constexpr InkCurve Of(const int (&solid)[8], int black) {
+        const auto difference = [&](int with, int without) { return 128 * (with - without); };
+        return {64 * solid[0] + 5,
+                difference(solid[1], solid[0]),
+                difference(solid[2], solid[0]),
+                difference(solid[3] + solid[0], solid[1] + solid[2]),
+                difference(solid[4], solid[0]),
+                difference(solid[5] + solid[0], solid[1] + solid[4]),
+                difference(solid[6] + solid[0], solid[2] + solid[4]),
+                difference(solid[7] + solid[1] + solid[2] + solid[4], solid[0] + solid[3] + solid[5] + solid[6]),
+                2 * black};
+    }
+};
+
+// Red, green and blue.
+inline constexpr InkCurve kInkCurves[3] = {InkCurve::Of({255, 255, 236, 237, 0, 0, 46, 54}, 1216),
+                                           InkCurve::Of({255, 242, 0, 28, 174, 166, 49, 54}, 704),
+                                           InkCurve::Of({255, 0, 140, 36, 239, 81, 146, 57}, 832)};
 
 struct Kernels {
     uint32_t (*accumulateRow)(int32_t* cells, uint8_t* alpha, size_t width, uint32_t evenOdd);
@@ -124,6 +158,10 @@ struct Kernels {
     void (*blendOver)(uint32_t* dst, size_t n, uint32_t color);
     void (*rgbToBgra)(const uint8_t* src, uint32_t* dst, size_t n);
     void (*cmykToBgra)(const uint8_t* src, uint32_t* dst, size_t n);
+    void (*spanOver)(uint32_t* dst, const uint32_t* src, size_t n);
+    void (*mulRow)(uint8_t* out, const uint8_t* a, const uint8_t* b, size_t n);
+    void (*mulRowBy)(uint8_t* out, const uint8_t* a, uint8_t k, size_t n);
+    void (*mulRowByAlpha)(uint8_t* out, const uint8_t* a, const uint32_t* p, size_t n);
     ImageKernels image;  // gfx/kernels_image.h
     const char* isa;     // "scalar", "sse2" or "avx2"
 };

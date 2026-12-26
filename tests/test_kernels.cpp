@@ -342,6 +342,43 @@ RGUI_TEST("kernels.blend_over") {
     }
 }
 
+// ---- span_over ----
+
+// Every channel under every alpha, above it too, over every destination.
+RGUI_TEST("kernels.span_over") {
+    using OverFn = void (*)(uint32_t*, const uint32_t*, size_t);
+    for (const auto& variant : Variants<OverFn>("kernels.span_over", rgui_span_over_sse2, rgui_span_over_avx2)) {
+        std::vector<uint32_t> under(256), source(256);
+        for (uint32_t d = 0; d < 256; d++) under[d] = d * 0x01010101u;
+        bool ok = true;
+        for (uint32_t alpha = 0; alpha < 256 && ok; alpha++) {
+            for (uint32_t s = 0; s < 256 && ok; s += 3) {
+                std::fill(source.begin(), source.end(), alpha << 24 | s << 16 | (s + 1) << 8 | (s + 2 < 256 ? s + 2 : 0));
+                std::vector<uint32_t> expect = under, got = under;
+                rgui_span_over_scalar(expect.data(), source.data(), expect.size());
+                variant.fn(got.data(), source.data(), got.size());
+                ok = expect == got;
+                if (!ok) Report(variant.isa, static_cast<int>(alpha), "channel " + std::to_string(s));
+            }
+        }
+        Rng rng{0x9E3779B97F4A7C15ull};
+        for (size_t n = 0; n < 70 && ok; n++) {
+            Buffer dst(rng, n * 4, rng.Below(32)), src(rng, n * 4, rng.Below(32));
+            std::vector<uint32_t> pixels(n + 1), over(n + 1);
+            for (uint32_t& pixel : pixels) pixel = Pixel(rng, 1);
+            for (uint32_t& pixel : over) pixel = Pixel(rng, 1);
+            dst.Put(pixels.data(), n * 4);
+            src.Put(over.data(), n * 4);
+            Buffer expect = dst;
+            rgui_span_over_scalar(pixels.data(), over.data(), n);
+            expect.Put(pixels.data(), n * 4);
+            variant.fn(reinterpret_cast<uint32_t*>(dst.Data()), reinterpret_cast<const uint32_t*>(src.Data()), n);
+            ok = SameBytes(dst, expect);
+            if (!ok) Report(variant.isa, static_cast<int>(n), "length");
+        }
+    }
+}
+
 // Every coverage of every channel value over a few destinations, opaque and not: the 65,536 products.
 RGUI_TEST("kernels.blend_products") {
     for (const auto& variant : Variants<SolidFn>("kernels.blend_products", rgui_blend_solid_sse2, rgui_blend_solid_avx2)) {
@@ -830,6 +867,82 @@ RGUI_TEST("kernels.image_masks") {
                 CHECK_EQ(variant.fn->commonBits(pixels.data() + 1, n), 0xFEFFFF7Fu);
                 pixels[i + 1] = 0xFFFFFFFFu;
             }
+        }
+    }
+}
+
+// The colour of inks as the numbers of kInkCurves mean it, without rounding: the solid colours mixed in
+// every ink, black over them.
+double ExactInk(const uint8_t* ink, int channel) {
+    const rgui::gfx::InkCurve& curve = rgui::gfx::kInkCurves[channel];
+    const double c = ink[0] / 255.0, m = ink[1] / 255.0, y = ink[2] / 255.0, k = ink[3] / 255.0;
+    const double solid = (128.0 * ((curve.paper - 5) / 64) + curve.y * y + curve.m * m + curve.my * m * y + curve.c * c +
+                          curve.cy * c * y + curve.cm * c * m + curve.cmy * c * m * y) / 128;
+    return solid * (1 - 0.9 * k) + (1 - c) * (1 - m) * (1 - y) * k * curve.black / 256;
+}
+
+RGUI_TEST("kernels.cmyk_colors") {
+    std::vector<uint8_t> inks;
+    for (int i = 0; i < 18 * 18 * 18 * 18; i++) {
+        for (const int step : {1, 18, 18 * 18, 18 * 18 * 18}) inks.push_back(static_cast<uint8_t>(i / step % 18 * 15));
+    }
+    std::vector<uint32_t> pixels(inks.size() / 4);
+    rgui_cmyk_to_bgra_scalar(inks.data(), pixels.data(), pixels.size());
+    double worst = 0;
+    for (size_t i = 0; i < pixels.size(); i++) {
+        for (int channel = 0; channel < 3; channel++) {
+            const double off = (pixels[i] >> (16 - 8 * channel) & 255) - ExactInk(&inks[4 * i], channel);
+            worst = std::max(worst, off < 0 ? -off : off);
+        }
+    }
+    CHECK(worst < 0.75);
+    CHECK_EQ(pixels[0], 0xFFFFFFFFu);
+}
+
+// ---- mul_row, mul_row_by, mul_row_by_alpha ----
+
+// All 65,536 pairs, then every length and offset, in place too.
+RGUI_TEST("kernels.mul_row") {
+    using MulFn = void (*)(uint8_t*, const uint8_t*, const uint8_t*, size_t);
+    using ByFn = void (*)(uint8_t*, const uint8_t*, uint8_t, size_t);
+    using AlphaFn = void (*)(uint8_t*, const uint8_t*, const uint32_t*, size_t);
+    const auto rows = Variants<MulFn>("kernels.mul_row", rgui_mul_row_sse2, rgui_mul_row_avx2);
+    const auto bys = Variants<ByFn>("kernels.mul_row", rgui_mul_row_by_sse2, rgui_mul_row_by_avx2);
+    const auto alphas = Variants<AlphaFn>("kernels.mul_row", rgui_mul_row_by_alpha_sse2, rgui_mul_row_by_alpha_avx2);
+    std::vector<uint8_t> all(256), other(256), expect(256), got(256);
+    std::vector<uint32_t> pixels(256);
+    for (size_t i = 0; i < 256; i++) all[i] = static_cast<uint8_t>(i);
+    for (size_t v = 0; v < rows.size(); v++) {
+        for (uint32_t k = 0; k < 256; k++) {
+            std::fill(other.begin(), other.end(), static_cast<uint8_t>(k));
+            for (uint32_t i = 0; i < 256; i++) pixels[i] = k << 24 | i * 0x010101u;
+            for (uint32_t i = 0; i < 256; i++) expect[i] = static_cast<uint8_t>((i * k * 2 + 255) / 510);  // rounded
+            rgui_mul_row_scalar(got.data(), all.data(), other.data(), 256);
+            bool ok = got == expect;
+            rows[v].fn(got.data(), all.data(), other.data(), 256);
+            ok = ok && got == expect;
+            bys[v].fn(got.data(), all.data(), static_cast<uint8_t>(k), 256);
+            ok = ok && got == expect;
+            alphas[v].fn(got.data(), all.data(), pixels.data(), 256);
+            if (!ok || got != expect) Report(rows[v].isa, static_cast<int>(k), "products");
+        }
+        Rng rng{0xD1B54A32D192ED03ull};
+        for (size_t n = 0; n < 140; n++) {
+            Buffer a(rng, n, rng.Below(32)), b(rng, n, rng.Below(32)), p(rng, n * 4, rng.Below(32));
+            Buffer out(rng, n, rng.Below(32));
+            std::vector<uint32_t> alpha(n + 1);
+            std::memcpy(alpha.data(), p.Data(), n * 4);
+            const uint8_t k = rng.Byte();
+            Buffer want = out;
+            rgui_mul_row_scalar(want.Data(), a.Data(), b.Data(), n);
+            rows[v].fn(out.Data(), a.Data(), b.Data(), n);
+            bool ok = SameBytes(out, want);
+            rgui_mul_row_by_scalar(want.Data(), out.Data(), k, n);
+            bys[v].fn(out.Data(), out.Data(), k, n);
+            ok = ok && SameBytes(out, want);
+            rgui_mul_row_by_alpha_scalar(want.Data(), out.Data(), alpha.data(), n);
+            alphas[v].fn(out.Data(), out.Data(), reinterpret_cast<const uint32_t*>(p.Data()), n);
+            if (!ok || !SameBytes(out, want)) Report(rows[v].isa, static_cast<int>(n), "length");
         }
     }
 }

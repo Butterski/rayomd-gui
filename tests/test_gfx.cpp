@@ -583,8 +583,11 @@ RGUI_TEST("gfx.canvas_clip_box") {
         state ^= state << 5;
         return state % n;
     };
-    // A coordinate in 16ths, on a pixel now and then.
-    const auto place = [&](int n) { return static_cast<float>(below(static_cast<uint32_t>(n))) + (below(4) ? static_cast<float>(below(256)) / 256 : 0); };
+    // A coordinate in 256ths, on a pixel now and then.
+    const auto place = [&](uint32_t n) {
+        const float whole = static_cast<float>(below(n));
+        return whole + (below(4) ? static_cast<float>(below(256)) / 256 : 0);
+    };
     Image picture;
     picture.width = 9;
     picture.height = 7;
@@ -603,7 +606,8 @@ RGUI_TEST("gfx.canvas_clip_box") {
         const Matrix m = turns[below(4)];
         bool plain = true;
         for (uint32_t i = 0; i < clips; ++i) {
-            const float x = place(20) - 2, y = place(15) - 2, w = below(9) ? place(34) : place(2), h = below(9) ? place(28) : place(2);
+            const float x = place(20) - 2, y = place(15) - 2;
+            const float w = below(9) ? place(34) : place(2), h = below(9) ? place(28) : place(2);
             Path box;
             box.AddRect(x, y, w, h);
             Path mask = MaskRect(x, y, w, h);
@@ -632,19 +636,22 @@ RGUI_TEST("gfx.canvas_clip_box") {
             shape.AddRoundRect(place(20), place(15), 9 + place(20), 9 + place(10), 4);
         }
         const uint32_t color = below(2) ? 0xFF90A0B0u : 0x60504030u, kind = below(5);
+        const uint8_t opacity = below(2) ? 128 : 255;
         const int left = static_cast<int>(below(30)), top = static_cast<int>(below(20));
-        const Matrix at = below(2) ? Matrix{9, 0, 0, 7, static_cast<double>(left), static_cast<double>(top)} : Matrix{17.5, 0, 0, 12.25, 3.5, 4.75};
+        const Matrix whole{9, 0, 0, 7, static_cast<double>(left), static_cast<double>(top)};
+        const Matrix at = below(2) ? whole : Matrix{17.5, 0, 0, 12.25, 3.5, 4.75};
         for (Canvas* canvas : {&a, &b}) {
             if (kind == 0) canvas->FillPath(shape, {}, FillRule::NonZero, Paint::Solid(color));
             if (kind == 1) canvas->FillRect({left, top, left + 20, top + 9}, color);
             if (kind == 2) canvas->DrawMask(glyph.data(), 12, {left, top, left + 12, top + 10}, color);
-            if (kind == 3) canvas->DrawImage(picture, at, below(1) ? 128 : 255, true);
+            if (kind == 3) canvas->DrawImage(picture, at, opacity, true);
             if (kind == 4) canvas->DrawStencil(stencil, at, Paint::Solid(color), true);
         }
         int most = 0;
         for (size_t i = 0; i < boxes.data.size(); ++i) {
             for (int shift = 0; shift < 32; shift += 8) {
-                most = std::max(most, std::abs(static_cast<int>(boxes.data[i] >> shift & 255) - static_cast<int>(masks.data[i] >> shift & 255)));
+                const int one = static_cast<int>(boxes.data[i] >> shift & 255), two = static_cast<int>(masks.data[i] >> shift & 255);
+                most = std::max(most, std::abs(one - two));
             }
         }
         if (plain) CHECK_EQ(a.MaskBytes(), size_t(0));

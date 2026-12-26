@@ -5,9 +5,10 @@
  * void rgui_blend_span_<isa>(uint32_t* dst, const uint32_t* src, const uint8_t* coverage, size_t n)
  *
  * Channels are widened to 16-bit words. mul255(a, b) = (t + (t >> 8)) >> 8 with t = a * b + 128 is
- * (257 t) >> 16, so pmullw, paddw and pmulhuw compute it exactly. 255 - sa is sa ^ 255. s + d is kept to its low byte, as the reference does, before
- * the unsigned saturating pack. SSE2 takes 4 pixels at a time, AVX2 8; the rest go one at a time
- * (AVX2 hands its remainder to the SSE2 code after vzeroupper). */
+ * (257 t) >> 16, so pmullw, paddw and pmulhuw compute it exactly. 255 - sa is sa ^ 255. s + d is
+ * kept to its low byte, as the reference does, before the unsigned saturating pack. SSE2 takes 4
+ * pixels at a time, AVX2 8; the rest go one at a time (AVX2 hands its remainder to the SSE2 code
+ * after vzeroupper). */
 #include "asm.h"
 
     RODATA
