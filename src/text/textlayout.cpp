@@ -3,7 +3,6 @@
 
 #include "common/text_utils.h"
 #include "text/emoji.h"
-#include "text/unicode.h"
 
 namespace rgui::text {
 
@@ -30,7 +29,7 @@ void ShapeRun(std::string_view utf8, const FontSet& fonts, float sizePx, bool bo
         g.byteOffset = static_cast<uint32_t>(at);
         if (const size_t whole = emoji ? EmojiLength(utf8, at) : 0) {
             const FontFace& face = fonts.Face(bold);
-            g.advance = static_cast<float>(CellWidth(cp)) * GlyphAdvance(face, face.GlyphForCodePoint('M'), sizePx);
+            g.advance = static_cast<float>(kEmojiCells) * GlyphAdvance(face, face.GlyphForCodePoint('M'), sizePx);
             length = whole;
         } else {
             const FontSet::Resolved resolved = fonts.Resolve(cp, bold);

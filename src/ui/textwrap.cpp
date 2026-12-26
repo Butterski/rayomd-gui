@@ -81,8 +81,13 @@ uint32_t WrapRowsAs(const LineBytes& line, size_t begin, int wrapCells, OnBreak&
     for (size_t i = begin; i < size;) {
         size_t len;
         const uint32_t cp = line.Decode(i, len);
-        if constexpr (kEmoji) len = std::max(len, line.Emoji(i));
-        const int w = cursor.Width(cp);
+        int w = cursor.Width(cp);
+        if constexpr (kEmoji) {
+            if (const size_t whole = line.Emoji(i)) {
+                len = whole;
+                w = text::kEmojiCells;
+            }
+        }
         const bool space = cp == ' ' || cp == '\t';
         size_t brk = npos;
         if (i - rowStart >= kMaxRowBytes) {
@@ -131,8 +136,13 @@ uint32_t WrapLine(std::string_view text, int wrapCells, std::vector<uint32_t>& b
     CellCursor cursor;
     for (size_t i = 0; i < text.size();) {
         size_t len;
-        cursor.Advance(cursor.Width(line.Decode(i, len)));
-        i += emoji ? std::max(len, line.Emoji(i)) : len;
+        int w = cursor.Width(line.Decode(i, len));
+        if (const size_t whole = emoji ? line.Emoji(i) : 0) {
+            len = whole;
+            w = text::kEmojiCells;
+        }
+        cursor.Advance(w);
+        i += len;
     }
     return static_cast<uint32_t>(cursor.col);
 }

@@ -160,8 +160,8 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
 - Emoji in colour (`ui.colorEmoji`, off; the PDF's `ExportSettings::colorEmoji` is another switch). What an emoji
   is and how a sequence is set are the engine's rules (`text::EmojiLength` calls `EmojiEnd`): never a second copy.
   Cells, wrapping and the caret follow from the text and the switch alone, never from the font: an emoji takes
-  the cells of its first character, and `TextEditor::OutOfEmoji` keeps every place out of one. A loop over text
-  that is drawn, measured or stepped through goes by `StepAt` (the editor), `ChunkLayout::emoji` through `Walk`
+  two cells (`text::kEmojiCells`), flags and keycaps too, and `TextEditor::OutOfEmoji` keeps every place out
+  of one. A loop over text that is drawn, measured or stepped through goes by `StepAt` (the editor), `ChunkLayout::emoji` through `Walk`
   (EPUB and DOCX pages, whose advances are the font's) or a `GlyphRun` (labels), where an emoji is a glyph
   without a face. The loops of every key and row are made twice (`WrapRows`, `DrawRow`) and chosen by `text::MayHaveEmoji`,
   so that text without emoji pays nothing. The UI thread never opens the font nor draws an emoji: `ui::EmojiPictures`

@@ -202,9 +202,10 @@ turns them off.
 
 *Color emoji*, in the same section and off by default, shows emoji in the colours of the system's
 emoji font: in the editor, on the EPUB and Word pages and in the app's labels. A sequence, as a
-family, a skin tone, a flag or a keycap, is one picture there and one step of the caret. The text
-is not changed, and neither is an export: a PDF has its own *Color emoji*. It needs a font such as
-Noto Color Emoji (Windows has Segoe UI Emoji); without one the status line says so, and emoji stay text.
+family, a skin tone, a flag or a keycap, is one picture there, two letters wide in the editor, and
+one step of the caret. The text is not changed, and neither is an export: a PDF has its own *Color
+emoji*. It needs a font such as Noto Color Emoji (Windows has Segoe UI Emoji); without one the status
+line says so, and emoji stay text.
 
 Typing helps with the Markdown. Enter continues a list or a quote (`- `, `1. ` counting up,
 `- [ ] `, `> `, at the same indentation) and Enter on an empty item ends it; Tab and Shift+Tab

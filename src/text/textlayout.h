@@ -29,7 +29,7 @@ struct GlyphRun {
 // An unloaded FontSet gives an empty run.
 GlyphRun ShapeRun(std::string_view utf8, const FontSet& fonts, float sizePx, bool bold = false);
 // The same into `run` (cleared first), reusing its storage. With `emoji` each emoji (EmojiLength) is one glyph without a face,
-// as wide as the cells of its first character: a letter's advance each, as in the editor.
+// as wide as kEmojiCells letters, as in the editor.
 void ShapeRun(std::string_view utf8, const FontSet& fonts, float sizePx, bool bold, bool emoji, GlyphRun& run);
 
 // A glyph's advance in px at `sizePx` per em.

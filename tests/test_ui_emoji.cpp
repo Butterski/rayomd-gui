@@ -4,12 +4,18 @@
 #include "runner.h"
 
 #include "text/emoji.h"
+#include "text/fontindex.h"
 #include "ui/displaylist.h"
 #include "ui/emojipictures.h"
 #include "ui/texteditor.h"
 #include "ui/textwrap.h"
+#include "ui/theme.h"
+#include "ui/tokens.h"
+#include "ui/ui.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <random>
 #include <string>
 #include <string_view>
@@ -64,10 +70,17 @@ RGUI_TEST("ui.emoji_wrap") {
         for (const std::string_view part : parts) all += part;
         return all;
     };
-    // Each takes the cells of its first character: two, one for a digit's keycap, a flag's letter and U+26A0.
-    for (const auto& [emoji, cells] : {std::pair<std::string_view, uint32_t>{test::kRocket, 2}, {test::kCoder, 2}, {test::kThumb, 2},
-                                       {test::kKeycap, 1}, {test::kFlag, 1}, {test::kWarning, 1}}) {
-        CHECK_EQ(ui::WrapLine(emoji, 80, breaks, true), cells);
+    for (const std::string_view emoji : kE) {
+        // Two cells, whatever its characters take: a digit's keycap, a flag's letters and U+26A0 as well.
+        CHECK_EQ(ui::WrapLine(emoji, 80, breaks, true), 2u);
+        const std::string row = text({"ab", emoji, "c"});
+        CHECK_EQ(ui::WrapLine(row, 5, breaks, true), 5u);
+        CHECK(breaks.empty());
+        ui::WrapLine(row, 3, breaks, true);
+        CHECK(breaks == (std::vector<uint32_t>{2}));
+        // The cells of a line that wraps are those of its rows together.
+        CHECK_EQ(ui::WrapLine(text({emoji, emoji, emoji}), 4, breaks, true), 6u);
+        CHECK(breaks == (std::vector<uint32_t>{static_cast<uint32_t>(2 * emoji.size())}));
     }
     CHECK_EQ(ui::WrapLine(test::kCoder, 80, breaks), 4u);   // without: as its characters
     // Whole to the next row, and in a row of its own where even that is too narrow.
@@ -82,6 +95,112 @@ RGUI_TEST("ui.emoji_wrap") {
     ui::WrapLine(many, 1 << 20, breaks, true);
     CHECK_EQ(breaks.size(), size_t(2));
     for (const uint32_t at : breaks) CHECK_EQ(at % 11, 0u);
+}
+
+// The columns of a line with emoji and behind them, by the caret, the pointer and the arrows, and of the next row's.
+RGUI_TEST("ui.emoji_columns") {
+    ui::TextEditor editor;
+    editor.SetEmoji(true);
+    Grid(editor, 20);
+    for (const std::string_view emoji : kE) {
+        const std::string line = "x" + std::string(emoji) + "y" + std::string(emoji) + "z\tw";
+        const size_t e = emoji.size();
+        editor.SetText(line + "\n0123456789ab");
+        // Of each place its column: the tab goes to a multiple of four behind them.
+        const std::pair<size_t, int> places[] = {{0, 0}, {1, 1}, {1 + e, 3}, {2 + e, 4}, {2 + 2 * e, 6}, {3 + 2 * e, 7}, {4 + 2 * e, 8}, {5 + 2 * e, 9}};
+        for (const auto& [at, column] : places) {
+            editor.Select(at, at);
+            CHECK_EQ(editor.CaretColumn(), column);
+            CHECK_EQ(editor.PositionAt(24 + 10 * static_cast<float>(column) + 1, 20), at);
+            editor.HandleKey(Key::Down, 0, nullptr);
+            CHECK_EQ(editor.Caret(), line.size() + 1 + static_cast<size_t>(column));
+            editor.HandleKey(Key::Up, 0, nullptr);
+            CHECK_EQ(editor.Caret(), at);
+        }
+    }
+}
+
+// The switch turned with the caret at each character of an emoji, and with a selection that ends there.
+RGUI_TEST("ui.emoji_switched") {
+    for (const std::string_view emoji : kE) {
+        const std::string text = "ab" + std::string(emoji) + "cd " + std::string(emoji) + std::string(emoji);
+        const size_t end = 2 + emoji.size();
+        for (size_t at = 2; at <= end; at++) {
+            if (at < end && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80) continue;
+            ui::TextEditor editor;
+            Grid(editor, 5);
+            editor.SetText(text);
+            editor.Select(at, at);
+            CHECK_EQ(editor.Caret(), at);
+            const int before = editor.CaretColumn();
+            const size_t rows = editor.Wrap().RowCount();
+            editor.SetEmoji(true);
+            CHECK_EQ(editor.Caret(), at == 2 ? at : end);
+            CHECK_EQ(editor.CaretColumn(), at == 2 ? 2 : 4);
+            CHECK(Whole(editor));
+            editor.SetEmoji(false);
+            CHECK_EQ(editor.Wrap().RowCount(), rows);
+            if (at == 2 || at == end) CHECK_EQ(editor.CaretColumn(), before);
+            editor.Select(0, at);
+            editor.SetEmoji(true);
+            CHECK_EQ(editor.SelectedText(), text.substr(0, at == 2 ? at : end));
+            editor.HandleText("!");
+            CHECK_EQ(editor.CopyText(), "!" + text.substr(at == 2 ? at : end));
+            CHECK(Whole(editor));
+        }
+    }
+}
+
+// What a frame has: a picture within its two cells, the selection behind both, and the letter after them.
+RGUI_TEST("ui.emoji_drawn") {
+    text::FontIndex index;
+    index.SetDirectories({"/usr/share/fonts"});
+    text::FontSet fonts;
+    if (!fonts.Load(index, {"DejaVu Sans Mono"}, {"DejaVu Sans"})) {
+        std::printf("skip ui.emoji_drawn: DejaVu Sans Mono not installed\n");
+        return;
+    }
+    const UseEmojiFont font(UseEmojiFont::Kind::Layers);
+    test::HeadlessPlatform platform;
+    ui::EmojiPictures pictures([&](std::function<void()> task) { platform.PostToUi(std::move(task)); }, [] {}, [] { CHECK(false); });
+    const ui::Tokens tokens = ui::BuildTokens(ui::BundledPalette(*ui::FindBundledTheme("tokyo-night")), ui::TokenSources{});
+    ui::Context ctx;
+    ctx.SetFonts(&fonts);
+    ctx.SetTokens(&tokens);
+    ctx.SetEmoji(&pictures);
+    ui::TextEditor editor;
+    editor.SetEmoji(true);
+    double now = 1000;
+    const ui::DisplayList* list = nullptr;
+    const auto frame = [&] {
+        pictures.BeginFrame();
+        ctx.BeginFrame(800, 600, 1.0, now += 16);
+        editor.Frame(ctx, {0, 0, 800, 600});
+        list = ctx.EndFrame().displayList;
+        pictures.EndFrame();
+        return pictures.Settled();
+    };
+    for (const std::string_view emoji : kE) {
+        editor.SetText("a" + std::string(emoji) + "b");
+        editor.Select(1, 1 + emoji.size());
+        CHECK(platform.PumpUntil(frame, 10000));
+        const float column = editor.ColumnWidth(), left = 24 + column, right = left + 2 * column;
+        int images = 0, behind = 0, letters = 0;
+        for (const ui::Command& c : list->Commands()) {
+            if (c.type == ui::CommandType::Image) {
+                images++;
+                CHECK(c.rect.x >= left - 1 && c.rect.Right() <= right + 1 && c.rect.w > column);
+            } else if (c.type == ui::CommandType::Rect && c.color == tokens.colors.selection.Premultiplied()) {
+                behind++;
+                CHECK_NEAR(c.rect.x, left, 1.0);
+                CHECK_NEAR(c.rect.Right(), right, 1.0);
+            } else if (c.type == ui::CommandType::Glyphs && c.color == tokens.colors.text.Premultiplied()) {
+                const ui::GlyphInstance* const glyphs = list->GlyphArena().data() + c.glyphBegin;
+                for (uint32_t i = 0; i < c.glyphCount; i++) letters += std::abs(glyphs[i].x - right) < 0.01f;
+            }
+        }
+        CHECK(images == 1 && behind == 1 && letters == 1);
+    }
 }
 
 RGUI_TEST("ui.emoji_caret") {
@@ -109,10 +228,10 @@ RGUI_TEST("ui.emoji_caret") {
         CHECK(editor.SelectionStart() == 1 && editor.SelectionEnd() == next && editor.Caret() == 1);
         // A click before or behind its middle.
         editor.Select(end, end);
-        const int cells = editor.CaretColumn() - 1;
+        CHECK_EQ(editor.CaretColumn(), 3);
         const auto click = [&](float col) { return editor.PositionAt(24 + 10 * col, 20); };
-        CHECK_EQ(click(1 + 0.4f * static_cast<float>(cells)), size_t(1));
-        CHECK_EQ(click(1 + 0.6f * static_cast<float>(cells)), end);
+        CHECK_EQ(click(1.9f), size_t(1));
+        CHECK_EQ(click(2.1f), end);
         // Deleted whole, and back at once.
         editor.HandleKey(Key::Backspace, 0, nullptr);
         CHECK_EQ(editor.CopyText(), "a" + std::string(emoji) + "b");

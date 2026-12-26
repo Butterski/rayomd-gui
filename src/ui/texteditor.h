@@ -8,6 +8,7 @@
 // margin, `# Start writing` as the placeholder.
 #pragma once
 
+#include "text/emoji.h"
 #include "text/textlayout.h"
 #include "ui/markdownhighlight.h"
 #include "ui/textbuffer.h"
@@ -72,7 +73,7 @@ public:
     // On by default. Off, the highlighter holds nothing and rows draw as they did without it.
     void SetSyntaxColors(bool on);
     bool SyntaxColors() const { return syntaxColors_; }
-    // Emoji as pictures (Context::SetEmoji draws them): each takes the cells of its first character, and the caret, the
+    // Emoji as pictures (Context::SetEmoji draws them): each takes two cells (text::kEmojiCells), and the caret, the
     // pointer and deleting go over all of its characters at once. Off by default.
     void SetEmoji(bool on);
     // Wiki links and embeds coloured (Obsidian's dialect).
@@ -237,11 +238,14 @@ private:
 
     // text::EmojiLength at `pos`.
     size_t EmojiAt(size_t pos) const;
-    // The character at `pos`, and the bytes to the next place of the caret: its own, or those of the emoji it begins.
-    uint32_t StepAt(size_t pos, size_t& len) const {
+    // The cells at `cell` of what is at `pos`, a character or an emoji, and its bytes: the next place of the caret is behind it.
+    int StepAt(size_t pos, const CellCursor& cell, size_t& len) const {
         const uint32_t cp = buffer_.Decode(pos, len);
-        if (wrap_.Emoji()) len = std::max(len, EmojiAt(pos));
-        return cp;
+        if (const size_t emoji = wrap_.Emoji() ? EmojiAt(pos) : 0) {
+            len = emoji;
+            return text::kEmojiCells;
+        }
+        return cell.Width(cp);
     }
     // `pos`, or where that is inside an emoji shown as a picture, the emoji's end (`after`) or start.
     size_t OutOfEmoji(size_t pos, bool after) const;

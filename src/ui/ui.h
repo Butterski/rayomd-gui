@@ -158,7 +158,7 @@ public:
     // default Tokens{} is used; without fonts text draws nothing and measures 0.
     void SetFonts(const text::FontSet* fonts);
     const text::FontSet* Fonts() const { return fonts_; }
-    // Emoji are drawn as pictures of `pictures`, each as wide as the cells of its first character; nullptr (as at first): all
+    // Emoji are drawn as pictures of `pictures`, each two letters wide (text::kEmojiCells); nullptr (as at first): all
     // text is text. It must outlive the frames until another is set.
     void SetEmoji(EmojiPictures* pictures);
     EmojiPictures* Emoji() const { return emoji_; }

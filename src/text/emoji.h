@@ -15,6 +15,9 @@ namespace rgui::text {
 // The bytes the engine looks at to find an emoji's end, at most; its longest have 35.
 constexpr size_t kEmojiWindow = 128;
 
+// The cells an emoji takes in text of a fixed width, whatever its characters take as text: its picture is about a square.
+constexpr int kEmojiCells = 2;
+
 // EmojiLength where one may begin.
 size_t EmojiLengthAt(std::string_view text, size_t at);
 

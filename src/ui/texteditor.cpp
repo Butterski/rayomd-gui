@@ -36,6 +36,7 @@ void TextEditor::SetEmoji(bool on) {
     wrap_.SetEmoji(buffer_, on);
     caret_ = OutOfEmoji(caret_, true);
     anchor_ = OutOfEmoji(anchor_, true);
+    desiredCol_ = -1;
     ClampScroll();
 }
 
@@ -310,8 +311,7 @@ int TextEditor::ColumnOf(size_t rowStart, size_t pos) const {
     CellCursor cell;
     for (size_t p = rowStart; p < pos;) {
         size_t len;
-        const uint32_t cp = StepAt(p, len);
-        cell.Advance(cell.Width(cp));
+        cell.Advance(StepAt(p, cell, len));
         p += len;
     }
     return cell.col;
@@ -344,8 +344,7 @@ size_t TextEditor::PositionInRow(size_t row, float col, bool* atRowEnd) const {
     CellCursor cell;
     for (size_t p = start; p < end;) {
         size_t len;
-        const uint32_t cp = StepAt(p, len);
-        const int w = cell.Width(cp);
+        const int w = StepAt(p, cell, len);
         if (col < static_cast<float>(cell.col) + static_cast<float>(w) * 0.5f) return p;
         cell.Advance(w);
         p += len;
@@ -947,8 +946,13 @@ void TextEditor::Draw(Context& ctx, RectF rect, bool focused) {
                     cp = 0xFFFD;
                     len = 1;
                 }
-                cell.Advance(cell.Width(cp));
-                i += wrap_.Emoji() ? std::max(len, text::EmojiLength(before, i)) : len;
+                int w = cell.Width(cp);
+                if (const size_t emoji = wrap_.Emoji() ? text::EmojiLength(before, i) : 0) {
+                    len = emoji;
+                    w = text::kEmojiCells;
+                }
+                cell.Advance(w);
+                i += len;
             }
             caret.x += static_cast<float>(cell.col - start) * colWidth_;
         }
@@ -1035,9 +1039,10 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
                 cp = 0xFFFD;
                 len = 1;
             }
-            const int w = cell.Width(cp);
+            int w = cell.Width(cp);
             if (const size_t emoji = wrap_.Emoji() ? text::EmojiLength(preedit_, i) : 0) {
                 len = emoji;
+                w = text::kEmojiCells;
                 NoteEmoji(std::string_view(preedit_).substr(i, len), col, w, 0);
             } else {
                 place(cp, w, 0);
@@ -1056,7 +1061,7 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
             if (preeditHere && p == caret_) drawPreedit();
             size_t len;
             const uint32_t cp = buffer_.Decode(p, len);
-            const int w = cell.Width(cp);
+            int w = cell.Width(cp);
             const bool selected = p >= selStart && p < selEnd;
             if (selected && selColA < 0) selColA = col;
             if (p >= nextRun) {
@@ -1069,6 +1074,7 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
             if constexpr (pictures.value) emoji = EmojiAt(p);
             if (emoji != 0) {
                 len = emoji;
+                w = text::kEmojiCells;
                 std::string scratch;
                 NoteEmoji(buffer_.Range(p, len, scratch), col, w, selected ? kSelectedSlot : slot);
             } else {

@@ -50,7 +50,7 @@ struct CellCursor {
 
 // Wraps one line (without its '\n') at `wrapCells` (>= 1): the byte offsets where its second
 // and later rows start go to `breaks` (cleared first). Returns the line's cells unwrapped. With
-// `emoji` an emoji (text::EmojiLength) takes the cells of its first character and is never cut.
+// `emoji` an emoji (text::EmojiLength) takes text::kEmojiCells and is never cut.
 uint32_t WrapLine(std::string_view line, int wrapCells, std::vector<uint32_t>& breaks, bool emoji = false);
 
 class WrapLayout {
