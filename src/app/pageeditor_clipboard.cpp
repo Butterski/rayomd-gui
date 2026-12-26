@@ -110,6 +110,7 @@ void PageEditor::PasteNow(std::string text) {
         text.clear();
         for (const doc::InlineSpan& span : copiedSpans_) {
             if (!span.raw || IsReference(span)) text += span.text;
+            else if (IsNoteLink(span)) text += Shown(span.text, doc::InlinePlace::Line);
             else if (span.text == "<br>") text += '\n';
             else if (span.text.find('\n') != std::string::npos && AllBlank(OneLine(span.text))) text += ' ';
         }

@@ -118,6 +118,10 @@ std::string Relined(std::string_view content, std::string_view from, const std::
 
 std::string NoComments(std::string text);
 
+// Which bytes of a line are marks that only Obsidian's dialect takes for some, each 1: "[[note|" and "]]" of a link to a note,
+// "==" around marked text, "%%words%%".
+std::string DialectMarks(std::string_view line);
+
 // `text` without its inline code, for what brackets in it do.
 std::string NoCode(std::string text);
 

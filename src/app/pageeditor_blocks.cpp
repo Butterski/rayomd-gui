@@ -41,7 +41,10 @@ bool PageEditor::HasPicture(const Paragraph& p) const {
 bool PageEditor::WholeCode(std::vector<Paragraph>& lines) const {
     Position at;
     Paragraph p;
-    while (PreviousParagraph(lines.front().at, at) && Find(at, p) && p.code && LineEnd(p.end) + 1 == lines.front().lineStart) lines.insert(lines.begin(), std::move(p));
+    const auto own = lines.size();
+    for (at = lines.front().at; PreviousParagraph(at, at) && Find(at, p) && p.code && LineEnd(p.end) + 1 == (lines.size() > own ? lines.back() : lines.front()).lineStart;) lines.push_back(std::move(p));
+    std::reverse(lines.begin() + static_cast<std::ptrdiff_t>(own), lines.end());
+    std::rotate(lines.begin(), lines.begin() + static_cast<std::ptrdiff_t>(own), lines.end());
     while (NextParagraph(lines.back().at, at) && Find(at, p) && p.code && LineEnd(lines.back().end) + 1 == p.lineStart) lines.push_back(std::move(p));
     if (lines.front().lineStart > 0) {
         const std::string fence = Copy(LineStart(lines.front().lineStart - 1), lines.front().lineStart - 1);
@@ -58,7 +61,7 @@ bool PageEditor::AsCode(const Paragraph& p, uint32_t from, uint32_t to, std::str
     for (const doc::InlineSpan& span : Spans(p, std::max(from, FirstAt(p.at)), std::max(to, FirstAt(p.at)))) {
         const bool line = span.raw && (span.text == "<br>" || AllBlank(OneLine(span.text)));
         if (span.raw && !line && Shown(span.text, doc::InlinePlace::Line).empty()) return false;
-        code += line ? "\n" : span.text;
+        code += line ? "\n" : IsNoteLink(span) ? Shown(span.text, doc::InlinePlace::Line) : span.text;   // links without where they lead
     }
     return true;
 }

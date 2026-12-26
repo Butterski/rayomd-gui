@@ -306,6 +306,15 @@ void PageEditor::EraseNow(bool forward, bool word) {
             return;
         }
     }
+    if (!p.empty && !forward && !word) {
+        // The page has one of the spaces side by side: the one before the caret goes.
+        const size_t at = editor_.Caret(), size = editor_.Buffer().Size();
+        const auto blank = [&](size_t i) { return i < size && Blank(editor_.Buffer().At(i)); };
+        if (at > p.begin + 1 && at <= LineEnd(p.end) && blank(at - 1) && (blank(at - 2) || blank(at)) && !AllBlank(Copy(LineStart(at), at))) {
+            Apply({{at - 1, 1, ""}}, at - 1);
+            return;
+        }
+    }
     if (!p.empty) {
         const auto next = [&](const Position& at) { return forward ? (word ? map_->NextWord(at) : map_->Next(at)) : (word ? map_->PreviousWord(at) : map_->Previous(at)); };
         Position to = next(caret_);

@@ -202,7 +202,7 @@ bool PageEditor::Written(size_t at, std::string_view text, std::string& written,
         if (atx && NameOf(head + piece + after) != std::string::npos && NameOf(before + after) == std::string::npos) return false;
         if (atx && NameOf(head + piece + lineAfter) == std::string::npos && NameOf(before + lineAfter) != std::string::npos) return false;
         if (piece == "[" && after.find("![") != std::string::npos) return false;   // the engine looks for links before pictures
-        if (piece == "!" && after.substr(0, 1) == "[") return false;   // it would be a picture
+        if (piece.back() == '!' && (piece.size() == 1 || obsidian_) && after.substr(0, 1) == "[") return false;   // it would be a picture, or what is embedded
         if (text.back() == '\\' && after.substr(0, 1) == "@") return false;   // which keeps a reference from being one, and does not show
         if (!content && NamesCaption(head.substr(std::min(line, head.size())) + piece + lineAfter)) return false;
         if (beside && !IsCaption(lineBefore + lineAfter) && IsCaption(head.substr(std::min(line, head.size())) + piece + lineAfter)) return false;
@@ -210,7 +210,6 @@ bool PageEditor::Written(size_t at, std::string_view text, std::string& written,
         if (inCell_ && after.empty() && !piece.empty() && piece.back() == '\\') return false;
         if (atx && ClosesHeading(head + piece + after)) return false;
         if (!Holds(inCaption_, head + piece + after) || (MadePicture(head + piece + after, wanted) && !MadePicture(before + after, wanted))) return false;
-        if (obsidian_ && text == "`" && piece == typed && (lineBefore + lineAfter).find("==") != std::string::npos) return false;   // Shown does not know that mark
         if (known && inCell_ && Ambiguous(head + piece + after) && !Ambiguous(Copy(p.begin, p.end))) return false;
         if (known && (p.led || p.followed) && !InSentence(p, head + piece + after)) return false;
         return (known ? Reading(p, head + piece + Copy(at, p.end)) : Plain(Shown(head + piece + after, Here()))) == wanted &&
@@ -449,13 +448,14 @@ void PageEditor::TypeApart(std::string_view text) {
 bool PageEditor::AtFence(const Paragraph& p, size_t& mark) const {
     if (!p.code || p.begin != p.end) return false;
     const std::string line = Copy(LineStart(p.begin), LineEnd(p.begin));
-    mark = std::min(line.find_first_not_of(" \t>"), line.size());
-    return line.compare(mark, 3, "```") == 0 || line.compare(mark, 3, "~~~") == 0;
+    mark = std::min(line.find_first_not_of(" \t", ui::markdown::ParseLinePrefix(line).markerEnd), line.size());
+    return IsFence(std::string_view(line).substr(mark));
 }
 
 // The edits that make the marks around a block of code longer when a line of `content`, which is to be in it, would be read
 // as its last one; how much longer.
 size_t PageEditor::WidenFence(const Paragraph& p, std::string_view content, std::vector<Replacement>& edits) const {
+    if (content.find("```") == std::string_view::npos && content.find("~~~") == std::string_view::npos) return 0;
     std::vector<Paragraph> lines(1, p);
     (void)WholeCode(lines);
     const size_t first = lines.front().lineStart, last = LineEnd(lines.back().end);
@@ -481,9 +481,10 @@ size_t PageEditor::WidenFence(const Paragraph& p, std::string_view content, std:
 
 // What stands before each line of a block of code: its container's marks, as before the marks that open it.
 std::string PageEditor::CodeInside(const Paragraph& p) const {
-    std::vector<Paragraph> lines(1, p);
-    (void)WholeCode(lines);
-    const size_t first = lines.front().lineStart;
+    // Up from line to line, by where their paragraphs begin.
+    size_t first = p.lineStart, begin = 0, end = 0;
+    for (Position at = p.at; PreviousParagraph(at, at) && map_->Of().flow->styles->paragraphs[map_->ParagraphOf(at).style].role == p.style->role &&
+                             map_->ParagraphRange(at, begin, end) && LineEnd(end) + 1 == first;) first = LineStart(begin);
     const std::string open = first > 0 ? Copy(LineStart(first - 1), first - 1) : std::string();
     const size_t mark = open.find_first_of("`~");
     if (mark == std::string::npos || open.find_first_not_of(" >") != mark) return AllBlank(p.prefix) || p.prefix.find('>') != std::string::npos ? p.prefix : std::string();
@@ -509,8 +510,12 @@ bool PageEditor::OpenCode() {
     Paragraph p;
     size_t mark = 0;
     if (!inCodeBlock_ || !Current() || !Find(caret_, p) || !AtFence(p, mark)) return false;
-    const size_t at = LineStart(p.begin);
-    Apply({{at, 0, Copy(at, at + mark) + "\n"}}, at + mark);
+    const size_t at = LineStart(p.begin), end = LineEnd(p.begin);
+    const std::string inside = Continuation(Copy(at, at + mark)), above = at > 0 ? Copy(LineStart(at - 1), at - 1) : std::string();
+    const std::string_view opening = std::string_view(above).substr(ui::markdown::ParseLinePrefix(above).markerEnd);
+    // Above the fence that ends the block, or below one that nothing ends yet.
+    if (IsFence(opening.substr(std::min(opening.find_first_not_of(" \t"), opening.size())))) Apply({{at, 0, inside + "\n"}}, at + inside.size());
+    else Apply({{end, 0, "\n" + inside}}, end + 1 + inside.size());
     return true;
 }
 
@@ -518,6 +523,15 @@ bool PageEditor::OpenCode() {
 bool PageEditor::AtThing(size_t at) const {
     const std::string before = Copy(std::max(LineStart(at), at - std::min<size_t>(at, 2)), at), after = Copy(at, std::min(LineEnd(at), at + 4));
     return IsPicture(after) || after.compare(0, 2, "$$") == 0 || before == "$$" || (!before.empty() && before.back() == '}');
+}
+
+// Whether `at` is in "[[note|words]]", which brackets and bars would end.
+bool PageEditor::InNoteName(size_t at) const {
+    const std::string line = Copy(LineStart(at), LineEnd(at));
+    const size_t in = at - LineStart(at), open = in > 0 ? line.rfind("[[", in - 1) : std::string::npos;
+    if (open == std::string::npos || open + 2 > in) return false;
+    const size_t close = line.find("]]", open + 2);
+    return close != std::string::npos && close >= in;
 }
 
 void PageEditor::TypeNow(std::string_view text) {
@@ -541,7 +555,7 @@ void PageEditor::TypeNow(std::string_view text) {
         TypeBeside(here, doc::InlineMarkdown(span, doc::InlinePlace::Line, obsidian_));
         return;
     }
-    if (obsidian_ && Current() && Find(caret_, here) && Copy(here.begin, std::min(here.end, here.begin + 3)) == "![[" && text.find_first_of("[]|") != std::string_view::npos) return;   // no name
+    if (obsidian_ && Current() && Find(caret_, here) && InNoteName(at) && text.find_first_of("[]|`\\") != std::string_view::npos) return;   // no name
     if (Current() && caret_.Valid() && !Find(caret_, here)) return;   // its place is not known
     if (OpenCode() || (!Current() && !inCodeBlock_ && AtThing(at))) {
         Again(std::string(text), Event::Kind::Text);
@@ -583,8 +597,7 @@ void PageEditor::TypeNow(std::string_view text) {
                 Letters(Shown(before + delimiters + between, Here())) + Letters(text) + Letters(Shown(after, Here()))) {
                 const size_t caret = from + between.size() + piece.size();
                 Apply({{from, at - from, between + piece + delimiters}}, caret);
-                plainBegin_ = from;
-                plainEnd_ = caret;
+                if (piece == text) plainBegin_ = from + between.size();   // without a letter the space would be the style's end
                 return;
             }
         }
@@ -617,14 +630,6 @@ void PageEditor::TypeNow(std::string_view text) {
             if (closing > 0 || opening > 0) {
                 const std::string shown = Letters(Shown(before + after, Here()));
                 const auto keeps = [&](size_t place) {
-                    if (obsidian_) {
-                        // Shown does not know that mark: beside it, but not within what it marks.
-                        const std::string all = before + after;
-                        size_t marks = 0;
-                        for (size_t mark = all.find("=="); mark < place; mark = all.find("==", mark + 2)) marks++;
-                        const bool beside = (place > 0 && all[place - 1] == '=') || (place < all.size() && all[place] == '=');
-                        if (beside && (marks % 2 != 0 || (place > 0 && all.compare(place - 1, 2, "==") == 0))) return false;
-                    }
                     std::string line = before + after;
                     line.insert(place, 1, ' ');
                     if (inHeading_ && ClosesHeading(line)) return false;

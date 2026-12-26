@@ -334,6 +334,31 @@ std::string NoComments(std::string text) {
     return text;
 }
 
+std::string DialectMarks(std::string_view line) {
+    std::string marks(line.size(), 0);
+    const auto mark = [&](size_t from, size_t to) { std::fill(marks.begin() + static_cast<std::ptrdiff_t>(from), marks.begin() + static_cast<std::ptrdiff_t>(to), 1); };
+    for (size_t at = 0; at + 1 < line.size();) {
+        const char c = line[at];
+        if (c == '`') {
+            const size_t run = std::min(line.find_first_not_of(c, at), line.size()) - at, close = line.find(std::string(run, c), at + run);
+            at = close == std::string_view::npos ? at + run : close + run;
+            continue;
+        }
+        if (c == '\\' || marks[at] != 0 || line[at + 1] != c || (c != '[' && c != '=' && c != '%')) {
+            at += c == '\\' ? 2 : 1;
+            continue;
+        }
+        const size_t close = line.find(c == '[' ? "]]" : line.substr(at, 2), at + 2);
+        if (close != std::string_view::npos && close > at + 2 && (c != '[' || line.substr(at + 2, close - at - 2).find('[') == std::string_view::npos)) {
+            const size_t bar = c == '[' ? line.substr(0, close).find('|', at) : std::string_view::npos;
+            mark(at - (c == '[' && at > 0 && line[at - 1] == '!' ? 1 : 0), c == '%' ? close : bar == std::string_view::npos ? at + 2 : bar + 1);
+            mark(close, close + 2);
+        }
+        at += 2;
+    }
+    return marks;
+}
+
 std::string NoCode(std::string text) {
     for (size_t at = text.find_first_of("`\\"); at != std::string::npos; at = text.find_first_of("`\\", at)) {
         if (text[at] == '\\') {

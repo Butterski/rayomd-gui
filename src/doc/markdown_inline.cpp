@@ -925,6 +925,8 @@ bool InlineWriter::ReadsBack(std::string_view markdown) {
         size_t left = text.size();
         if (segment.raw) {
             engine::InlineRuns inner;
+            std::string plain;
+            if (options_.obsidian && engine::RewriteObsidian(text, plain)) text = plain;   // a link to a note
             if (text != "<br>") engine::ParseInlineRuns(text, inner);
             left = text == "<br>" ? 1 : inner.text.size();
         }

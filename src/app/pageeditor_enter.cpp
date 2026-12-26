@@ -51,6 +51,13 @@ bool PageEditor::Blocks(const Paragraph& p, std::string_view text) const {
     return false;
 }
 
+// What sets an empty paragraph behind `between` off from a line right below `p` that is none of it.
+std::string PageEditor::Below(const Paragraph& p, const std::string& between) const {
+    const size_t line = LineEnd(p.end);
+    if (p.cell || p.followed || p.style->role == doc::Role::Heading || between[0] != '\n' || !AllBlank(between.substr(between.find_last_of("\n>") + 1)) || line >= editor_.Buffer().Size() || !AllBlank(Copy(p.end, line))) return {};
+    return AllBlank(Copy(line + 1, LineEnd(line + 1))) ? std::string() : "\n" + TrimmedEnd(Continuation(p.prefix));
+}
+
 // Splits a paragraph at the caret with `between`, styles and links ended before it and taken up again after it;
 // `edits` are made with it. `first` and `last`, Markdown, stand before and behind that, one with the text there.
 void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits, const std::string& first, const std::string& last) {
@@ -115,7 +122,12 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
             size_t stop = from, start = from;
             while (stop > p.begin && Blank(editor_.Buffer().At(stop - 1))) stop--;
             while (start < p.end && Blank(editor_.Buffer().At(start))) start++;
-            if (between[0] == '\n' && start < p.end && editor_.Buffer().At(start) == '\n') start += std::min(Copy(start, p.end).find_first_not_of("\n \t>"), p.end - start);   // the line's end is this one
+            // A line that ends there ends with the split: the next one is what the new paragraph begins with.
+            if (start < p.end && editor_.Buffer().At(start) == '\n') {
+                const std::string next = Copy(start + 1, LineEnd(start + 1));
+                start += 1 + std::min(next.find_first_not_of(" \t", ui::markdown::ParseLinePrefix(next).quoteEnd), next.size());
+            }
+            while (p.followed && edits.empty() && start >= p.end && start < editor_.Buffer().Size() && Blank(editor_.Buffer().At(start))) start++;   // up to the formula
             if (!first.empty()) stop = from;
             if (!last.empty()) start = from;
             const std::string head = OneLine(Copy(p.begin, stop)) + first, tail = last + OneLine(Copy(start, p.end));
@@ -125,7 +137,8 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
             if (soft && p.item && Reading(p, Copy(p.begin, stop) + between + Copy(start, p.end)) != Plain(wantedHead + " " + wantedTail)) break;   // whose lines are one
             if (!p.cell && ((!last.empty() && HasDash(Copy(start, p.end))) || IsRule(marker + tail) || (!block && starts(head)) || (soft && StartsBlock(tail, true)) || (LineEnd(p.end) > p.end && NoLastMark(Copy(start, p.end)) != Copy(start, p.end)) || ((p.led || !head.empty()) && last.empty() && (StartsBlock(tail) || Blocks(p, Copy(start, p.end)))) || (first.empty() && turns(Copy(p.begin, stop))))) break;
             const std::string text = first + between + last;
-            edits.insert(edits.begin(), {stop, start - stop, text});
+            const std::string apart = tail.empty() ? Below(p, between) : std::string();
+            edits.insert(edits.begin(), {stop, start - stop, text + apart});
             const size_t caret = stop + text.size();
             Apply(std::move(edits), caret);
             return;
@@ -173,7 +186,12 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
         if (IsRule(marker + tail)) tail.insert(0, 1, '\\');
     }
     const size_t caret = p.begin + head.size() + between.size() + last.size();
-    edits.insert(edits.begin(), {p.begin, p.end - p.begin, head + between + tail});
+    size_t end = p.end;
+    if (tail.empty()) {
+        while (p.followed && edits.empty() && end < editor_.Buffer().Size() && Blank(editor_.Buffer().At(end))) end++;   // up to the formula
+        tail = Below(p, between);
+    }
+    edits.insert(edits.begin(), {p.begin, end - p.begin, head + between + tail});
     Apply(std::move(edits), caret);
 }
 
@@ -254,7 +272,7 @@ void PageEditor::EnterNow(bool soft) {
     }
     const std::string continuation = Continuation(p.prefix);
     const bool heading = p.style->role == doc::Role::Heading;
-    if (soft && !p.named) {   // a figure or formula with a name stays alone
+    if (soft && !p.named && !p.whole) {   // a figure or formula that is a block stays alone
         if (caret_.at > FirstAt(caret_)) SplitAt(p, heading ? "<br>" : "  \n" + continuation);   // a line has text before its end
         return;
     }

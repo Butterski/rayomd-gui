@@ -165,6 +165,7 @@ private:
     std::string CodeInside(const Paragraph& p) const;
     void PutCode(const Paragraph& p, size_t begin, size_t end, const std::string& text);
     bool OpenCode();
+    bool InNoteName(size_t at) const;
     bool AtThing(size_t at) const;
     void TypeApart(std::string_view text);
     void TypeBeside(const Paragraph& p, std::string_view line);
@@ -193,6 +194,7 @@ private:
     bool Blocks(const Paragraph& p, std::string_view text) const;
     bool AllText(const Paragraph& p) const;
     std::string HeadingEnd(const Paragraph& p, std::vector<Replacement>& edits) const;
+    std::string Below(const Paragraph& p, const std::string& between) const;
     void SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits = {}, const std::string& first = {}, const std::string& last = {});
     void PasteNow(std::string text);
     void PasteSpans(const Paragraph& p, std::vector<doc::InlineSpan> copied);
@@ -227,6 +229,7 @@ private:
     // Whether a caption's place can hold `content`.
     static bool Holds(Caption caption, std::string_view content);
     static bool ShowsPicture(const doc::InlineSpan& span);
+    static bool IsNoteLink(const doc::InlineSpan& span);   // "[[note|words]]"
     static bool IsReference(const doc::InlineSpan& span);
     // `spans` with what the writer of inline Markdown does not know of: names that would be taken for references, references
     // beside letters, what a caption's place does not take.

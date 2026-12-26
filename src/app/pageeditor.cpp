@@ -50,7 +50,7 @@ doc::Ghost PageEditor::GhostOf() const {
         const auto begins = [&](std::string_view with) { return std::string_view(rest).substr(0, with.size()) == with; };
         const bool titled = inHeading_ && HeadingText(Copy(start, before));
         const bool shows = text && before - start > ui::markdown::ParseLinePrefix(Copy(start, before) + " ").markerEnd;
-        if (text && (begins("<br") || (shows && begins("<!--")) || (next > at && begins("$$")) || (titled && (begins("#") || NameOf(rest) == 0)) || ((inCell_ || titled) && (begins("](") || begins("</"))))) return here();
+        if (text && (begins("<br") || (shows && begins("<!--")) || (obsidian_ && begins("]]")) || (next > at && begins("$$")) || (titled && (begins("#") || NameOf(rest) == 0)) || ((inCell_ || titled) && (begins("](") || begins("</"))))) return here();
         if (inCell_) return text && next < end && buffer.At(next) == '|' ? here() : ghost;
         const std::string head = Copy(start, std::min(before, start + ui::markdown::kLinePrefixBytes));
         if (text && next == end && before - start > ui::markdown::ParseLinePrefix(head + " ").markerEnd &&
