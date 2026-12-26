@@ -289,6 +289,7 @@ private:
 
     std::string preedit_;
     int preeditCursor_ = -1;
+    int preeditCaret_ = 0;      // the cells before it, as DrawRow has drawn them
 
     bool dragging_ = false;
     int dragGranularity_ = 1;   // 1 characters, 2 words, 3 lines

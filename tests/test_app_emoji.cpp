@@ -104,6 +104,20 @@ RGUI_TEST("app.emoji_pages") {
     }
 }
 
+// A document read before the first frame is laid out once at the start, with its emoji.
+RGUI_TEST("app.emoji_start") {
+    if (Skipped()) return;
+    const UseEmojiFont font(UseEmojiFont::Kind::Layers);
+    Harness h("start", "test-app-emoji");
+    RayoMd::File::WriteAll(h.dir / "doc.md", Text());
+    h.Start("ui.theme=tokyo-night\nui.colorEmoji=true\nexport.format=2\n", (h.dir / "doc.md").u8string());
+    MainWindow& window = h.app->Window();
+    CHECK(h.platform.PumpUntil([&] { return !window.Loading(); }, 10000));   // no frame yet
+    CHECK(h.Settle());
+    CHECK_EQ(window.RequestedGeneration(), 1);
+    CHECK_EQ(window.Flow().Shown()->emoji, true);
+}
+
 // Headers and footers are laid out apart from the pages, and kept from build to build.
 RGUI_TEST("app.emoji_header") {
     if (Skipped()) return;

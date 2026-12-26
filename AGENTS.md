@@ -157,18 +157,19 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   instead of the pane's width: the compositor's tiles list fewer commands, which more than pays for
   the extra commands (a keystroke in `bench.typing` 8 % faster than 1.3.4). Keep every glyph's ink
   inside those bounds, or a tile redrawn for another reason loses the part outside.
-- Emoji in colour (`ui.colorEmoji`, off; the PDF's `ExportSettings::colorEmoji` is another switch). What an emoji
-  is and how a sequence is set are the engine's rules (`text::EmojiLength` calls `EmojiEnd`): never a second copy.
-  Cells, wrapping and the caret follow from the text and the switch alone, never from the font: an emoji takes
-  two cells (`text::kEmojiCells`), flags and keycaps too, and `TextEditor::OutOfEmoji` keeps every place out
-  of one. A loop over text that is drawn, measured or stepped through goes by `StepAt` (the editor), `ChunkLayout::emoji` through `Walk`
-  (EPUB and DOCX pages, whose advances are the font's) or a `GlyphRun` (labels), where an emoji is a glyph
-  without a face. The loops of every key and row are made twice (`WrapRows`, `DrawRow`) and chosen by `text::MayHaveEmoji`,
-  so that text without emoji pays nothing. The UI thread never opens the font nor draws an emoji: `ui::EmojiPictures`
-  has a thread for that, started by the first one shown, whose queue is what the last frame lacked; the build
-  worker measures those of the pages (`FontLibrary::EmojiAdvance`), headers and footers too. A picture is an
-  `Image` command at scale 1. Text in a box of its own (`ObjectKind::Label`), list markers and the texts of
-  objects stay text. The tests make their fonts (`tests/emoji_font.h`); `bench.emoji` needs `RAYOMD_EMOJI_FONT`.
+- Emoji in colour (`ui.colorEmoji`, off; the PDF's `ExportSettings::colorEmoji` is another switch). What an
+  emoji is and how a sequence is set are the engine's rules (`text::EmojiLength` calls `EmojiEnd`): never a
+  second copy. Cells, wrapping and the caret follow from the text and the switch alone, never from the font:
+  an emoji takes two cells (`text::kEmojiCells`), flags and keycaps too, and `TextEditor::OutOfEmoji` keeps
+  every place out of one. A loop over text that is drawn, measured or stepped through goes by `StepAt` (the
+  editor), `ChunkLayout::emoji` through `Walk` (EPUB and DOCX pages, whose advances are the font's) or a
+  `GlyphRun` (labels), where an emoji is a glyph without a face. The loops of every key and row are made
+  twice (`WrapRows`, `DrawRow`) and chosen by `text::MayHaveEmoji`, so that text without emoji pays nothing.
+  The UI thread never opens the font nor draws an emoji: `ui::EmojiPictures` has a thread for that, started
+  by the first one shown, whose queue is what the last frame lacked; the build worker measures those of the
+  pages (`FontLibrary::EmojiAdvance`), headers and footers too. A picture is an `Image` command at scale 1.
+  Text in a box of its own (`ObjectKind::Label`), list markers and the texts of objects stay text. The tests
+  make their fonts (`tests/emoji_font.h`); `bench.emoji` needs `RAYOMD_EMOJI_FONT`.
 - Files the app reads or writes on its own (documents, exports, settings, Omarchy and PDF theme
   files, fonts.conf) go through `src/app/safefile.h`: `ReadRegularFile` (regular files only,
   never blocks on a FIFO, size-capped) and `WriteFileAtomically` (a random, exclusively created
@@ -228,8 +229,8 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   queue for the build under way; letters among plain text go in at once (`Certain`). An empty paragraph or item
   has no place in Markdown: the text built for the page gets a ZERO WIDTH SPACE at the caret
   (`PageEditor::GhostOf`), which `PageMap` and `SourceMap` leave out of every offset and the document never
-  holds. `app.pageedit.random` (`RGUI_PAGEEDIT_SEEDS=20000` for a long run, `RGUI_COLOR_EMOJI=1` or `0` for all with emoji in colour or none, `RGUI_PAGEEDIT_SEED=n` to
-  follow one) holds random keys against the page before them: run it long after a change here.
+  holds. `app.pageedit.random` (`RGUI_PAGEEDIT_SEEDS=20000` for a long run, `RGUI_COLOR_EMOJI=1` or `0` for
+  all with emoji in colour or none, `RGUI_PAGEEDIT_SEED=n` to follow one) holds random keys against the page before them: run it long after a change here.
 - The preview never reduces photos (`ExportSettings::ToPdfOptions`): with `imageDpi` the engine reads and, for
   an EPUB or DOCX, hashes every photo's file on every build. Ten photos of 24 MB, processor time a keystroke
   without and with it: PDF 4 and 9 ms, EPUB 9 and 24 ms, DOCX 12 and 24 ms; the first build of a PDF 0.06 and

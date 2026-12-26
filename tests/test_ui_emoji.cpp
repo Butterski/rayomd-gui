@@ -249,6 +249,14 @@ RGUI_TEST("ui.emoji_drawn") {
         }
         CHECK_EQ(behind, 1);
     }
+    // One the font lacks: its first character in the middle of the two cells.
+    editor.SetText("a" + std::string(test::kLacking) + "b");
+    stage.Settle(draw);
+    const text::FontSet::Resolved shown = stage.fonts.Resolve(text::FirstCharacter(test::kLacking), false);
+    const float column = editor.ColumnWidth(), size = ui::TextEditor::FontSize(stage.ctx, editor.ZoomIndex());
+    CHECK(stage.Images().empty());
+    CHECK_EQ(stage.Letters(24 + 2 * column - text::GlyphAdvance(*shown.face, shown.glyph, size) / 2, ink), 1);
+    CHECK_EQ(stage.Letters(24 + 3 * column, ink), 1);
 }
 
 // The input method's text, not in the document yet, has emoji as the document will have them.
@@ -266,25 +274,30 @@ RGUI_TEST("ui.emoji_preedit") {
         editor.SetText("ab");
         editor.Select(1, 1);
         stage.Frame(draw);
-        InputEvent event;
-        event.type = InputEvent::Type::Preedit;
-        event.text = "x" + std::string(emoji) + "y";
-        event.preeditCursor = static_cast<int>(1 + emoji.size());
-        stage.ctx.AddEvent(event, stage.now);
-        stage.Settle(draw);
-        const float column = editor.ColumnWidth();
-        const auto at = [&](int col) { return 24 + static_cast<float>(col) * column; };
-        const std::vector<gfx::RectF> images = stage.Images();
-        CHECK_EQ(images.size(), size_t(1));
-        for (const gfx::RectF& image : images) CHECK(image.x >= at(2) - 1 && image.Right() <= at(4) + 1);
-        // a, x, the emoji, y, b; the input method's caret is behind the emoji.
-        CHECK(stage.Letters(at(1), ink) == 1 && stage.Letters(at(4), ink) == 1 && stage.Letters(at(5), ink) == 1);
-        int carets = 0;
-        for (const ui::Command& c : stage.out.displayList->Commands()) {
-            carets += c.type == ui::CommandType::Rect && c.color == stage.tokens.colors.caret.Premultiplied() && c.rect.w == 1 && std::abs(c.rect.x - at(4)) <= 1;
+        // The input method's caret behind the emoji, or within it, which is shown behind it too.
+        size_t inside = 1;
+        while (inside < emoji.size() && (static_cast<unsigned char>(emoji[inside]) & 0xC0) == 0x80) inside++;
+        for (const size_t cursor : {1 + inside, 1 + emoji.size()}) {
+            InputEvent event;
+            event.type = InputEvent::Type::Preedit;
+            event.text = "x" + std::string(emoji) + "y";
+            event.preeditCursor = static_cast<int>(cursor);
+            stage.ctx.AddEvent(event, stage.now);
+            stage.Settle(draw);
+            const float column = editor.ColumnWidth();
+            const auto at = [&](int col) { return 24 + static_cast<float>(col) * column; };
+            const std::vector<gfx::RectF> images = stage.Images();
+            CHECK_EQ(images.size(), size_t(1));
+            for (const gfx::RectF& image : images) CHECK(image.x >= at(2) - 1 && image.Right() <= at(4) + 1);
+            // a, x, the emoji, y, b.
+            CHECK(stage.Letters(at(1), ink) == 1 && stage.Letters(at(4), ink) == 1 && stage.Letters(at(5), ink) == 1);
+            int carets = 0;
+            for (const ui::Command& c : stage.out.displayList->Commands()) {
+                carets += c.type == ui::CommandType::Rect && c.color == stage.tokens.colors.caret.Premultiplied() && c.rect.w == 1 && std::abs(c.rect.x - at(4)) <= 1;
+            }
+            CHECK_EQ(carets, 1);
+            CHECK_EQ(editor.CopyText(), std::string("ab"));
         }
-        CHECK_EQ(carets, 1);
-        CHECK_EQ(editor.CopyText(), std::string("ab"));
     }
 }
 
@@ -539,15 +552,13 @@ RGUI_TEST("ui.emoji_field") {
         CHECK_EQ(lines.size(), size_t(3));
         for (const std::string_view line : lines) CHECK_EQ(line, emoji);
     }
-    // What was shaped for pictures is forgotten with the switch.
-    const std::string coder = test::kCoder;
+    // What was shaped for pictures is forgotten with the switch, and the other way round.
+    const float asText = text::ShapeRun(test::kRocket, stage.fonts, 14).advance;
+    CHECK(std::abs(asText - 2 * letter) > 1);
     ctx.SetEmoji(nullptr);
-    const float asText = ctx.TextWidth(coder, 14);
+    CHECK_NEAR(ctx.TextWidth(test::kRocket, 14), asText, 0.01);
     ctx.SetEmoji(&stage.pictures);
-    CHECK_NEAR(ctx.TextWidth(coder, 14), 2 * letter, 0.01);
-    ctx.SetEmoji(nullptr);
-    CHECK_NEAR(ctx.TextWidth(coder, 14), asText, 0.01);
-    ctx.SetEmoji(&stage.pictures);
+    CHECK_NEAR(ctx.TextWidth(test::kRocket, 14), 2 * letter, 0.01);
 
     std::string field;
     const auto draw = [&] {
@@ -575,9 +586,16 @@ RGUI_TEST("ui.emoji_field") {
         CHECK_EQ(field, "a" + one + "b");
     }
     // A letter taken out from between the woman and the joiner makes them one, which then goes whole.
+    const std::string coder = test::kCoder;
     field = "\xF0\x9F\x91\xA9x\xE2\x80\x8D\xF0\x9F\x92\xBB";
     keys({Key::Home, Key::Right, Key::Delete});
     CHECK_EQ(field, coder);
+    keys({Key::Backspace});
+    CHECK_EQ(field, std::string());
+    // A text the program puts there may have an emoji where the caret was.
+    field = "ab";
+    keys({Key::Home, Key::Right});
+    field = coder;
     keys({Key::Backspace});
     CHECK_EQ(field, std::string());
     // Its picture is behind the letter.

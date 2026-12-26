@@ -911,6 +911,7 @@ void TextEditor::HandleInput(Context& ctx, RectF rect, bool focused) {
 
 void TextEditor::Draw(Context& ctx, RectF rect, bool focused) {
     const DerivedColors& colors = ctx.GetTokens().colors;
+    preeditCaret_ = 0;
     ctx.FillRect(rect, colors.windowBackground);
     ctx.PushClip(rect);
     const size_t rows = wrap_.RowCount();
@@ -933,31 +934,8 @@ void TextEditor::Draw(Context& ctx, RectF rect, bool focused) {
         }
     }
     if (focused) {
-        gfx::RectF caret = CaretRect();
-        if (!preedit_.empty() && preeditCursor_ > 0) {
-            // The IME's caret inside the preedit.
-            const std::string_view before(preedit_.data(), std::min(preedit_.size(), static_cast<size_t>(preeditCursor_)));
-            CellCursor cell;
-            cell.col = CaretColumn();
-            const int start = cell.col;
-            for (size_t i = 0; i < before.size();) {
-                uint32_t cp = static_cast<unsigned char>(before[i]);
-                size_t len = 1;
-                if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(before, i, cp, len)) {
-                    cp = 0xFFFD;
-                    len = 1;
-                }
-                int w = cell.Width(cp);
-                if (const size_t emoji = wrap_.Emoji() ? text::EmojiLength(before, i) : 0) {
-                    len = emoji;
-                    w = text::kEmojiCells;
-                }
-                cell.Advance(w);
-                i += len;
-            }
-            caret.x += static_cast<float>(cell.col - start) * colWidth_;
-        }
-        ctx.FillRect({rect.x + caret.x, rect.y + caret.y, 1, lineHeight_}, colors.caret);
+        const gfx::RectF caret = CaretRect();
+        ctx.FillRect({rect.x + caret.x + static_cast<float>(preeditCaret_) * colWidth_, rect.y + caret.y, 1, lineHeight_}, colors.caret);
     }
     ctx.PopClip();
 }
@@ -1033,7 +1011,10 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
     float preeditX0 = 0, preeditX1 = 0;
     auto drawPreedit = [&]() {
         preeditX0 = textX + static_cast<float>(col) * colWidth_;
+        const int first = col;
+        const size_t cursor = static_cast<size_t>(std::max(preeditCursor_, 0));
         for (size_t i = 0; i < preedit_.size();) {
+            const bool before = i < cursor;
             uint32_t cp = static_cast<unsigned char>(preedit_[i]);
             size_t len = 1;
             if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(preedit_, i, cp, len)) {
@@ -1049,6 +1030,7 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
                 place(cp, w, 0);
             }
             cell.Advance(w);
+            if (before) preeditCaret_ = col - first;
             i += len;
         }
         preeditX1 = textX + static_cast<float>(col) * colWidth_;
