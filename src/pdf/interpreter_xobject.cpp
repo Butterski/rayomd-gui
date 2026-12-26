@@ -39,11 +39,16 @@ void Interpreter::DrawImage(const ImageSource& source) {
     if (fill_ && !open_.empty()) NoteSquare(m);
     // Wholly outside the clip (another band of a tall page): not decoded.
     if (OutsideClip(m)) return;
-    // The level whose pixels are still at least as many as the device pixels it covers.
-    int width = 0, height = 0;
-    const int level = ImageSize(file_, source, width, height)
-                          ? ImageLevel(width, height, Sqrt(m.a * m.a + m.b * m.b), Sqrt(m.c * m.c + m.d * m.d))
-                          : 0;
+    // The level whose pixels are still at least as many as the device pixels it covers, or the finest that is not too
+    // large to draw.
+    int width = 0, height = 0, level = 0;
+    if (ImageSize(file_, source, width, height)) {
+        level = ImageLevel(width, height, Sqrt(m.a * m.a + m.b * m.b), Sqrt(m.c * m.c + m.d * m.d));
+        const auto pixels = [&](int at) {
+            return uint64_t(gfx::ReducedSize(width, at)) * gfx::ReducedSize(height, at);
+        };
+        while (level < kMaxImageLevel && pixels(level) > kMaxDrawnPixels) level++;
+    }
     const std::shared_ptr<const gfx::Image> image = DecodedImage(source, level);
     if (!image) return;
     if (stencil) {
@@ -54,8 +59,8 @@ void Interpreter::DrawImage(const ImageSource& source) {
     stats_.images++;
 }
 
-// The image at `level`, from the page's own, the cache or decoded now; nullptr, and noted, when it
-// cannot be read.
+// The image at `level`, or the next one that its decoder has the size for, from the page's own, the cache or decoded
+// now; nullptr, and noted, when it cannot be read.
 std::shared_ptr<const gfx::Image> Interpreter::DecodedImage(const ImageSource& source, int level) {
     static_assert(kMaxImageLevel < 8, "levels fit the low bits of an aligned address");
     const uintptr_t memo = reinterpret_cast<uintptr_t>(&file_.Resolve(*source.entry)) | static_cast<uintptr_t>(level);
@@ -66,11 +71,15 @@ std::shared_ptr<const gfx::Image> Interpreter::DecodedImage(const ImageSource& s
     std::shared_ptr<const gfx::Image> image;
     std::string reason;
     bool kept = false;
-    if (env_.images) {
-        image = env_.images->Load(file_, source, &reason, level, work_, &kept);
-    } else {
-        auto own = std::make_shared<gfx::Image>();
-        if (DecodeImage(file_, source, *own, &reason, level, work_)) image = std::move(own);
+    for (int at = level; at <= kMaxImageLevel; at++) {
+        reason.clear();
+        if (env_.images) {
+            image = env_.images->Load(file_, source, &reason, at, work_, &kept);
+        } else {
+            auto own = std::make_shared<gfx::Image>();
+            if (DecodeImage(file_, source, *own, &reason, at, work_)) image = std::move(own);
+        }
+        if (image || reason != "size") break;
     }
     if (work_.Stopped()) return nullptr;  // RenderPage names the limit
     if (!reason.empty()) stats_.AddUnknown("image:" + reason);  // the whole of it, or a part

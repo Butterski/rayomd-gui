@@ -4,6 +4,7 @@
 // against plain lifting; the channels of JP2 files built here; opacity in a PDF's image; and damage.
 #include "runner.h"
 
+#include "jpx_encoder.h"
 #include "pdf_testing.h"
 
 #include "common/file_io.h"
@@ -17,11 +18,14 @@
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
 
 using namespace rgui::pdf::jpx;
+namespace jpxtest = rgui::jpxtest;
+namespace jbig2test = rgui::jbig2test;
 using rgui::pdf::ImageRows;
 using rgui::pdf::JpxUse;
 using rgui::pdf::PageWork;
@@ -66,6 +70,12 @@ constexpr Vector kVectors[] = {
     // Blocks of 16 x 16, so of more than one stripe (OpenJPEG 2.5.0): contexts that end with a stripe, all styles.
     {"causal_stripes", true, {0x6f3037de3c83799b, 0x1bc485fbaf7ccc5b, 0x4223a1023433da1f}},
     {"all_styles_stripes", true, {0x6f3037de3c83799b, 0x1bc485fbaf7ccc5b, 0x4223a1023433da1f}},
+    // Images and tiles off the grid's origin, with precincts, regions, guard bits and chroma (OpenJPEG 2.5.4).
+    {"offset_chroma", false, {0x8bd2c0e305acf9e9, 0x11736cb0d768844f, 0xb55ba2b6fe637cca}},
+    {"offset_cprl", false, {0x0e75b732429af204, 0x86a24c81fecb44de, 0x9537316648599102}},
+    {"offset_pcrl", false, {0x3b101de94af2602f, 0x60492a9373a9f073, 0}},
+    {"offset_rpcl", false, {0x915470d1c0d77938, 0, 0}},
+    {"offset_sop", false, {0xe612d62f75addb65, 0xba6fb9545fef7d85, 0xb107d98ad6813965}},
     {"coc_qcc", false, {0x7ccd0eb2a3851808, 0, 0}},
     {"ppm", true, {0x6f3037de3c83799b, 0x1bc485fbaf7ccc5b, 0x4223a1023433da1f}},
     {"ppt", true, {0x6f3037de3c83799b, 0x1bc485fbaf7ccc5b, 0x4223a1023433da1f}},
@@ -108,8 +118,8 @@ public:
             all.push_back(out);
         }
     }
-    bool Tile(const TileComponent* components, int count) override {
-        for (size_t c = 0; c < static_cast<size_t>(count); c++) {
+    bool Tile(const TileComponent* components) override {
+        for (size_t c = 0; c < all.size(); c++) {
             const TileComponent& t = components[c];
             for (uint32_t j = 0; j < t.height; j++) {
                 t.Row(j, t.width,
@@ -136,20 +146,20 @@ public:
     std::vector<uint32_t> x0, y0;
 };
 
-std::string Be16(uint32_t v) { return std::string{static_cast<char>(v >> 8), static_cast<char>(v)}; }
-std::string Be32(uint32_t v) { return Be16(v >> 16) + Be16(v & 0xFFFF); }
+std::string Two(uint32_t v) { return std::string{static_cast<char>(v >> 8), static_cast<char>(v)}; }
+std::string Four(uint32_t v) { return Two(v >> 16) + Two(v & 0xFFFF); }
 
 std::string Box(const char* type, const std::string& body) {
-    return Be32(static_cast<uint32_t>(body.size() + 8)) + type + body;
+    return Four(static_cast<uint32_t>(body.size() + 8)) + type + body;
 }
 
-std::string Enumerated(uint32_t space) { return Box("colr", std::string("\x01\x00\x00", 3) + Be32(space)); }
+std::string Enumerated(uint32_t space) { return Box("colr", std::string("\x01\x00\x00", 3) + Four(space)); }
 
 // A JP2 file: signature, file type, header (image header, `header` boxes), `after` boxes, then the
 // codestream.
 std::string Jp2(const std::string& codestream, uint32_t width, uint32_t height, int components,
                 const std::string& header, const std::string& after = std::string()) {
-    const std::string ihdr = Box("ihdr", Be32(height) + Be32(width) + Be16(static_cast<uint32_t>(components)) +
+    const std::string ihdr = Box("ihdr", Four(height) + Four(width) + Two(static_cast<uint32_t>(components)) +
                                              std::string("\x07\x07\x00\x00", 4));
     return std::string("\x00\x00\x00\x0cjP  \r\n\x87\n", 12) + Box("ftyp", std::string("jp2 \0\0\0\0jp2 ", 12)) +
            Box("jp2h", ihdr + header) + after + Box("jp2c", codestream);
@@ -195,7 +205,7 @@ bool Is(const Picture& picture, size_t c, Expected expected) {
 
 // A palette of 256 entries with three 8-bit columns.
 std::string Palette() {
-    std::string body = Be16(256) + std::string("\x03\x07\x07\x07", 4);
+    std::string body = Two(256) + std::string("\x03\x07\x07\x07", 4);
     for (int i = 0; i < 256; i++) {
         body += static_cast<char>(i);
         body += static_cast<char>(255 - i);
@@ -242,13 +252,112 @@ RGUI_TEST("jpx.vectors") {
     }
 }
 
+// Codestreams of every option, made by the tests' own encoder without loss: the samples come back, and at half the size
+// and less the lowest bands, whatever the order, the tiles and the headers' place.
+jpxtest::Options RandomOptions() {
+    using jpxtest::Any;
+    const auto from = [](int low, int high) {
+        return low + static_cast<int>(Any(static_cast<uint32_t>(high - low + 1)));
+    };
+    const auto coding = [&] {
+        jpxtest::Coding c;
+        c.levels = from(0, 5);
+        c.blockWidth = from(2, 6);
+        c.blockHeight = from(2, 6);
+        c.style = static_cast<int>(Any(2) ? Any(64) : 0);
+        for (int r = 0; Any(2) && r <= c.levels; r++) {
+            c.precincts.push_back({from(r > 0 ? 1 : 0, 6), from(r > 0 ? 1 : 0, 6)});
+        }
+        if (static_cast<int>(c.precincts.size()) <= c.levels) c.precincts.clear();
+        c.guard = from(3, 5);
+        return c;
+    };
+    jpxtest::Options o;
+    o.x0 = from(0, 1) * from(0, 20);
+    o.y0 = from(0, 1) * from(0, 20);
+    o.x1 = o.x0 + from(4, 70);
+    o.y1 = o.y0 + from(4, 50);
+    o.tileX0 = from(0, o.x0);
+    o.tileY0 = from(0, o.y0);
+    o.tileWidth = o.x0 - o.tileX0 + from(12, 80);
+    o.tileHeight = o.y0 - o.tileY0 + from(12, 80);
+    const int components = from(1, 4);
+    o.colours = components >= 3 && Any(2);
+    const int precision = from(1, 16);
+    for (int c = 0; c < components; c++) {
+        jpxtest::CodedComponent component;
+        component.precision = precision;
+        if (!o.colours || c == 3) {
+            component = {from(1, 3), from(1, 3), from(1, 16), Any(2) == 1};
+        }
+        o.components.push_back(component);
+    }
+    const auto codings = [&] {
+        std::vector<jpxtest::Coding> all;
+        for (size_t c = 0; c < o.components.size(); c++) all.push_back(!all.empty() && Any(2) ? all[0] : coding());
+        for (size_t c = 0; c < all.size(); c++) {
+            // Just above every magnitude there is without it, while thirty bits hold both.
+            const int bits = o.components[c].precision + (o.colours ? 1 : 0) + (all[c].levels > 0 ? 3 : 0);
+            if (Any(4) == 0 && 2 * bits <= 30) all[c].region = bits;
+        }
+        return all;
+    };
+    o.main = codings();
+    for (int t = 0; t < 4; t++) o.tiles.push_back(Any(3) == 0 ? codings() : std::vector<jpxtest::Coding>());
+    o.layers = from(1, 4);
+    o.order = from(0, 4);
+    o.sop = Any(3) == 0;
+    o.eph = Any(3) == 0;
+    for (int i = from(0, 3); i > 0; i--) {
+        const int r = from(0, 3), c = from(0, components - 1);
+        o.changes.push_back({r, c, from(1, o.layers), from(r + 1, 6), from(c + 1, 4), from(0, 4)});
+    }
+    if (!o.changes.empty()) o.changes.push_back({0, 0, o.layers, 33, 4, from(0, 4)});
+    o.changesInTiles = Any(2);
+    o.headers = static_cast<jpxtest::Headers>(Any(3));
+    o.parts = from(1, 4);
+    o.openEnd = Any(2);
+    return o;
+}
+
+RGUI_TEST("jpx.encoded") {
+    for (uint32_t seed = 0; seed < 250; seed++) {
+        jbig2test::g_seed = seed * 7919 + 1;
+        const jpxtest::Options o = RandomOptions();
+        const uint32_t noise = jpxtest::Any(3) == 0 ? 0 : jpxtest::Any(65536);
+        const jpxtest::Coded coded = jpxtest::Encode(o, [&](int x, int y, int c) {
+            const jpxtest::CodedComponent& s = o.components[static_cast<size_t>(c)];
+            return ((Sample(x, y, c, 16, false) + static_cast<int32_t>(jpxtest::Any(noise + 1))) &
+                    ((1 << s.precision) - 1)) -
+                   (s.isSigned ? 1 << (s.precision - 1) : 0);
+        });
+        PageWork work;
+        CodestreamInfo info;
+        const Result read = ReadMainHeader(Bytes(coded.data), coded.data.size(), info, work);
+        CHECK(read == Result::Ok);
+        if (read != Result::Ok) continue;
+        CHECK_EQ(static_cast<size_t>(info.levels) + 1, coded.pictures.size());
+        for (size_t reduce = 0; reduce < coded.pictures.size(); reduce++) {
+            Components components(info, static_cast<int>(reduce));
+            bool damaged = false;
+            bool same = DecodeCodestream(Bytes(coded.data), coded.data.size(), static_cast<int>(reduce), work,
+                                         components, damaged) == Result::Ok;
+            for (size_t c = 0; same && c < o.components.size(); c++) {
+                same = components.all[c].samples == coded.pictures[reduce][c].v;
+            }
+            if (!same || damaged) std::printf("  seed %u at 1/%d%s\n", seed, 1 << reduce, damaged ? ", damaged" : "");
+            CHECK(same && !damaged);
+        }
+    }
+}
+
 // The transforms of eight lines against lifting one line at a time, for every small size and parity.
 RGUI_TEST("jpx.transforms") {
     uint32_t state = 7;
     const auto random = [&] { return static_cast<int32_t>((state = state * 1103515245 + 12345) >> 8) % 2000 - 1000; };
     PageWork work;
-    std::vector<int32_t> ints;
-    std::vector<float> floats;
+    SampleBuffer<int32_t> ints;
+
     for (const uint32_t width : {1u, 2u, 3u, 7u, 8u, 9u, 33u}) {
         for (const uint32_t height : {1u, 2u, 5u, 8u, 17u, 40u}) {
             for (int parity = 0; parity < 4; parity++) {
@@ -300,7 +409,7 @@ RGUI_TEST("jpx.transforms") {
                     one(expectReal.data() + x, width, height, step.lowHeight, yOdd);
                 }
                 CHECK(Inverse53(data.data(), width, step, ints, work) && data == expect);
-                CHECK(Inverse97(real.data(), width, step, floats, work) &&
+                CHECK(Inverse97(real.data(), width, step, ints, work) &&
                       std::memcmp(real.data(), expectReal.data(), 4 * real.size()) == 0);
             }
         }
@@ -402,6 +511,116 @@ RGUI_TEST("jpx.samples") {
     CHECK(most < 1.5);
 }
 
+// Components of other sizes than the image's, away from the origin and at every level: each pixel has the sample over
+// it.
+RGUI_TEST("jpx.places") {
+    int compared = 0;
+    for (uint32_t seed = 0; seed < 150; seed++) {
+        jbig2test::g_seed = seed * 104729 + 3;
+        jpxtest::Options o = RandomOptions();
+        if (o.components.size() == 3 || o.colours) continue;  // three may be colours to convert
+        for (jpxtest::CodedComponent& c : o.components) c.precision = 8, c.isSigned = false;
+        for (jpxtest::Coding& c : o.main) c.region = 0;
+        for (std::vector<jpxtest::Coding>& tile : o.tiles) {
+            for (jpxtest::Coding& c : tile) c.region = 0;
+        }
+        const jpxtest::Coded coded = jpxtest::Encode(o, [](int x, int y, int c) { return Sample(x, y, c, 8, false); });
+        JpxUse use;
+        use.components = static_cast<int>(o.components.size());
+        use.level = static_cast<int>(jpxtest::Any(4));
+        const Picture picture = Open(coded.data, use);
+        CHECK(picture.rows && !picture.rows->damaged && picture.applied <= use.level);
+        if (!picture.rows) continue;
+        const int left = jpxtest::CeilShift(o.x0, picture.applied), top = jpxtest::CeilShift(o.y0, picture.applied);
+        bool same = picture.rows->width == jpxtest::CeilShift(o.x1, picture.applied) - left &&
+                    picture.rows->height == jpxtest::CeilShift(o.y1, picture.applied) - top;
+        for (size_t i = 0; same && i < picture.samples.size(); i++) {
+            const size_t c = i % o.components.size(), at = i / o.components.size(),
+                         width = static_cast<size_t>(picture.rows->width);
+            jpxtest::Samples s = coded.pictures[static_cast<size_t>(picture.applied)][c];
+            const int x = (left + static_cast<int>(at % width)) / o.components[c].dx,
+                      y = (top + static_cast<int>(at / width)) / o.components[c].dy;
+            same = picture.samples[i] == s.At(std::clamp(x, s.x0, s.x1 - 1), std::clamp(y, s.y0, s.y1 - 1));
+        }
+        if (!same) std::printf("  seed %u at 1/%d\n", seed, 1 << picture.applied);
+        CHECK(same);
+        compared++;
+    }
+    CHECK(compared > 50);
+}
+
+// A picture of `components` channels of eight bits, in one tile or, 32 pixels wide, two.
+std::string Channels(int components, int tileWidth = 64) {
+    jpxtest::Options o;
+    o.x1 = 32;
+    o.y1 = 16;
+    o.tileWidth = tileWidth;
+    o.tileHeight = 16;
+    o.components.resize(static_cast<size_t>(components));
+    o.main.resize(static_cast<size_t>(components));
+    jbig2test::g_seed = 1;
+    return jpxtest::Encode(o, [](int x, int y, int c) { return Sample(x, y, c, 8, false); }).data;
+}
+
+RGUI_TEST("jpx.channels") {
+    const auto shown = [](const Picture& p) {
+        const char* const opacity = !p.rows ? "" : p.rows->opacity == ImageRows::Opacity::None ? "" : "+";
+        return p.rows ? std::to_string(p.rows->components) + opacity : p.reason;
+    };
+    const auto file = [](int components, const std::string& header) {
+        return Jp2(Channels(components), 32, 16, components, header);
+    };
+    const auto profile = [](const char* space) {
+        return Box("colr", std::string("\2\0\0", 3) + std::string(16, '\0') + space + std::string(8, '\0'));
+    };
+    JpxUse clear;
+    clear.opacity = 1;
+    // Two channels without a name are gray and another; with an opacity that the PDF speaks of, the last one is that.
+    CHECK_EQ(shown(Open(Channels(2))), std::string("1"));
+    CHECK_EQ(shown(Open(Channels(2), clear)), std::string("1+"));
+    CHECK_EQ(shown(Open(Channels(4), clear)), std::string("3+"));
+    CHECK_EQ(shown(Open(Channels(3), clear)), std::string("3"));
+    CHECK_EQ(shown(Open(Channels(4))), std::string("4"));
+    CHECK_EQ(shown(Open(Channels(5))), std::string("filter:JPXDecode"));
+    // By number and by profile; a profile nobody knows says nothing.
+    for (const auto& [space, channels] :
+         {std::pair(12u, "4"), std::pair(13u, "4"), std::pair(16u, "3"), std::pair(17u, "1")}) {
+        CHECK_EQ(shown(Open(file(5, Enumerated(space)))), std::string(channels));
+    }
+    for (const auto& [space, channels] : {std::pair("CMYK", "4"), std::pair("GRAY", "1"), std::pair("RGB ", "3")}) {
+        CHECK_EQ(shown(Open(file(5, profile(space)))), std::string(channels));
+    }
+    CHECK_EQ(shown(Open(file(4, profile("abcd")))), std::string("4"));
+    // A box whose length is 64 bits; one shorter than its own header ends the boxes.
+    const std::string gray = std::string("\1\0\0", 3) + Four(17);
+    CHECK_EQ(shown(Open(file(3, Four(1) + "colr" + Four(0) + Four(23) + gray))), std::string("1"));
+    CHECK_EQ(shown(Open(file(3, Four(4) + "colr" + gray))), std::string("3"));
+    CHECK_EQ(shown(Open(file(3, Four(1) + "colr" + Four(0) + Four(15) + gray))), std::string("3"));
+    // A palette of signed numbers, and samples past its end: the last entry.
+    std::string entries = Two(3) + std::string("\2\x87\7", 3);
+    for (const int v : {-128, 10, 127}) entries += std::string{static_cast<char>(v), static_cast<char>(50)};
+    const Picture picture = Open(file(1, Box("pclr", entries) + Box("cmap", std::string("\0\0\1\0\0\0\1\1", 8))));
+    CHECK_EQ(shown(picture), std::string("1"));
+    bool same = picture.samples.size() == 512;
+    for (int i = 0; same && i < 512; i++) {
+        const int v = Sample(i % 32, i / 32, 0, 8, false);
+        same = picture.samples[static_cast<size_t>(i)] == (v == 0 ? 0 : v == 1 ? 138 : 255);
+    }
+    CHECK(same);
+    // Where a tile is missing there is white, in inks and in light.
+    for (const int channels : {1, 4}) {
+        std::string half = Channels(channels, 16);
+        const size_t cut = half.rfind("\xFF\x90"), missing = static_cast<size_t>(half[cut + 5]);
+        half.resize(cut);
+        JpxUse use;
+        use.components = channels;
+        const Picture left = Open(half, use);
+        CHECK(left.rows && left.rows->damaged);
+        CHECK(left.samples.size() == 512u * static_cast<size_t>(channels) &&
+              left.samples[missing * 16 * static_cast<size_t>(channels)] == (channels == 4 ? 0 : 255));
+    }
+}
+
 RGUI_TEST("jpx.jp2") {
     const std::string gray = Load("rev_gray.j2k"), rgb = Load("rev_rgb.j2k");
     // A palette with its mapping, the mapping behind the header, and one that maps wrongly, repaired as OpenJPEG does.
@@ -420,16 +639,16 @@ RGUI_TEST("jpx.jp2") {
     CHECK(Is(Open(whole, indices), 0, [](int x, int y) { return Sample(x, y, 0, 8, false); }));
     // Colours by their definitions, in reverse.
     const std::string reverse = Box(
-        "cdef", Be16(3) + Be16(0) + Be16(0) + Be16(3) + Be16(1) + Be16(0) + Be16(2) + Be16(2) + Be16(0) + Be16(1));
+        "cdef", Two(3) + Two(0) + Two(0) + Two(3) + Two(1) + Two(0) + Two(2) + Two(2) + Two(0) + Two(1));
     const Picture turned = Open(Jp2(rgb, 19, 15, 3, Enumerated(16) + reverse));
     for (int c = 0; c < 3; c++) {
         CHECK(Is(turned, static_cast<size_t>(c), [&](int x, int y) { return Sample(x, y, 2 - c, 8, false); }));
     }
     // Gray with an opacity, which counts only when the PDF says so.
     for (int type = 1; type <= 2; type++) {
-        const std::string defs = Box("cdef", Be16(3) + Be16(0) + Be16(0) + Be16(1) + Be16(1) +
-                                                 Be16(static_cast<uint32_t>(type)) + Be16(0) + Be16(2) + Be16(0) +
-                                                 Be16(65535));
+        const std::string defs = Box("cdef", Two(3) + Two(0) + Two(0) + Two(1) + Two(1) +
+                                                 Two(static_cast<uint32_t>(type)) + Two(0) + Two(2) + Two(0) +
+                                                 Two(65535));
         const std::string file = Jp2(rgb, 19, 15, 3, Enumerated(17) + defs);
         const Picture plain = Open(file);
         CHECK(plain.rows && plain.rows->components == 1 && plain.rows->opacity == ImageRows::Opacity::None);
@@ -506,22 +725,270 @@ RGUI_TEST("jpx.headers") {
                                               static_cast<uint8_t>(layers[at + 3]));
     const int guard = static_cast<uint8_t>(layers[at + 4]) & 0xE0, exponent = 11, mantissa = 0x123,
               bands = static_cast<int>(length - 3) / 2;
-    std::string written = Be16(static_cast<uint32_t>(length)) + static_cast<char>(guard | 2);
+    std::string written = Two(static_cast<uint32_t>(length)) + static_cast<char>(guard | 2);
     for (int band = 0; band < bands; band++) {
         const int resolution = (band + 2) / 3;
-        written += Be16(static_cast<uint32_t>((exponent - std::max(0, resolution - 1)) << 11 | mantissa));
+        written += Two(static_cast<uint32_t>((exponent - std::max(0, resolution - 1)) << 11 | mantissa));
     }
-    const std::string derived = Be16(5) + static_cast<char>(guard | 1) +
-                                Be16(static_cast<uint32_t>(exponent << 11 | mantissa));
+    const std::string derived = Two(5) + static_cast<char>(guard | 1) +
+                                Two(static_cast<uint32_t>(exponent << 11 | mantissa));
     const std::string before = layers.substr(0, at + 2), after = layers.substr(at + 2 + length);
     CHECK(bands >= 7);
     CHECK_EQ(hash(before + derived + after), hash(before + written + after));
     // The first layer in another order than the rest, which for one layer is the same.
     const std::string gray = Load("layers_gray.j2k");
     const size_t tile = gray.find("\xFF\x90");
-    std::string changes = "\xFF\x5F" + Be16(2 + 2 * 7);
+    std::string changes = "\xFF\x5F" + Two(2 + 2 * 7);
     changes += std::string("\0\0\0\1\x21\1\1", 7) + std::string("\0\0\xFF\xFF\x21\1\0", 7);
     CHECK_EQ(hash(gray.substr(0, tile) + changes + gray.substr(tile)), uint64_t(0x6f3037de3c83799b));
+}
+
+// Codestreams made by hand, for what headers alone can ask.
+std::string Segment(uint32_t marker, const std::string& body) {
+    return Two(marker) + Two(static_cast<uint32_t>(body.size() + 2)) + body;
+}
+
+// The main header up to the first tile-part: the image's area, square tiles, three bytes a component, blocks of 4 x 4.
+std::string MainHeader(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t tile, const std::string& components,
+                       int levels, uint32_t layers = 1) {
+    return Two(0xFF4F) +
+           Segment(0xFF51, Two(0) + Four(x1) + Four(y1) + Four(x0) + Four(y0) + Four(tile) + Four(tile) + Four(0) +
+                               Four(0) + Two(static_cast<uint32_t>(components.size() / 3)) + components) +
+           Segment(0xFF52, Two(0) + Two(layers) + std::string{0, static_cast<char>(levels), 0, 0, 0, 1}) +
+           Segment(0xFF5C, std::string(1, 0x40) + std::string(static_cast<size_t>(3 * levels + 1), 0x40));
+}
+
+std::string TilePart(uint32_t tile, const std::string& data, const std::string& header = std::string()) {
+    return Segment(0xFF90, Two(tile) + Four(static_cast<uint32_t>(14 + header.size() + data.size())) + Two(1)) +
+           header + Two(0xFF93) + data;
+}
+
+std::string Repeated(const std::string& part, int count) {
+    std::string out;
+    for (int i = 0; i < count; i++) out += part;
+    return out;
+}
+
+RGUI_TEST("jpx.made") {
+    const std::string none(1, 0), plain("\7\1\1", 3);
+    const auto open = [](const std::string& data, const JpxUse& use, uint64_t most, uint64_t& cost) {
+        PageWork work;
+        work.decode = most;
+        Picture out;
+        out.rows = rgui::pdf::OpenJpx(Bytes(data), data.size(), use, work, out.applied, &out.reason);
+        cost = most - work.decode;
+        return out;
+    };
+    uint64_t cost = 0;
+    JpxUse use;
+    // Progression changes that ask for resolutions no component they name has: every layer of each is paid.
+    use.components = 1;
+    const std::string deep = Segment(0xFF53, std::string{0, 0, 32, 0, 0, 0, 1}),
+                      idle = std::string{1, 1} + Two(65535) + std::string{33, 0, 0};
+    CHECK_EQ(open(MainHeader(0, 0, 64, 64, 64, plain + plain, 0, 65535) + deep +
+                      Segment(0xFF5C, std::string(1, 0x40) + std::string(97, 0x40)) +
+                      Segment(0xFF5F, Repeated(idle, 1000)) + TilePart(0, none), use, 1u << 24, cost).reason,
+             std::string("budget"));
+    // Changes and tile-parts that hold nothing are paid each time they are looked at.
+    const std::string changes = Segment(0xFF5F, Repeated(std::string{1, 1, 0, 1, 1, 1, 0}, 1000));
+    std::string tiles = MainHeader(0, 0, 64, 64, 4, plain, 0) + changes;
+    for (uint32_t i = 0; i < 256; i++) tiles += TilePart(i, none);
+    CHECK(open(tiles, {}, 1u << 30, cost).rows && cost > 256 * 1000 * 8);
+    CHECK(open(MainHeader(0, 0, 64, 64, 64, plain, 0) + Repeated(TilePart(0, ""), 4000), {}, 1u << 30, cost).rows &&
+          cost > 4000 * 100);
+    // More inks than are held at that size, before room is made for any; one tile too large likewise.
+    use.components = 32;
+    CHECK_EQ(open(MainHeader(0, 0, 8192, 4096, 1024, Repeated(plain, 32), 0) + TilePart(0, none), use, 1u << 30,
+                  cost).reason, std::string("size"));
+    CHECK(cost < 1u << 20);
+    // Beside the end of the reference grid, where a component of every 255th column has two.
+    const Picture far = open(MainHeader(0xFFFFFF00u, 0, 0xFFFFFFFFu, 1, 0xFFFFFFFFu, std::string("\7\xFF\1", 3), 0) +
+                                 TilePart(0, none), {}, 1u << 30, cost);
+    CHECK(far.rows && far.rows->width == 255 && far.rows->height == 1 && cost < 1u << 20);
+    // A tile of fewer resolutions than the main header says, and a row between those of the coarser grids: the
+    // coarsest picture that there is.
+    use.components = 0;
+    use.level = 3;
+    const std::string own = Segment(0xFF52, Two(0) + Two(1) + std::string{0, 1, 0, 0, 0, 1});
+    const Picture shallow = open(MainHeader(0, 0, 64, 64, 32, plain, 5) +
+                                     TilePart(0, none, own) +
+                                     TilePart(1, none) + TilePart(2, none) + TilePart(3, none), use, 1u << 30, cost);
+    CHECK(shallow.rows && shallow.applied == 1 && shallow.rows->width == 32 && !shallow.rows->damaged);
+    const Picture thin = open(MainHeader(0, 1, 256, 2, 256, plain, 5) + TilePart(0, none), use, 1u << 30, cost);
+    CHECK(thin.rows && thin.applied == 0 && thin.rows->width == 256 && thin.rows->height == 1);
+    // 1,024 blocks of a packet, each with zero bit-planes without end: they are counted once.
+    std::string bits = "1";
+    std::vector<bool> seen[6];
+    for (size_t at = 0; at < 1024; at++) {
+        for (size_t level = 6; level-- > 0;) {
+            const size_t side = size_t(32) >> level, node = (at / 32 >> level) * side + (at % 32 >> level);
+            seen[level].resize(side * side);
+            if (!seen[level][node]) bits += '1';
+            seen[level][node] = true;
+        }
+        bits += std::string(at == 0 ? 999 : 0, '0') + "00000";
+    }
+    std::string packet;
+    for (size_t at = 0; at < bits.size();) {
+        int byte = 0;
+        for (int i = !packet.empty() && packet.back() == '\xFF' ? 6 : 7; i >= 0; i--) {
+            byte |= (at < bits.size() && bits[at] == '1') << i;
+            at++;
+        }
+        packet += static_cast<char>(byte);
+    }
+    const Picture zeros = open(MainHeader(0, 0, 128, 128, 128, plain, 0) + TilePart(0, packet), {}, 1u << 30, cost);
+    CHECK(zeros.rows && cost < 3u << 20);
+    // Packet headers in two segments, the second one first: their indices say the order.
+    for (const auto& [name, marker] : {std::pair("ppm.j2k", 0xFF60u), std::pair("ppt.j2k", 0xFF61u)}) {
+        const std::string whole = Load(name);
+        const size_t from = whole.find(Two(marker));
+        const size_t length = static_cast<size_t>(static_cast<uint8_t>(whole[from + 2]) << 8 |
+                                                  static_cast<uint8_t>(whole[from + 3]));
+        const std::string headers = whole.substr(from + 5, length - 3);
+        std::string split = whole.substr(0, from) + Segment(marker, "\1" + headers.substr(20)) +
+                            Segment(marker, none + headers.substr(0, 20)) + whole.substr(from + 2 + length);
+        const size_t part = split.find("\xFF\x90");
+        split.replace(part + 6, 4, Four(0));  // the tile-part is as long as the file
+        const Picture picture = Open(split);
+        CHECK(picture.rows && !picture.rows->damaged && picture.samples == Open(whole).samples);
+    }
+    // The tiles of a file in another order, the first parts of all before the second ones.
+    const std::string file = Load("tiles.j2k");
+    std::string turned[2];
+    size_t at = file.find("\xFF\x90");
+    const std::string main = file.substr(0, at);
+    while (at + 12 < file.size()) {
+        size_t length = 0;
+        for (size_t i = 6; i < 10; i++) length = length << 8 | static_cast<uint8_t>(file[at + i]);
+        std::string& parts = turned[file[at + 10] & 1];
+        parts = file.substr(at, length) + parts;
+        at += length;
+    }
+    CHECK(Open(main + turned[0] + turned[1]).samples == Open(file).samples);
+}
+
+// What a header may ask, and what is too much, is told apart before anything is made for it.
+RGUI_TEST("jpx.limits") {
+    const std::string none(1, 0), plain("\7\1\1", 3);
+    const auto why = [](const std::string& data, uint64_t* cost = nullptr) {
+        PageWork work;
+        work.decode = uint64_t(1) << 30;
+        int applied = 0;
+        std::string reason;
+        const auto rows = rgui::pdf::OpenJpx(Bytes(data), data.size(), {}, work, applied, &reason);
+        if (cost) *cost = (uint64_t(1) << 30) - work.decode;
+        return rows ? std::string(rows->damaged ? "damaged rows" : "rows") : reason;
+    };
+    // One component of blocks of 2^(w + 2) x 2^(h + 2) in `style`, of precincts of `sizes`.
+    const auto coded = [&](uint32_t side, uint32_t tile, int w, int h, int style, const std::string& sizes = "",
+                           const std::string& data = std::string(1, 0)) {
+        const std::string whole = MainHeader(0, 0, side, side, tile, plain, sizes.empty() ? 0 : int(sizes.size()) - 1);
+        const size_t at = whole.find("\xFF\x52");
+        const std::string own = Segment(0xFF52, std::string{static_cast<char>(sizes.empty() ? 0 : 1), 0, 0, 1, 0,
+                                                            whole[at + 9], static_cast<char>(w), static_cast<char>(h),
+                                                            static_cast<char>(style), 1} + sizes);
+        return whole.substr(0, at) + own + whole.substr(at + 14) + TilePart(0, data);
+    };
+    CHECK_EQ(why(coded(64, 64, 4, 4, 0)), std::string("rows"));
+    CHECK_EQ(why(coded(64, 64, 4, 4, 0x80)), std::string("filter:JPXDecode"));
+    CHECK_EQ(why(coded(64, 64, 4, 4, 0x40)), std::string("filter:JPXDecode"));
+    CHECK_EQ(why(coded(64, 64, 5, 4, 0)), std::string("damaged"));
+    CHECK_EQ(why(coded(64, 64, 9, 0, 0)), std::string("damaged"));
+    CHECK_EQ(why(coded(64, 64, 4, 4, 0, "\x10\x11")), std::string("rows"));
+    CHECK_EQ(why(coded(64, 64, 4, 4, 0, "\x11\x10")), std::string("damaged"));
+    // More tiles than their number says, more blocks and more precincts than a tile has.
+    uint64_t cost = 0;
+    CHECK_EQ(why(coded(256, 1, 4, 4, 0), &cost), std::string("damaged"));
+    CHECK(cost < 10000);
+    CHECK_EQ(why(coded(4096, 4096, 0, 0, 0)), std::string("size"));
+    CHECK_EQ(why(coded(1024, 1024, 4, 4, 0, std::string(1, 0)), &cost), std::string("size"));
+    CHECK(cost < 10000);
+    // A length of 34 bits, and more codeword segments than a block may have passes for.
+    jpxtest::Bits lengths;
+    lengths.Put(15, 4);  // a packet, a block in it, no bit-plane left out, one pass
+    lengths.Put(0, 1);
+    for (int i = 0; i < 31; i++) lengths.Put(1, 1);
+    lengths.Put(0, 1);
+    lengths.Put(0, 32);
+    lengths.Put(1, 2);
+    CHECK_EQ(why(coded(16, 16, 4, 4, 0, "", lengths.Finish(true) + std::string(8, 'x'))), std::string("damaged rows"));
+    jpxtest::Bits passes;
+    passes.Put(7, 3);
+    passes.Put(0xFFFF, 16);
+    passes.Put(0, 1);
+    for (int i = 0; i < 164; i++) passes.Put(0, 3);
+    CHECK_EQ(why(coded(16, 16, 4, 4, 4, "", passes.Finish(true) + std::string(8, 'x'))), std::string("damaged rows"));
+    // A tile-part up to the end of the file has the marker of the end in it, which is no packet, and one with a length
+    // may end with the file.
+    jpxtest::Options o;
+    o.x1 = o.y1 = o.tileWidth = o.tileHeight = 16;
+    o.components.resize(1);
+    o.main.resize(1);
+    for (const bool open : {true, false}) {
+        o.openEnd = open;
+        jbig2test::g_seed = 5;
+        std::string data = jpxtest::Encode(o, [](int x, int y, int c) { return Sample(x, y, c, 8, false); }).data;
+        const std::string samples = [&] {
+            const Picture p = Open(data);
+            return std::string(p.samples.begin(), p.samples.end());
+        }();
+        CHECK_EQ(samples.size(), size_t(256));
+        data[data.find("\xFF\x52") + 7] = 2;  // one layer more than there is
+        if (!open) data.resize(data.size() - 2);
+        const Picture picture = Open(data);
+        CHECK(picture.rows && !picture.rows->damaged &&
+              std::string(picture.samples.begin(), picture.samples.end()) == samples);
+    }
+    // The component transform where one of the three is of the other kind: none.
+    std::string mixed = MainHeader(0, 0, 16, 16, 16, plain + plain + plain, 0) +
+                        Segment(0xFF53, std::string{2, 0, 0, 0, 0, 0, 0}) + TilePart(0, none);
+    mixed[mixed.find("\xFF\x52") + 8] = 1;
+    CHECK_EQ(why(mixed), std::string("rows"));
+}
+
+// Blocks whose samples have thirty bits with a region's, and whose data has a carry behind a byte of ones: the bytes
+// from 0x80 on that are no marker yet.
+RGUI_TEST("jpx.blocks") {
+    const auto decoded = [](const std::vector<int32_t>& v, int planes, int region, const std::string& data) {
+        std::string bytes = data + "xx";
+        const uint32_t length = static_cast<uint32_t>(data.size()), passes = static_cast<uint32_t>(3 * planes - 2);
+        CodeBlockJob job;
+        job.data = reinterpret_cast<uint8_t*>(&bytes[0]);
+        job.segmentLengths = &length;
+        job.segmentPasses = &passes;
+        job.segments = 1;
+        job.width = job.height = 16;
+        job.bitplanes = planes - region;
+        job.roiShift = region;
+        std::vector<int32_t> out(256);
+        PageWork work;
+        T1Decoder decoder;
+        if (decoder.Decode(job, out.data(), work) != Result::Ok) return false;
+        for (size_t i = 0; i < 256; i++) out[i] /= 2;
+        return out == v;
+    };
+    const auto noise = [](uint32_t seed) {
+        jbig2test::g_seed = seed;
+        std::vector<int32_t> v(256);
+        for (int32_t& x : v) x = static_cast<int32_t>(jpxtest::Any(256)) - 128;
+        return v;
+    };
+    for (const uint32_t seed : {37u, 97u, 114u}) {
+        const std::vector<int32_t> v = noise(seed);
+        const std::string data = jpxtest::BlockCoder(16, 16, 0, 0, v).Code(8)[0].data;
+        size_t carries = 0;
+        for (size_t i = 1; i < data.size(); i++) carries += data[i - 1] == '\xFF' && (data[i] & 0x80);
+        CHECK(carries > 0 && decoded(v, 8, 0, data));
+    }
+    std::vector<int32_t> v = noise(1), shifted(256);
+    for (size_t i = 0; i < 256; i++) {
+        v[i] *= 1 << 7;
+        if (i % 3 == 0) v[i] = (i % 2 ? 1 : -1) << 14;
+        shifted[i] = i % 3 ? v[i] : v[i] * (1 << 15);
+    }
+    CHECK(decoded(v, 30, 15, jpxtest::BlockCoder(16, 16, 0, 0, shifted).Code(30)[0].data));
+    CHECK(!decoded(v, 31, 15, std::string(8, 'x')));
 }
 
 // What decoding costs is paid: the passes, a picture that no data covers, and none too large is begun.
@@ -538,7 +1005,7 @@ RGUI_TEST("jpx.costs") {
     const std::string gray = Load("rev_gray.j2k");
     CHECK(cost(gray) > cost(gray.substr(0, 160)) + 15 * 2 * 19 * 15);
     const auto sized = [](std::string data, uint32_t width, uint32_t height) {
-        for (const size_t at : {size_t(8), size_t(24)}) data.replace(at, 8, Be32(width) + Be32(height));
+        for (const size_t at : {size_t(8), size_t(24)}) data.replace(at, 8, Four(width) + Four(height));
         data.replace(data.find("\xFF\x52") + 10, 2, "\4\4");  // blocks of 64 x 64
         return data;
     };

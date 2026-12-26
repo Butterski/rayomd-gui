@@ -10,7 +10,7 @@
 // - The channels are those of the JP2 header: through its palette, colours by their channel definitions, sYCC as RGB.
 //   Samples of another depth are scaled to 8 bits (a palette's indices are not).
 // - A picture drawn smaller is made from the first resolutions alone. A tile is held whole at that resolution, four
-//   bytes a sample, at most 2^26 of them, and the picture, a byte a sample, at most kMaxJpxPixels.
+//   bytes a sample, at most 2^26 of them, and the picture, a byte a sample, at most kMaxJpxPixels and kMaxJpxSamples.
 // - Packets that break end their tile, whose other data is decoded; tiles without any are white.
 #pragma once
 
@@ -25,6 +25,7 @@
 namespace rgui::pdf {
 
 inline constexpr uint64_t kMaxJpxPixels = uint64_t(1) << 25;
+inline constexpr uint64_t kMaxJpxSamples = 5 * kMaxJpxPixels;  // of all channels: four inks and an opacity
 
 struct JpxUse {
     int components = 0;       // of the PDF's /ColorSpace, which goes before the file's; 0 without one

@@ -7,32 +7,23 @@
 // inverse wavelet transform, inverse component transform and DC level shift.
 //
 // Where T.800 leaves a choice or a damaged stream needs one, the decoder does what OpenJPEG 2.5
-// does: a missing or short SOP marker is skipped over silently, a code-block whose data runs past
-// the tile ends the tile's data (that code-block and the rest of the packet decode as empty), a
-// tile-part longer than the data is cut at the data's end, a codestream without EOC ends where
-// its data ends.
+// does: a missing or short SOP marker is skipped over silently, a tile-part longer than the data is
+// cut at the data's end, a codestream without EOC ends where its data ends. Not where a code-block's
+// data runs past the tile's: the tile ends there, and every block keeps what earlier packets gave it.
+//
+// A file of a few bytes can ask for any number of tiles, components, resolutions, layers and progression
+// changes: every loop over them pays for a turn, whether or not there is a packet, and every list that
+// grows with them has an end.
 #include "pdf/jpx_internal.h"
-
-#include "pdf/room.h"
 
 #include <algorithm>
 #include <cstring>
+#include <numeric>
 #include <utility>
 
 namespace rgui::pdf::jpx {
 namespace {
 
-// ------------------------------------------------------------------------------- utilities
-
-inline uint32_t Be16(const uint8_t* p) { return (uint32_t(p[0]) << 8) | p[1]; }
-inline uint32_t Be32(const uint8_t* p) {
-    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
-}
-
-inline uint32_t CeilDiv(uint32_t a, uint32_t b) { return static_cast<uint32_t>((uint64_t(a) + b - 1) / b); }
-inline uint32_t CeilDivPow2(uint32_t a, uint32_t n) {
-    return static_cast<uint32_t>((uint64_t(a) + (uint64_t(1) << n) - 1) >> n);
-}
 inline int32_t FloorLog2(uint32_t v) {
     int32_t l = 0;
     while (v > 1) {
@@ -66,17 +57,31 @@ bool IsExtensionMarker(uint32_t marker) {
 // What a marker segment costs beside its bytes, and what the small steps between packets add up to between two looks at
 // the work.
 constexpr uint64_t kSegmentUnits = 64;
-constexpr uint64_t kPositionUnits = 40;
-// What a component costs a tile's header, a precinct of a band and a block to make, a node of its trees.
+constexpr uint64_t kPositionUnits = 10;  // of one component's resolution
+// What a tile-part costs, a progression change, a component of a layer and resolution that has no packet there.
+constexpr uint64_t kPartUnits = 100;
+constexpr uint64_t kChangeUnits = 8;
+constexpr uint64_t kIdleUnits = 2;
+// What a component costs a tile's header, one of its resolutions, a precinct of a band and a block to make, a node of
+// its trees.
 constexpr uint64_t kComponentUnits = 200;
+constexpr uint64_t kResolutionUnits = 100;
 constexpr uint64_t kPrecinctUnits = 40;
 constexpr uint64_t kBlockUnits = 40;
 constexpr uint64_t kNodeUnits = 8;
+constexpr uint64_t kBlockVisitUnits = 20;
+constexpr uint64_t kSegmentVisitUnits = 16;
+constexpr uint64_t kClearUnits = 128;  // a row of samples, whose page nobody may have touched yet
 constexpr uint64_t kStepUnits = uint64_t(1) << 16;
+constexpr size_t kCopyBytes = size_t(1) << 18;  // copied between two looks at the work, four bytes a unit
 
 constexpr int kMaxSteps = 3 * kMaxLevels + 1;
 constexpr int kMaxSegmentsPerBlock = 128;
+constexpr int kMaxBlockPasses = 109;
 constexpr uint64_t kMaxStructures = uint64_t(1) << 19;  // code-blocks, and precincts, per tile
+constexpr size_t kMaxPieces = size_t(1) << 21;  // segments, and chunks, of a tile's code-blocks: 32 MB of each
+constexpr size_t kMaxTileParts = size_t(1) << 17;  // of all tiles
+constexpr int kMaxTreeDepth = 16;  // a precinct has at most 2^13 blocks a side
 constexpr int32_t kTagTreeInfinity = 999;  // OpenJPEG's "not yet known" tag tree value
 
 // ------------------------------------------------------------------------------ parameters
@@ -99,12 +104,12 @@ struct Quantization {
 };
 
 struct ProgressionChange {
-    uint32_t resStart = 0;
-    uint32_t resEnd = 0;
-    uint32_t compStart = 0;
-    uint32_t compEnd = 0;
-    uint32_t layerEnd = 0;
-    uint8_t order = 0;
+    uint32_t resStart;
+    uint32_t resEnd;
+    uint32_t compStart;
+    uint32_t compEnd;
+    uint32_t layerEnd;
+    uint8_t order;
 };
 
 // COD's code-stream-wide fields.
@@ -115,18 +120,11 @@ struct CodDefaults {
     uint8_t mct = 0;
 };
 
-struct SizComponent {
-    uint32_t dx = 1;
-    uint32_t dy = 1;
-    int precision = 8;
-    bool isSigned = false;
-};
-
 struct Header {
     uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     uint32_t tileWidth = 0, tileHeight = 0, tileX0 = 0, tileY0 = 0;
     uint32_t tilesX = 0, tilesY = 0;
-    std::vector<SizComponent> components;
+    std::vector<ComponentInfo> components;
     bool hasCod = false;
     CodDefaults cod;
     CodingStyle codStyle;
@@ -141,12 +139,32 @@ struct Header {
     bool hasPpm = false;
     std::vector<uint8_t> ppm;
     size_t end = 0;  // offset of the first SOT
+    int tileLevels = kMaxLevels;  // the fewest a tile-part's header names
 };
 
 // A marker segment's body.
 struct Segment {
     const uint8_t* p;
     size_t size;
+};
+
+// PPM's or PPT's segments by their indices, which say the order of what they hold (A.7.4, A.7.5).
+class PackedHeaders {
+public:
+    // False for a segment without an index or with one that has been.
+    bool Add(Segment s) {
+        if (s.size < 1) return false;
+        parts_.resize(256);
+        Segment& part = parts_[s.p[0]];
+        if (part.p) return false;
+        part = Segment{s.p + 1, s.size - 1};
+        return true;
+    }
+    bool Empty() const { return parts_.empty(); }
+    const std::vector<Segment>& Parts() const { return parts_; }
+
+private:
+    std::vector<Segment> parts_;
 };
 
 Result ReadSiz(Segment s, Header& h) {
@@ -176,7 +194,7 @@ Result ReadSiz(Segment s, Header& h) {
     h.components.resize(count);
     for (uint32_t c = 0; c < count; c++) {
         const uint8_t* q = s.p + 36 + 3 * c;
-        SizComponent& comp = h.components[c];
+        ComponentInfo& comp = h.components[c];
         comp.precision = (q[0] & 0x7F) + 1;
         comp.isSigned = (q[0] & 0x80) != 0;
         comp.dx = q[1];
@@ -307,7 +325,7 @@ Result ReadPoc(Segment s, size_t components, std::vector<ProgressionChange>& poc
     if (s.size < entry || s.size % entry != 0) return Result::Corrupt;
     for (size_t off = 0; off < s.size; off += entry) {
         const uint8_t* p = s.p + off;
-        ProgressionChange poc;
+        ProgressionChange poc{};
         poc.resStart = p[0];
         poc.compStart = width == 2 ? Be16(p + 1) : p[1];
         poc.layerEnd = Be16(p + 1 + width);
@@ -338,6 +356,7 @@ Result ParseMainHeader(const uint8_t* data, size_t size, Header& h, PageWork& wo
     if (size < 4 || Be16(data) != kMarkerSoc || Be16(data + 2) != kMarkerSiz) return Result::Corrupt;
     size_t pos = 2;
     bool first = true;
+    PackedHeaders packed;
     for (int guard = 0; guard < 1 << 20; guard++) {
         if (pos + 2 <= size && Be16(data + pos) == kMarkerSot) {
             h.end = pos;
@@ -370,9 +389,7 @@ Result ParseMainHeader(const uint8_t* data, size_t size, Header& h, PageWork& wo
             case kMarkerRgn: r = ReadRgn(s, h.components.size(), h.roiShift); break;
             case kMarkerPoc: r = ReadPoc(s, h.components.size(), h.pocs); break;
             case kMarkerPpm:
-                if (s.size < 1) return Result::Corrupt;
-                h.hasPpm = true;
-                h.ppm.insert(h.ppm.end(), s.p + 1, s.p + s.size);
+                if (!packed.Add(s)) return Result::Corrupt;
                 break;
             case kMarkerSiz: r = Result::Corrupt; break;
             default: break;  // TLM, PLM, CRG, COM and unknown segments
@@ -383,6 +400,11 @@ Result ParseMainHeader(const uint8_t* data, size_t size, Header& h, PageWork& wo
     }
     if (h.end == 0) return Result::Corrupt;
     if (!h.hasCod || !h.hasQcd) return Result::Corrupt;
+    h.hasPpm = !packed.Empty();
+    for (const Segment& part : packed.Parts()) {
+        if (!work.Decode(1 + part.size)) return Result::Stopped;
+        h.ppm.insert(h.ppm.end(), part.p, part.p + part.size);
+    }
     for (size_t c = 0; c < h.components.size(); c++) {
         if (!h.hasCoc[c]) h.coc[c] = h.codStyle;
         if (!h.hasQcc[c]) h.qcc[c] = h.qcd;
@@ -416,6 +438,8 @@ Result ScanTileParts(const uint8_t* data, size_t size, Header& h, std::vector<Ti
         if (part.tile >= tiles) break;
         size_t end = size;
         if (psot != 0 && psot >= 14 && pos + psot <= size) end = pos + psot;
+        if (parts.size() == kMaxTileParts) break;
+        if (!work.Decode(kPartUnits)) return Result::Stopped;
         // The tile-part header's segments, up to SOD.
         size_t p = pos + 12;
         part.headerStart = p;
@@ -430,6 +454,8 @@ Result ScanTileParts(const uint8_t* data, size_t size, Header& h, std::vector<Ti
             size_t next = 0;
             if (!NextSegment(data, end, p, m, s, next)) break;
             if (!work.Decode(kSegmentUnits)) return Result::Stopped;
+            const size_t levels = m == kMarkerCod ? 5 : m == kMarkerCoc ? (h.components.size() > 256 ? 3 : 2) : s.size;
+            if (levels < s.size && s.p[levels] <= kMaxLevels) h.tileLevels = std::min<int>(h.tileLevels, s.p[levels]);
             p = next;
         }
         if (!sod) break;
@@ -463,12 +489,12 @@ struct TagNode {
 };
 
 struct BlockSegment {
-    uint32_t length;
-    uint32_t passes;
-    uint32_t maxPasses;
-    uint32_t newPasses;
-    uint32_t newLength;
-    int32_t next;
+    uint32_t length = 0;
+    uint32_t newLength = 0;
+    int32_t next = -1;
+    uint8_t passes = 0;  // of at most maxPasses, kMaxBlockPasses
+    uint8_t maxPasses = 0;
+    uint8_t newPasses = 0;
 };
 
 struct Chunk {
@@ -519,7 +545,6 @@ struct TileComp {
     uint32_t x0, y0, x1, y1;  // on the component's grid
     int resolutions;          // levels + 1
     int decoded;              // resolutions decoded (resolutions - reduce)
-    uint64_t covered;         // samples of those that lie in code-blocks
     CodingStyle style;
     Quantization quant;
     int roiShift;
@@ -560,26 +585,6 @@ struct Bio {
     }
 };
 
-// A tile component's samples, not cleared: the decoder writes or clears every sample before any is read.
-template <typename T>
-class SampleBuffer {
-public:
-    // Null without memory.
-    T* Resize(size_t count) {
-        if (count > capacity_) {
-            data_.reset();
-            data_ = NewRoom<T>(count);
-            capacity_ = data_ ? count : 0;
-        }
-        return data_.get();
-    }
-    T* Data() { return data_.get(); }
-
-private:
-    Room<T> data_;
-    size_t capacity_ = 0;
-};
-
 // Where a code-block's samples go in its tile component's buffer.
 struct BlockPlace {
     uint32_t block;  // in blocks_
@@ -609,8 +614,11 @@ private:
 
     // Pays small steps together; false once the work stops.
     bool StepOn(uint64_t units);
+    // Appends `count` bytes, some between two looks at the work.
+    bool Append(std::vector<uint8_t>& to, const uint8_t* from, size_t count);
     uint32_t NewTree(uint32_t w, uint32_t h);
     bool TagDecode(Bio& bio, uint32_t tree, uint32_t leaf, int32_t threshold);
+    int32_t NewSegment();
     int32_t NextBlockSegment(CodeBlock& block, int32_t s);
     void InitSegment(int32_t s, bool first, uint32_t previousMax, uint8_t style);
 
@@ -644,8 +652,7 @@ private:
     std::vector<uint8_t> blockData_;
     std::vector<uint32_t> segmentLengths_;
     std::vector<uint32_t> segmentPasses_;
-    std::vector<int32_t> intLanes_;
-    std::vector<float> floatLanes_;
+    SampleBuffer<int32_t> lanes_;
     std::vector<SampleBuffer<int32_t>> ints_;
     std::vector<SampleBuffer<float>> floats_;
 };
@@ -653,6 +660,15 @@ private:
 bool TileDecoder::StepOn(uint64_t units) {
     steps_ += units;
     return steps_ < kStepUnits ? !work_.Stopped() : work_.Decode(std::exchange(steps_, 0));
+}
+
+bool TileDecoder::Append(std::vector<uint8_t>& to, const uint8_t* from, size_t count) {
+    for (size_t at = 0; at < count; at += kCopyBytes) {
+        const size_t part = std::min(kCopyBytes, count - at);
+        if (!StepOn(part / 4)) return false;
+        to.insert(to.end(), from + at, from + at + part);
+    }
+    return true;
 }
 
 Result TileDecoder::ReadTileHeaders(const TilePart* parts, size_t partCount) {
@@ -670,8 +686,7 @@ Result TileDecoder::ReadTileHeaders(const TilePart* parts, size_t partCount) {
     cod_ = h_.cod;
     pocs_.clear();
     headers_.clear();
-    separateHeaders_ = h_.hasPpm;
-    bool hasPpt = false;
+    PackedHeaders packed;
     for (size_t i = 0; i < partCount; i++) {
         size_t pos = parts[i].headerStart;
         while (pos < parts[i].headerEnd) {
@@ -679,14 +694,13 @@ Result TileDecoder::ReadTileHeaders(const TilePart* parts, size_t partCount) {
             Segment s{};
             size_t next = 0;
             if (!NextSegment(data_, parts[i].headerEnd, pos, marker, s, next)) break;
+            if (!StepOn(kSegmentUnits + s.size)) return Result::Stopped;
             Result r = Result::Ok;
             if (IsExtensionMarker(marker)) return Result::Unsupported;
             if (marker == kMarkerPoc) {
                 r = ReadPoc(s, n, pocs_);
             } else if (marker == kMarkerPpt) {
-                if (s.size < 1 || h_.hasPpm) return Result::Corrupt;
-                hasPpt = true;
-                headers_.insert(headers_.end(), s.p + 1, s.p + s.size);
+                if (h_.hasPpm || !packed.Add(s)) return Result::Corrupt;
             } else if (i == 0) {
                 switch (marker) {
                 case kMarkerCod:
@@ -706,12 +720,15 @@ Result TileDecoder::ReadTileHeaders(const TilePart* parts, size_t partCount) {
             if (r != Result::Ok) return r;
             pos = next;
         }
-        if (h_.hasPpm) {
-            headers_.insert(headers_.end(), h_.ppm.begin() + parts[i].ppmStart, h_.ppm.begin() + parts[i].ppmEnd);
+        if (h_.hasPpm &&
+            !Append(headers_, h_.ppm.data() + parts[i].ppmStart, parts[i].ppmEnd - parts[i].ppmStart)) {
+            return Result::Stopped;
         }
     }
-    if (hasPpt) separateHeaders_ = true;
-    if (pocs_.empty()) pocs_ = h_.pocs;
+    for (const Segment& part : packed.Parts()) {
+        if (!Append(headers_, part.p, part.size)) return Result::Stopped;
+    }
+    separateHeaders_ = h_.hasPpm || !packed.Empty();
     comps_.resize(n);
     for (size_t c = 0; c < n; c++) {
         // Precedence (A.6.1): tile COC > tile COD > main COC > main COD, likewise QCC and QCD.
@@ -748,16 +765,17 @@ uint32_t TileDecoder::NewTree(uint32_t w, uint32_t h) {
 
 // B.10.2: whether the leaf's value is below `threshold`, reading the bits needed to know.
 bool TileDecoder::TagDecode(Bio& bio, uint32_t tree, uint32_t leaf, int32_t threshold) {
-    int32_t path[40];
+    int32_t path[kMaxTreeDepth];
     int depth = 0;
+    TagNode* const nodes = nodes_.data();
     int32_t node = static_cast<int32_t>(tree + leaf);
-    while (nodes_[node].parent >= 0 && depth < 40) {
+    while (nodes[node].parent >= 0) {
         path[depth++] = node;
-        node = nodes_[node].parent;
+        node = nodes[node].parent;
     }
     int32_t low = 0;
     for (;;) {
-        TagNode& n = nodes_[node];
+        TagNode& n = nodes[node];
         if (low > n.low) n.low = low;
         else low = n.low;
         while (low < threshold && low < n.value) {
@@ -768,7 +786,7 @@ bool TileDecoder::TagDecode(Bio& bio, uint32_t tree, uint32_t leaf, int32_t thre
         if (depth == 0) break;
         node = path[--depth];
     }
-    return nodes_[node].value < threshold;
+    return nodes[node].value < threshold;
 }
 
 Result TileDecoder::Build(uint32_t tile) {
@@ -794,7 +812,7 @@ Result TileDecoder::Build(uint32_t tile) {
     // decode still parses every resolution.
     uint64_t samples = 0;
     for (size_t c = 0; c < comps_.size(); c++) {
-        const SizComponent& sc = h_.components[c];
+        const ComponentInfo& sc = h_.components[c];
         samples += uint64_t(CeilDiv(tx1_, sc.dx) - CeilDiv(tx0_, sc.dx)) *
                    (CeilDiv(ty1_, sc.dy) - CeilDiv(ty0_, sc.dy));
     }
@@ -806,17 +824,16 @@ Result TileDecoder::Build(uint32_t tile) {
     nodes_.reserve(4 * budget);
     for (size_t c = 0; c < comps_.size(); c++) {
         TileComp& tc = comps_[c];
-        const SizComponent& sc = h_.components[c];
-        tc.covered = 0;
+        const ComponentInfo& sc = h_.components[c];
         tc.x0 = CeilDiv(tx0_, sc.dx);
         tc.y0 = CeilDiv(ty0_, sc.dy);
         tc.x1 = CeilDiv(tx1_, sc.dx);
         tc.y1 = CeilDiv(ty1_, sc.dy);
         tc.resolutions = tc.style.levels + 1;
-        if (reduce_ > tc.style.levels) return Result::Unsupported;
         tc.decoded = tc.resolutions - reduce_;
         const int precision = sc.precision;
         for (int r = 0; r < tc.resolutions; r++) {
+            if (!StepOn(kResolutionUnits)) return Result::Stopped;
             Resolution& res = tc.res[r];
             const uint32_t level = static_cast<uint32_t>(tc.resolutions - 1 - r);
             res.x0 = CeilDivPow2(tc.x0, level);
@@ -835,7 +852,6 @@ Result TileDecoder::Build(uint32_t tile) {
             res.firstPrecinct = static_cast<uint32_t>(nextLayer_.size());
             const uint64_t precincts = uint64_t(res.pw) * res.ph;
             if (precincts + nextLayer_.size() > budget) return Result::TooLarge;
-            nextLayer_.resize(nextLayer_.size() + precincts, 0);
             // The precinct partition of the bands (B.6): half size above resolution 0.
             const int64_t cbgX = r == 0 ? int64_t(px0) : int64_t((px0 + 1) >> 1);
             const int64_t cbgY = r == 0 ? int64_t(py0) : int64_t((py0 + 1) >> 1);
@@ -845,7 +861,13 @@ Result TileDecoder::Build(uint32_t tile) {
             const uint32_t blockH = std::min<uint32_t>(tc.style.blockHeight, cbgH);
             const size_t precinctBase = precinctBands_.size();
             res.firstPrecinctBand = precinctBase;
-            precinctBands_.resize(precinctBase + precincts * res.bands);
+            for (uint64_t left = precincts; left > 0;) {
+                const uint64_t some = std::min<uint64_t>(left, 1024);
+                if (!StepOn(kPrecinctUnits * some)) return Result::Stopped;
+                nextLayer_.resize(nextLayer_.size() + some);
+                precinctBands_.resize(precinctBands_.size() + some * res.bands);
+                left -= some;
+            }
             for (int b = 0; b < res.bands; b++) {
                 Band& band = res.band[b];
                 band.orientation = r == 0 ? 0 : b + 1;
@@ -882,7 +904,6 @@ Result TileDecoder::Build(uint32_t tile) {
                 for (uint64_t k = 0; k < precincts; k++) {
                     if (!StepOn(kPrecinctUnits)) return Result::Stopped;
                     PrecinctBand& pb = precinctBands_[precinctBase + k * res.bands + b];
-                    pb = PrecinctBand();
                     pb.firstBlock = static_cast<uint32_t>(blocks_.size());
                     pb.inclusion = pb.zeroPlanes = static_cast<uint32_t>(nodes_.size());
                     if (empty) continue;
@@ -911,7 +932,6 @@ Result TileDecoder::Build(uint32_t tile) {
                             blocks_.push_back(block);
                         }
                     }
-                    if (r < tc.decoded) tc.covered += uint64_t(x1 - x0) * uint64_t(y1 - y0);
                     pb.inclusion = NewTree(pb.cw, pb.ch);
                     pb.zeroPlanes = NewTree(pb.cw, pb.ch);
                 }
@@ -921,11 +941,18 @@ Result TileDecoder::Build(uint32_t tile) {
     return Result::Ok;
 }
 
+// -1 where the tile has as many as it may.
+int32_t TileDecoder::NewSegment() {
+    if (segments_.size() == kMaxPieces) return -1;
+    segments_.emplace_back();
+    return static_cast<int32_t>(segments_.size() - 1);
+}
+
 int32_t TileDecoder::NextBlockSegment(CodeBlock& block, int32_t s) {
     if (segments_[s].next < 0) {
         if (block.allocated >= kMaxSegmentsPerBlock) return -1;
-        segments_[s].next = static_cast<int32_t>(segments_.size());
-        segments_.push_back(BlockSegment{0, 0, 0, 0, 0, -1});
+        const int32_t next = NewSegment();
+        segments_[s].next = next;
         block.allocated++;
     }
     return segments_[s].next;
@@ -935,10 +962,11 @@ int32_t TileDecoder::NextBlockSegment(CodeBlock& block, int32_t s) {
 void TileDecoder::InitSegment(int32_t s, bool first, uint32_t previousMax, uint8_t style) {
     BlockSegment& seg = segments_[s];
     const int32_t next = seg.next;
-    seg = BlockSegment{0, 0, 0, 0, 0, next};
+    seg = BlockSegment();
+    seg.next = next;
     if (style & kStyleTermAll) seg.maxPasses = 1;
     else if (style & kStyleBypass) seg.maxPasses = first ? 10 : ((previousMax == 1 || previousMax == 10) ? 2 : 1);
-    else seg.maxPasses = 109;
+    else seg.maxPasses = kMaxBlockPasses;
 }
 
 Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t precinct) {
@@ -963,7 +991,7 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
             PrecinctBand& pb = precinctBands_[pbIndex + b];
             const uint32_t count = pb.cw * pb.ch;
             for (uint32_t k = 0; k < count; k++) {
-                if (!StepOn(20)) return Result::Stopped;
+                if (!StepOn(kBlockVisitUnits)) return Result::Stopped;
                 CodeBlock& block = blocks_[pb.firstBlock + k];
                 bool included;
                 if (block.segmentCount == 0) {
@@ -975,10 +1003,10 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
                     continue;
                 }
                 if (block.segmentCount == 0) {
-                    int32_t i = 0;
-                    while (!TagDecode(bio, pb.zeroPlanes, k, i)) i++;
-                    if (!StepOn(8 * static_cast<uint64_t>(i))) return Result::Stopped;
-                    block.bitplanes = band.magnitudeBits + 1 - i;
+                    TagDecode(bio, pb.zeroPlanes, k, kTagTreeInfinity);
+                    const int32_t zeroPlanes = nodes_[pb.zeroPlanes + k].value;
+                    if (!StepOn(static_cast<uint64_t>(zeroPlanes))) return Result::Stopped;
+                    block.bitplanes = band.magnitudeBits - zeroPlanes;
                     block.lengthBits = 3;
                 }
                 // B.10.6: the number of new coding passes.
@@ -1001,8 +1029,8 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
                 int32_t s;
                 if (block.segmentCount == 0) {
                     if (block.segmentHead < 0) {
-                        block.segmentHead = static_cast<int32_t>(segments_.size());
-                        segments_.push_back(BlockSegment{0, 0, 0, 0, 0, -1});
+                        block.segmentHead = NewSegment();
+                        if (block.segmentHead < 0) return Result::Corrupt;
                         block.allocated = 1;
                     }
                     s = block.segmentHead;
@@ -1018,12 +1046,13 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
                 }
                 int32_t n = static_cast<int32_t>(passes);
                 for (;;) {
+                    if (!StepOn(kSegmentVisitUnits)) return Result::Stopped;
                     BlockSegment& seg = segments_[s];
-                    seg.newPasses = std::min<uint32_t>(seg.maxPasses - seg.passes, static_cast<uint32_t>(n));
+                    seg.newPasses = static_cast<uint8_t>(std::min(seg.maxPasses - seg.passes, n));
                     const uint32_t bits = block.lengthBits + static_cast<uint32_t>(FloorLog2(seg.newPasses));
                     if (bits > 32) return Result::Corrupt;
                     seg.newLength = bio.Read(bits);
-                    n -= static_cast<int32_t>(seg.newPasses);
+                    n -= seg.newPasses;
                     if (n <= 0) break;
                     const uint32_t previousMax = seg.maxPasses;
                     s = NextBlockSegment(block, s);
@@ -1070,6 +1099,7 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
                     return Result::Corrupt;
                 }
                 if (seg.newLength > 0) {
+                    if (chunks_.size() == kMaxPieces) return Result::Corrupt;
                     const int32_t chunk = static_cast<int32_t>(chunks_.size());
                     chunks_.push_back(Chunk{body.pos, seg.newLength, -1});
                     if (block.chunkTail >= 0) chunks_[block.chunkTail].next = chunk;
@@ -1079,7 +1109,7 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
                 }
                 body.pos += seg.newLength;
                 seg.length += seg.newLength;
-                seg.passes += seg.newPasses;
+                seg.passes = static_cast<uint8_t>(seg.passes + seg.newPasses);
                 block.newPasses -= seg.newPasses;
                 if (block.newPasses == 0) break;
                 s = seg.next;
@@ -1093,7 +1123,7 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
 
 // The precinct of component c at resolution r that starts at reference grid position (x, y), as
 // B.12 and OpenJPEG's packet iterator decide it.
-bool PrecinctAt(const TileComp& tc, const SizComponent& sc, uint32_t r, uint64_t x, uint64_t y, uint64_t tx0,
+bool PrecinctAt(const TileComp& tc, const ComponentInfo& sc, uint32_t r, uint64_t x, uint64_t y, uint64_t tx0,
                 uint64_t ty0, uint32_t& precinct) {
     if (r >= static_cast<uint32_t>(tc.resolutions)) return false;
     const Resolution& res = tc.res[r];
@@ -1116,137 +1146,124 @@ bool PrecinctAt(const TileComp& tc, const SizComponent& sc, uint32_t r, uint64_t
     return true;
 }
 
-// The smallest precinct step on the reference grid of the given components, as OpenJPEG takes
-// it (steps that do not fit 32 bits left out). False when there is none.
-bool PositionStep(const std::vector<TileComp>& comps, const std::vector<SizComponent>& sizes, size_t first,
+// The step on the reference grid that meets every precinct's start of the given components: the greatest common one
+// (OpenJPEG takes the smallest, which misses some where components are reduced by 2 and by 3).
+void PositionStep(const std::vector<TileComp>& comps, const std::vector<ComponentInfo>& sizes, size_t first,
                   size_t last, uint64_t& dx, uint64_t& dy) {
-    dx = 0;
-    dy = 0;
+    dx = dy = 0;
     for (size_t c = first; c < last; c++) {
         const TileComp& tc = comps[c];
         for (int r = 0; r < tc.resolutions; r++) {
             const uint32_t level = static_cast<uint32_t>(tc.resolutions - 1 - r);
-            const uint32_t sx = tc.res[r].pdx + level;
-            const uint32_t sy = tc.res[r].pdy + level;
-            if (sx < 32 && sizes[c].dx <= (0xFFFFFFFFu >> sx)) {
-                const uint64_t v = uint64_t(sizes[c].dx) << sx;
-                dx = dx == 0 ? v : std::min(dx, v);
-            }
-            if (sy < 32 && sizes[c].dy <= (0xFFFFFFFFu >> sy)) {
-                const uint64_t v = uint64_t(sizes[c].dy) << sy;
-                dy = dy == 0 ? v : std::min(dy, v);
-            }
+            dx = std::gcd(dx, uint64_t(sizes[c].dx) << (tc.res[r].pdx + level));
+            dy = std::gcd(dy, uint64_t(sizes[c].dy) << (tc.res[r].pdy + level));
         }
     }
-    return dx != 0 && dy != 0;
 }
 
 Result TileDecoder::Progress() {
     const uint32_t comps = static_cast<uint32_t>(comps_.size());
-    uint32_t maxRes = 0;
-    for (const TileComp& tc : comps_) maxRes = std::max<uint32_t>(maxRes, static_cast<uint32_t>(tc.resolutions));
-    std::vector<ProgressionChange> records;
-    if (pocs_.empty()) {
-        ProgressionChange all;
-        all.resEnd = maxRes;
-        all.compEnd = comps;
-        all.layerEnd = cod_.layers;
-        all.order = cod_.order;
-        records.push_back(all);
-    } else {
-        for (ProgressionChange poc : pocs_) {
-            poc.resEnd = std::min(poc.resEnd, maxRes);
-            poc.compEnd = std::min(poc.compEnd, comps);
-            poc.layerEnd = std::min(poc.layerEnd, cod_.layers);
-            records.push_back(poc);
-        }
-    }
+    uint32_t most = 0;  // resolutions of a component
+    for (const TileComp& tc : comps_) most = std::max(most, static_cast<uint32_t>(tc.resolutions));
+    const ProgressionChange whole{0, most, 0, comps, cod_.layers, cod_.order};
+    const std::vector<ProgressionChange>& changes = pocs_.empty() ? h_.pocs : pocs_;
     const Source& header = separateHeaders_ ? headerSource_ : bodySource_;
     Result status = Result::Ok;
-    // Reads one packet; false ends the tile (an error, or no packet data left).
+    const auto pay = [&](uint64_t units) {
+        if (!StepOn(units)) status = Result::Stopped;
+        return status == Result::Ok;
+    };
+    // Reads one packet; false ends the tile (an error, or no packet data left), as in all that follow.
     const auto visit = [&](uint32_t l, uint32_t r, uint32_t c, uint32_t p) {
-        status = StepOn(8) ? Packet(l, r, c, p) : Result::Stopped;
+        if (pay(8)) status = Packet(l, r, c, p);
         return status == Result::Ok && header.pos < header.end;
     };
-    for (const ProgressionChange& rec : records) {
-        if (rec.compStart >= rec.compEnd || rec.resStart >= rec.resEnd) continue;
-        const uint32_t c0 = rec.compStart, c1 = rec.compEnd;
-        switch (rec.order) {
-        case 0:  // layer, resolution, component, position
-        case 1:  // resolution, layer, component, position
-            for (uint32_t a = 0; a < (rec.order == 0 ? rec.layerEnd : rec.resEnd); a++) {
-                for (uint32_t b = 0; b < (rec.order == 0 ? rec.resEnd : rec.layerEnd); b++) {
-                    const uint32_t l = rec.order == 0 ? a : b;
-                    const uint32_t r = rec.order == 0 ? b : a;
-                    if (r < rec.resStart) continue;
-                    for (uint32_t c = c0; c < c1; c++) {
-                        if (r >= static_cast<uint32_t>(comps_[c].resolutions)) continue;
-                        const Resolution& res = comps_[c].res[r];
-                        const uint32_t n = res.pw * res.ph;
-                        for (uint32_t p = 0; p < n; p++) {
-                            if (!visit(l, r, c, p)) return status;
-                        }
-                    }
+    for (size_t i = 0; i < std::max<size_t>(1, changes.size()); i++) {
+        const ProgressionChange& rec = changes.empty() ? whole : changes[i];
+        if (!pay(kChangeUnits)) return status;
+        const uint32_t c0 = rec.compStart, c1 = std::min(rec.compEnd, comps);
+        const uint32_t r0 = rec.resStart, r1 = std::min(rec.resEnd, most);
+        const uint32_t layers = std::min(rec.layerEnd, cod_.layers);
+        if (c0 >= c1 || r0 >= r1) continue;
+        // All packets of a layer and resolution.
+        const auto packets = [&](uint32_t l, uint32_t r) {
+            if (!pay(kIdleUnits * (c1 - c0))) return false;
+            for (uint32_t c = c0; c < c1; c++) {
+                if (r >= static_cast<uint32_t>(comps_[c].resolutions)) continue;
+                const uint32_t precincts = comps_[c].res[r].pw * comps_[c].res[r].ph;
+                for (uint32_t p = 0; p < precincts; p++) {
+                    if (!visit(l, r, c, p)) return false;
                 }
             }
-            break;
-        case 2: {  // resolution, position, component, layer
+            return true;
+        };
+        // `at` of every position where a precinct of the components from `first` to `last` may start, which costs
+        // that of `looks` components' resolutions.
+        const auto positions = [&](size_t first, size_t last, uint32_t looks, auto&& at) {
+            if (!pay(kPositionUnits * (last - first) * most)) return false;
             uint64_t dx = 0, dy = 0;
-            if (!PositionStep(comps_, h_.components, 0, comps, dx, dy)) break;
-            for (uint32_t r = rec.resStart; r < rec.resEnd; r++) {
-                for (uint64_t y = ty0_; y < ty1_; y += dy - (y % dy)) {
-                    for (uint64_t x = tx0_; x < tx1_; x += dx - (x % dx)) {
-                        if (!StepOn(kPositionUnits * (c1 - c0))) return Result::Stopped;
-                        for (uint32_t c = c0; c < c1; c++) {
-                            uint32_t p = 0;
-                            if (!PrecinctAt(comps_[c], h_.components[c], r, x, y, tx0_, ty0_, p)) continue;
-                            for (uint32_t l = 0; l < rec.layerEnd; l++) {
-                                if (!visit(l, r, c, p)) return status;
-                            }
-                        }
-                    }
-                }
-            }
-            break;
-        }
-        case 3: {  // position, component, resolution, layer
-            uint64_t dx = 0, dy = 0;
-            if (!PositionStep(comps_, h_.components, 0, comps, dx, dy)) break;
+            PositionStep(comps_, h_.components, first, last, dx, dy);
             for (uint64_t y = ty0_; y < ty1_; y += dy - (y % dy)) {
                 for (uint64_t x = tx0_; x < tx1_; x += dx - (x % dx)) {
-                    if (!StepOn(kPositionUnits * (c1 - c0))) return Result::Stopped;
+                    if (!pay(kPositionUnits * looks) || !at(x, y)) return false;
+                }
+            }
+            return true;
+        };
+        // The layers of the precinct that starts at a position, if any.
+        const auto precinct = [&](uint32_t r, uint32_t c, uint64_t x, uint64_t y) {
+            uint32_t p = 0;
+            if (!PrecinctAt(comps_[c], h_.components[c], r, x, y, tx0_, ty0_, p)) return true;
+            for (uint32_t l = 0; l < layers; l++) {
+                if (!visit(l, r, c, p)) return false;
+            }
+            return true;
+        };
+        switch (rec.order) {
+        case 0:  // layer, resolution, component, position
+            for (uint32_t l = 0; l < layers; l++) {
+                for (uint32_t r = r0; r < r1; r++) {
+                    if (!packets(l, r)) return status;
+                }
+            }
+            break;
+        case 1:  // resolution, layer, component, position
+            for (uint32_t r = r0; r < r1; r++) {
+                for (uint32_t l = 0; l < layers; l++) {
+                    if (!packets(l, r)) return status;
+                }
+            }
+            break;
+        case 2:  // resolution, position, component, layer
+            for (uint32_t r = r0; r < r1; r++) {
+                if (!positions(0, comps, c1 - c0, [&](uint64_t x, uint64_t y) {
+                        for (uint32_t c = c0; c < c1; c++) {
+                            if (!precinct(r, c, x, y)) return false;
+                        }
+                        return true;
+                    })) return status;
+            }
+            break;
+        case 3:  // position, component, resolution, layer
+            if (!positions(0, comps, (c1 - c0) * (r1 - r0), [&](uint64_t x, uint64_t y) {
                     for (uint32_t c = c0; c < c1; c++) {
-                        for (uint32_t r = rec.resStart; r < rec.resEnd; r++) {
-                            uint32_t p = 0;
-                            if (!PrecinctAt(comps_[c], h_.components[c], r, x, y, tx0_, ty0_, p)) continue;
-                            for (uint32_t l = 0; l < rec.layerEnd; l++) {
-                                if (!visit(l, r, c, p)) return status;
-                            }
+                        for (uint32_t r = r0; r < r1; r++) {
+                            if (!precinct(r, c, x, y)) return false;
                         }
                     }
-                }
-            }
+                    return true;
+                })) return status;
             break;
-        }
-        default: {  // component, position, resolution, layer
+        default:  // component, position, resolution, layer
             for (uint32_t c = c0; c < c1; c++) {
-                uint64_t dx = 0, dy = 0;
-                if (!PositionStep(comps_, h_.components, c, c + 1, dx, dy)) return status;
-                for (uint64_t y = ty0_; y < ty1_; y += dy - (y % dy)) {
-                    for (uint64_t x = tx0_; x < tx1_; x += dx - (x % dx)) {
-                        if (!StepOn(kPositionUnits * (c1 - c0))) return Result::Stopped;
-                        for (uint32_t r = rec.resStart; r < rec.resEnd; r++) {
-                            uint32_t p = 0;
-                            if (!PrecinctAt(comps_[c], h_.components[c], r, x, y, tx0_, ty0_, p)) continue;
-                            for (uint32_t l = 0; l < rec.layerEnd; l++) {
-                                if (!visit(l, r, c, p)) return status;
-                            }
+                if (!positions(c, c + 1, r1 - r0, [&](uint64_t x, uint64_t y) {
+                        for (uint32_t r = r0; r < r1; r++) {
+                            if (!precinct(r, c, x, y)) return false;
                         }
-                    }
-                }
+                        return true;
+                    })) return status;
             }
             break;
-        }
         }
     }
     return status;
@@ -1264,17 +1281,14 @@ Result TileDecoder::DecodeBlocks() {
         void* const samples = tc.style.reversible ? static_cast<void*>(ints_[c].Resize(stride * rows))
                                                   : floats_[c].Resize(stride * rows);
         if (!samples && stride * rows > 0) return Result::TooLarge;
+        // Zeros where a code-block has no data: the blocks together cover the component, none another.
         const auto clear = [&](size_t x, size_t y, size_t width, size_t height) {
             for (; height > 0; y++, height--) {
-                if (!StepOn(8 + width / 2)) return false;
+                if (!StepOn(kClearUnits + width / 2)) return false;
                 std::memset(static_cast<uint8_t*>(samples) + 4 * (y * stride + x), 0, 4 * width);
             }
             return true;
         };
-        // Zeros where no code-block has data. The blocks of a band never overlap: when their areas add up to the tile
-        // component's they cover it, and only those without data are cleared, else everything first.
-        const bool exact = tc.covered == stride * rows;
-        if (!exact && !clear(0, 0, stride, rows)) return Result::Stopped;
         for (int r = 0; r < tc.decoded; r++) {
             const Resolution& res = tc.res[r];
             const uint32_t precincts = res.pw * res.ph;
@@ -1288,6 +1302,7 @@ Result TileDecoder::DecodeBlocks() {
                 }
                 const float step = 0.5f * band.step;
                 for (uint32_t k = 0; k < precincts; k++) {
+                    if (!StepOn(4)) return Result::Stopped;
                     const PrecinctBand& pb = precinctBands_[res.firstPrecinctBand + size_t(k) * res.bands + b];
                     const uint32_t blocks = pb.cw * pb.ch;
                     for (uint32_t i = 0; i < blocks; i++) {
@@ -1295,7 +1310,7 @@ Result TileDecoder::DecodeBlocks() {
                         const CodeBlock& block = blocks_[pb.firstBlock + i];
                         const size_t x = size_t(block.x0 - band.x0) + offsetX, y = size_t(block.y0 - band.y0) + offsetY;
                         if (block.segmentCount == 0) {
-                            if (exact && !clear(x, y, size_t(block.x1 - block.x0), size_t(block.y1 - block.y0))) {
+                            if (!clear(x, y, size_t(block.x1 - block.x0), size_t(block.y1 - block.y0))) {
                                 return Result::Stopped;
                             }
                             continue;
@@ -1317,12 +1332,12 @@ Result TileDecoder::DecodeBlock(const BlockPlace& place) {
     const CodeBlock& block = blocks_[place.block];
     const int w = block.x1 - block.x0;
     const int h = block.y1 - block.y0;
-    blockData_.resize(size_t(block.length) + 2);
-    size_t at = 0;
+    blockData_.clear();
+    blockData_.reserve(size_t(block.length) + 2);
     for (int32_t ch = block.chunkHead; ch >= 0; ch = chunks_[ch].next) {
-        std::memcpy(blockData_.data() + at, body_ + chunks_[ch].offset, chunks_[ch].length);
-        at += chunks_[ch].length;
+        if (!Append(blockData_, body_ + chunks_[ch].offset, chunks_[ch].length)) return Result::Stopped;
     }
+    blockData_.resize(blockData_.size() + 2);
     segmentLengths_.clear();
     segmentPasses_.clear();
     int32_t s = block.segmentHead;
@@ -1341,6 +1356,8 @@ Result TileDecoder::DecodeBlock(const BlockPlace& place) {
     job.bitplanes = block.bitplanes;
     job.roiShift = tc.roiShift;
     job.style = tc.style.style;
+    // Its samples are set and scaled, and its segments begun, whatever passes it has.
+    if (!StepOn(kSegmentUnits * segmentPasses_.size() + size_t(w) * size_t(h) / 2)) return Result::Stopped;
     coefficients_.resize(size_t(w) * size_t(h));
     const Result result = t1_.Decode(job, coefficients_.data(), work_);
     if (result != Result::Ok) return result;
@@ -1365,9 +1382,9 @@ Result TileDecoder::Transform(TileSink& sink) {
             const Resolution& low = tc.res[r - 1];
             const Step step{res.x1 - res.x0, res.y1 - res.y0,   low.x1 - low.x0,
                             low.y1 - low.y0, (res.x0 & 1) != 0, (res.y0 & 1) != 0};
-            const bool done = tc.style.reversible ? Inverse53(ints_[c].Data(), stride, step, intLanes_, work_)
-                                                  : Inverse97(floats_[c].Data(), stride, step, floatLanes_, work_);
-            if (!done) return Result::Stopped;
+            const bool done = tc.style.reversible ? Inverse53(ints_[c].Data(), stride, step, lanes_, work_)
+                                                  : Inverse97(floats_[c].Data(), stride, step, lanes_, work_);
+            if (!done) return work_.Stopped() ? Result::Stopped : Result::TooLarge;
         }
     }
     if (cod_.mct == 1 && n >= 3) {
@@ -1392,7 +1409,7 @@ Result TileDecoder::Transform(TileSink& sink) {
     std::vector<TileComponent> out(n);
     for (size_t c = 0; c < n; c++) {
         const TileComp& tc = comps_[c];
-        const SizComponent& sc = h_.components[c];
+        const ComponentInfo& sc = h_.components[c];
         const Resolution& top = tc.res[tc.decoded - 1];
         TileComponent& t = out[c];
         if (tc.style.reversible) t.ints = ints_[c].Data();
@@ -1406,7 +1423,7 @@ Result TileDecoder::Transform(TileSink& sink) {
         t.low = sc.isSigned ? -(int32_t(1) << (sc.precision - 1)) : 0;
         t.high = sc.isSigned ? (int32_t(1) << (sc.precision - 1)) - 1 : (int32_t(1) << sc.precision) - 1;
     }
-    return sink.Tile(out.data(), static_cast<int>(n)) ? Result::Ok : Result::Stopped;
+    return sink.Tile(out.data()) ? Result::Ok : Result::Stopped;
 }
 
 Result TileDecoder::Decode(uint32_t tile, const TilePart* parts, size_t partCount, TileSink& sink, bool& damaged) {
@@ -1424,13 +1441,18 @@ Result TileDecoder::Decode(uint32_t tile, const TilePart* parts, size_t partCoun
     body_ = data_ + parts[0].dataStart;
     if (partCount > 1) {
         joined_.clear();
+        size = 0;
+        for (size_t i = 0; i < partCount; i++) size += parts[i].dataEnd - parts[i].dataStart;
+        joined_.reserve(size);
         for (size_t i = 0; i < partCount; i++) {
-            if (!StepOn((parts[i].dataEnd - parts[i].dataStart) / 8 + 1)) return Result::Stopped;
-            joined_.insert(joined_.end(), data_ + parts[i].dataStart, data_ + parts[i].dataEnd);
+            if (!Append(joined_, data_ + parts[i].dataStart, parts[i].dataEnd - parts[i].dataStart)) {
+                return Result::Stopped;
+            }
         }
-        size = joined_.size();
         body_ = joined_.data();
     }
+    segments_.reserve(std::min(kMaxPieces, blocks_.size() * kMaxSegmentsPerBlock));
+    chunks_.reserve(std::min({kMaxPieces, blocks_.size() * kMaxBlockPasses, size}));
     bodySource_ = Source{body_, 0, size};
     headerSource_ = Source{headers_.data(), 0, headers_.size()};
     if ((separateHeaders_ ? headerSource_ : bodySource_).end > 0) {
@@ -1442,63 +1464,49 @@ Result TileDecoder::Decode(uint32_t tile, const TilePart* parts, size_t partCoun
     return r == Result::Ok ? Transform(sink) : r;
 }
 
-void FillInfo(const Header& h, int reduce, CodestreamInfo& info) {
-    info.x0 = h.x0;
-    info.y0 = h.y0;
-    info.x1 = h.x1;
-    info.y1 = h.y1;
-    info.reversible = h.codStyle.reversible;
-    int levels = kMaxLevels;
+// The fewest decomposition levels of a component, in the main header or a tile's.
+int FewestLevels(const Header& h) {
+    int levels = h.tileLevels;
     for (const CodingStyle& cs : h.coc) levels = std::min<int>(levels, cs.levels);
-    info.levels = levels;
-    info.reduce = std::max(0, std::min(reduce, levels));
-    info.components.resize(h.components.size());
-    for (size_t c = 0; c < h.components.size(); c++) {
-        const SizComponent& sc = h.components[c];
-        ComponentInfo& ci = info.components[c];
-        ci.dx = sc.dx;
-        ci.dy = sc.dy;
-        ci.precision = sc.precision;
-        ci.isSigned = sc.isSigned;
-        const uint32_t r = static_cast<uint32_t>(info.reduce);
-        ci.x0 = CeilDivPow2(CeilDiv(h.x0, sc.dx), r);
-        ci.y0 = CeilDivPow2(CeilDiv(h.y0, sc.dy), r);
-        ci.width = CeilDivPow2(CeilDiv(h.x1, sc.dx), r) - ci.x0;
-        ci.height = CeilDivPow2(CeilDiv(h.y1, sc.dy), r) - ci.y0;
-    }
+    return levels;
 }
 
 } // namespace
 
 Result ReadMainHeader(const uint8_t* data, size_t size, CodestreamInfo& info, PageWork& work) {
     Header h;
-    const Result r = ParseMainHeader(data, size, h, work);
+    Result r = ParseMainHeader(data, size, h, work);
+    std::vector<TilePart> parts;
+    if (r == Result::Ok) r = ScanTileParts(data, size, h, parts, work);
     if (r != Result::Ok) return r;
-    FillInfo(h, 0, info);
-    return Result::Ok;
+    info = CodestreamInfo{h.x0, h.y0, h.x1, h.y1, FewestLevels(h), h.components};
+    return r;
 }
 
 Result DecodeCodestream(const uint8_t* data, size_t size, int reduce, PageWork& work, TileSink& sink, bool& damaged) {
     Header h;
     Result r = ParseMainHeader(data, size, h, work);
     if (r != Result::Ok) return r;
-    CodestreamInfo info;
-    FillInfo(h, reduce, info);
-    std::vector<TilePart> parts;
-    r = ScanTileParts(data, size, h, parts, work);
+    std::vector<TilePart> scanned;
+    r = ScanTileParts(data, size, h, scanned, work);
     if (r != Result::Ok) return r;
-    // The tile-parts grouped by tile, in codestream order within a tile.
-    std::stable_sort(parts.begin(), parts.end(), [](const TilePart& a, const TilePart& b) { return a.tile < b.tile; });
-    TileDecoder decoder(data, h, info.reduce, work);
-    uint32_t tiles = 0;
-    for (size_t first = 0, end = 0; first < parts.size(); first = end) {
-        while (end < parts.size() && parts[end].tile == parts[first].tile) end++;
-        r = decoder.Decode(parts[first].tile, parts.data() + first, end - first, sink, damaged);
+    // The tile-parts by their tiles, in codestream order within a tile: those of tile t end at ends[t].
+    const uint32_t tiles = h.tilesX * h.tilesY;
+    std::vector<uint32_t> ends(size_t(tiles) + 1, 0);
+    for (const TilePart& part : scanned) ends[part.tile + 1]++;
+    for (uint32_t t = 0; t < tiles; t++) ends[t + 1] += ends[t];
+    std::vector<TilePart> parts(scanned.size());
+    for (const TilePart& part : scanned) parts[ends[part.tile]++] = part;
+    TileDecoder decoder(data, h, std::clamp(reduce, 0, FewestLevels(h)), work);
+    uint32_t decoded = 0;
+    for (uint32_t t = 0, first = 0; t < tiles; first = ends[t++]) {
+        if (first == ends[t]) continue;
+        r = decoder.Decode(t, parts.data() + first, ends[t] - first, sink, damaged);
         if (r != Result::Ok && r != Result::Corrupt) return r;
-        if (r == Result::Ok) tiles++;
+        if (r == Result::Ok) decoded++;
     }
-    damaged = damaged || tiles < h.tilesX * h.tilesY;
-    return tiles > 0 ? Result::Ok : Result::Corrupt;
+    damaged = damaged || decoded < tiles;
+    return decoded > 0 ? Result::Ok : Result::Corrupt;
 }
 
 } // namespace rgui::pdf::jpx

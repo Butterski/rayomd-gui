@@ -16,12 +16,9 @@ namespace rgui::pdf {
 namespace jpx {
 namespace {
 
-inline uint32_t CeilShift(uint32_t v, int r) {
-    return static_cast<uint32_t>((uint64_t(v) + (uint64_t(1) << r) - 1) >> r);
-}
-inline uint32_t Be16(const uint8_t* p) { return (uint32_t(p[0]) << 8) | p[1]; }
-inline uint32_t Be32(const uint8_t* p) {
-    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+// Where `v` of the reference grid lies on that of every `step`-th place of it, at 1/2^level.
+inline uint32_t OnGrid(uint32_t v, uint32_t step, int level) {
+    return CeilDivPow2(CeilDiv(v, step), static_cast<uint32_t>(level));
 }
 
 constexpr uint8_t kSignature[12] = {0, 0, 0, 12, 'j', 'P', ' ', ' ', 0x0D, 0x0A, 0x87, 0x0A};
@@ -85,8 +82,12 @@ constexpr uint32_t BoxType(const char (&t)[5]) {
            uint8_t(t[3]);
 }
 
-void ReadHeaderBox(const uint8_t* data, size_t pos, size_t end, Jp2& jp2) {
-    for (int guard = 0; guard < 4096 && pos < end; guard++) {
+// What a box costs beside what it holds, and a number that it holds.
+constexpr uint64_t kBoxUnits = 100, kEntryUnits = 8;
+
+// The boxes from `pos` on, as far as the work goes.
+void ReadHeaderBox(const uint8_t* data, size_t pos, size_t end, Jp2& jp2, PageWork& work) {
+    while (pos < end && work.Decode(kBoxUnits)) {
         uint32_t type = 0;
         size_t body = 0, bodyEnd = 0;
         if (!NextBox(data, pos, end, type, body, bodyEnd)) break;
@@ -110,6 +111,7 @@ void ReadHeaderBox(const uint8_t* data, size_t pos, size_t end, Jp2& jp2) {
                 pos = bodyEnd;
                 continue;
             }
+            if (!work.Decode(kEntryUnits * columns)) return;
             size_t rowBytes = 0;
             bool ok = true;
             for (int j = 0; j < columns; j++) {
@@ -125,6 +127,7 @@ void ReadHeaderBox(const uint8_t* data, size_t pos, size_t end, Jp2& jp2) {
             jp2.palette.resize(size_t(entries) * columns);
             const uint8_t* q = p + 3 + columns;
             for (int i = 0; i < entries; i++) {
+                if (!work.Decode(kEntryUnits * columns)) return;
                 for (int j = 0; j < columns; j++) {
                     const int bytes = (jp2.paletteBits[j] + 7) / 8;
                     uint32_t v = 0;
@@ -144,6 +147,7 @@ void ReadHeaderBox(const uint8_t* data, size_t pos, size_t end, Jp2& jp2) {
             }
         } else if (type == BoxType("cdef") && jp2.definitions.empty() && n >= 2) {
             const size_t count = Be16(p);
+            if (!work.Decode(kEntryUnits * count)) return;
             for (size_t i = 0; i < count && 2 + 6 * i + 6 <= n; i++) {
                 const uint8_t* e = p + 2 + 6 * i;
                 jp2.definitions.push_back(ChannelDefinition{static_cast<uint16_t>(Be16(e)),
@@ -156,17 +160,18 @@ void ReadHeaderBox(const uint8_t* data, size_t pos, size_t end, Jp2& jp2) {
 }
 
 // Finds the codestream: a JP2/JPX file's first contiguous codestream box, or the data itself.
-Result ReadContainer(const uint8_t* data, size_t size, Jp2& jp2) {
+Result ReadContainer(const uint8_t* data, size_t size, Jp2& jp2, PageWork& work) {
     if (size >= 12 && std::memcmp(data, kSignature, 12) == 0) {
         size_t pos = 12;
         bool header = false;
-        for (int guard = 0; guard < 65536 && pos < size; guard++) {
+        while (pos < size) {
+            if (!work.Decode(kBoxUnits)) return Result::Stopped;
             uint32_t type = 0;
             size_t body = 0, bodyEnd = 0;
             if (!NextBox(data, pos, size, type, body, bodyEnd)) break;
             if (type == BoxType("jp2h") && !header) {
                 header = true;
-                ReadHeaderBox(data, body, bodyEnd, jp2);
+                ReadHeaderBox(data, body, bodyEnd, jp2, work);
             } else if (type == BoxType("jp2c")) {
                 jp2.codestream = body;
                 jp2.codestreamSize = bodyEnd - body;
@@ -174,7 +179,7 @@ Result ReadContainer(const uint8_t* data, size_t size, Jp2& jp2) {
             } else if (header && (type == BoxType("colr") || type == BoxType("pclr") || type == BoxType("cmap") ||
                                   type == BoxType("cdef"))) {
                 // A header box misplaced after the header box: read anyway, as OpenJPEG does.
-                ReadHeaderBox(data, pos, bodyEnd, jp2);
+                ReadHeaderBox(data, pos, bodyEnd, jp2, work);
             }
             pos = bodyEnd;
         }
@@ -383,8 +388,21 @@ struct Plane {
     uint32_t x0 = 0, y0 = 0, dx = 1, dy = 1;
     uint32_t width = 0, height = 0;
     Room<uint8_t> samples;
-    std::vector<uint32_t> columns;  // of each column of the image, where they are not the same
+    bool doubled = false;           // each column is two of the image
+    std::vector<uint32_t> columns;  // of each column of the image, where they are neither the same nor doubled
 };
+
+// Whether a channel has no sample at 1/2^level: a thin one away from the grid's origin may fall between two.
+bool Vanishes(const CodestreamInfo& info, const Mapping& mapping, int level) {
+    const auto empty = [level](uint32_t from, uint32_t to, uint32_t step) {
+        return OnGrid(from, step, level) == OnGrid(to, step, level);
+    };
+    if (empty(info.x0, info.x1, 1) || empty(info.y0, info.y1, 1)) return true;
+    return std::any_of(mapping.channels.begin(), mapping.channels.end(), [&](const Channel& channel) {
+        const ComponentInfo& c = info.components[static_cast<size_t>(channel.component)];
+        return empty(info.x0, info.x1, c.dx) || empty(info.y0, info.y1, c.dy);
+    });
+}
 
 class Rows final : public ImageRows, public TileSink {
 public:
@@ -393,12 +411,13 @@ public:
 
     Result Decode(const uint8_t* data, size_t size, const JpxUse& use, int& applied);
 
-    bool Tile(const TileComponent* components, int count) override;
+    bool Tile(const TileComponent* tile) override;
     const uint8_t* Next() override;
     bool NextPixels(uint32_t* out) override;
     const uint8_t* OpacityRow() const override { return at_[planes_.size() - 1]; }
 
 private:
+    bool Make(Plane& plane, const TileComponent& first);
     bool NextPlanes();
     // The row in RGB.
     void Colors(uint32_t* out) const;
@@ -411,13 +430,14 @@ private:
     std::vector<uint8_t> row_;
     std::vector<uint32_t> colors_;
     bool sycc_ = false;
+    bool noRoom_ = false;
     uint32_t x0_ = 0, y0_ = 0;                 // the image's place on the reduced grid
     int next_ = 0;
 };
 
 Result Rows::Decode(const uint8_t* data, size_t size, const JpxUse& use, int& applied) {
     Jp2 jp2;
-    Result r = ReadContainer(data, size, jp2);
+    Result r = ReadContainer(data, size, jp2, work_);
     if (r != Result::Ok) return r;
     const uint8_t* const codestream = data + jp2.codestream;
     CodestreamInfo info;
@@ -436,9 +456,10 @@ Result Rows::Decode(const uint8_t* data, size_t size, const JpxUse& use, int& ap
     }
 
     applied = std::clamp(use.level, 0, info.levels);
-    x0_ = CeilShift(info.x0, applied);
-    y0_ = CeilShift(info.y0, applied);
-    const uint32_t across = CeilShift(info.x1, applied) - x0_, down = CeilShift(info.y1, applied) - y0_;
+    while (applied > 0 && Vanishes(info, mapping, applied)) applied--;
+    x0_ = OnGrid(info.x0, 1, applied);
+    y0_ = OnGrid(info.y0, 1, applied);
+    const uint32_t across = OnGrid(info.x1, 1, applied) - x0_, down = OnGrid(info.y1, 1, applied) - y0_;
     if (across == 0 || down == 0) return Result::Corrupt;
     if (uint64_t(across) * down > kMaxJpxPixels || across > 65535 || down > 65535) return Result::TooLarge;
     width = static_cast<int>(across);
@@ -448,6 +469,7 @@ Result Rows::Decode(const uint8_t* data, size_t size, const JpxUse& use, int& ap
     pixels = use.rgb && components == 3;
     if (mapping.opacity) opacity = mapping.premultiplied || use.opacity == 2 ? Opacity::Multiplied : Opacity::Straight;
 
+    uint64_t samples = 0;
     wide_.resize(mapping.channels.size());
     for (const Channel& channel : mapping.channels) {
         const ComponentInfo& component = info.components[static_cast<size_t>(channel.component)];
@@ -457,52 +479,61 @@ Result Rows::Decode(const uint8_t* data, size_t size, const JpxUse& use, int& ap
         plane.bytes = BytesOf(channel, component, jp2, !use.indexed);
         plane.dx = component.dx;
         plane.dy = component.dy;
-        plane.x0 = CeilShift((info.x0 + component.dx - 1) / component.dx, applied);
-        plane.y0 = CeilShift((info.y0 + component.dy - 1) / component.dy, applied);
-        plane.width = CeilShift((info.x1 + component.dx - 1) / component.dx, applied) - plane.x0;
-        plane.height = CeilShift((info.y1 + component.dy - 1) / component.dy, applied) - plane.y0;
+        plane.x0 = OnGrid(info.x0, plane.dx, applied);
+        plane.y0 = OnGrid(info.y0, plane.dy, applied);
+        plane.width = OnGrid(info.x1, plane.dx, applied) - plane.x0;
+        plane.height = OnGrid(info.y1, plane.dy, applied) - plane.y0;
         if (plane.width == 0 || plane.height == 0) return Result::Corrupt;
-        if (plane.dx != 1 || plane.width < across) {
+        plane.doubled = plane.dx == 2 && x0_ == 0;
+        if (plane.dx != 1 && !plane.doubled) {
             plane.columns.resize(across);
             for (uint32_t x = 0; x < across; x++) {
                 const uint32_t column = (x0_ + x) / plane.dx;
                 plane.columns[x] = std::min(column - std::min(column, plane.x0), plane.width - 1);
             }
         }
-        const size_t count = size_t(plane.width) * plane.height;
-        plane.samples = NewRoom<uint8_t>(count);
-        if (!plane.samples) return Result::TooLarge;
-        // White where no tile is, in inks none.
-        for (size_t at = 0; at < count; at += kPaidFill) {
-            if (!work_.Decode(kPaidFill / 8)) return Result::Stopped;
-            std::memset(plane.samples.get() + at, components == 4 ? 0 : 0xFF, std::min(kPaidFill, count - at));
-        }
+        samples += uint64_t(plane.width) * plane.height;
         planes_.push_back(std::move(plane));
     }
+    if (samples > kMaxJpxSamples) return Result::TooLarge;
     bool broken = false;
     r = DecodeCodestream(codestream, jp2.codestreamSize, applied, work_, *this, broken);
     damaged = broken;
-    return r;
+    return noRoom_ ? Result::TooLarge : r;
 }
 
-bool Rows::Tile(const TileComponent* tile, int count) {
+// Room for the plane; where the first tile is not all of it, white, or no ink, till its tile comes.
+bool Rows::Make(Plane& plane, const TileComponent& first) {
+    const size_t count = size_t(plane.width) * plane.height;
+    plane.samples = NewRoom<uint8_t>(count);
+    noRoom_ = !plane.samples;
+    if (noRoom_) return false;
+    if (first.width == plane.width && first.height == plane.height) return true;
+    for (size_t at = 0; at < count; at += kPaidFill) {
+        if (!work_.Decode(kPaidFill / 8)) return false;
+        std::memset(plane.samples.get() + at, components == 4 ? 0 : 0xFF, std::min(kPaidFill, count - at));
+    }
+    return true;
+}
+
+bool Rows::Tile(const TileComponent* tile) {
     for (Plane& plane : planes_) {
-        if (plane.component >= count) continue;
         const TileComponent& from = tile[plane.component];
-        if (from.x0 < plane.x0 || from.y0 < plane.y0) continue;
-        const uint32_t x = from.x0 - plane.x0, y = from.y0 - plane.y0;
-        if (x >= plane.width || y >= plane.height) continue;
-        const uint32_t across = std::min(from.width, plane.width - x), down = std::min(from.height, plane.height - y);
+        if (!plane.samples && !Make(plane, from)) return false;
+        // The tile's part of the image, rounded as the image is, lies within the plane.
+        const uint32_t x = from.x0 - plane.x0, y = from.y0 - plane.y0, across = from.width;
         samples_.resize(across);
-        for (uint32_t j = 0; j < down; j++) {
+        int32_t* const row = samples_.data();
+        const uint8_t* const bytes = plane.bytes.data();  // the build checks every [] of a vector
+        for (uint32_t j = 0; j < from.height; j++) {
             if (!work_.Decode(1 + across)) return false;
             uint8_t* const to = plane.samples.get() + size_t(y + j) * plane.width + x;
             if (plane.bytes.empty()) {
                 from.RowBytes(j, across, to);
                 continue;
             }
-            from.Row(j, across, samples_.data());
-            for (uint32_t i = 0; i < across; i++) to[i] = plane.bytes[static_cast<size_t>(samples_[i] - from.low)];
+            from.Row(j, across, row);
+            for (uint32_t i = 0; i < across; i++) to[i] = bytes[row[i] - from.low];
         }
     }
     return true;
@@ -518,10 +549,16 @@ bool Rows::NextPlanes() {
         const uint32_t row = std::min(y / plane.dy - std::min(y / plane.dy, plane.y0), plane.height - 1);
         const uint8_t* const from = plane.samples.get() + size_t(row) * plane.width;
         at_[p] = from;
-        if (plane.columns.empty()) continue;
+        if (!plane.doubled && plane.columns.empty()) continue;
         wide_[p].resize(across);
-        for (size_t x = 0; x < across; x++) wide_[p][x] = from[plane.columns[x]];
-        at_[p] = wide_[p].data();
+        uint8_t* const to = wide_[p].data();
+        at_[p] = to;
+        if (plane.doubled) {
+            gfx::ActiveKernels().image.doubleSamples(from, to, across);
+            continue;
+        }
+        const uint32_t* const columns = plane.columns.data();
+        for (size_t x = 0; x < across; x++) to[x] = from[columns[x]];
     }
     return true;
 }

@@ -601,6 +601,8 @@ Result T1Decoder::Decode(const CodeBlockJob& job, int32_t* out, PageWork& work) 
     std::fill(out, out + static_cast<size_t>(width) * height, 0);
     int bp = job.roiShift + job.bitplanes;  // OpenJPEG's bpno_plus_one
     if (bp >= 31) return Result::Corrupt;
+    // Raw passes begin behind the four first bit-planes (D.6), a region's among them, which OpenJPEG leaves out.
+    const int firstRaw = bp - 4;
 
     Block block;
     block.width = width;
@@ -627,7 +629,7 @@ Result T1Decoder::Decode(const CodeBlockJob& job, int32_t* out, PageWork& work) 
     Raw raw{};
     for (int s = 0; s < job.segments; s++) {
         const uint32_t length = job.segmentLengths[s];
-        const bool isRaw = (job.style & kStyleBypass) && passType < 2 && bp <= job.bitplanes - 4;
+        const bool isRaw = (job.style & kStyleBypass) && passType < 2 && bp <= firstRaw;
         uint8_t* end = segment + length;
         const uint8_t saved[2] = {end[0], end[1]};
         end[0] = 0xFF;
@@ -649,7 +651,7 @@ Result T1Decoder::Decode(const CodeBlockJob& job, int32_t* out, PageWork& work) 
                 block.CleanupPass(mq, bp, (job.style & kStyleSegmentation) != 0);
                 break;
             }
-            if ((job.style & kStyleReset) && !isRaw) ResetContexts(block.contexts);
+            if (job.style & kStyleReset) ResetContexts(block.contexts);
             if (++passType == 3) {
                 passType = 0;
                 bp--;
@@ -660,20 +662,15 @@ Result T1Decoder::Decode(const CodeBlockJob& job, int32_t* out, PageWork& work) 
         segment = end;
     }
 
-    if (job.roiShift > 0) {
+    // H.1: the region's samples are those of 2^shift and more, beside the one fractional bit (OpenJPEG forgets it).
+    // Fewer than 31 bit-planes hold none under a larger shift.
+    if (job.roiShift > 0 && job.roiShift < 30) {
         const size_t count = static_cast<size_t>(width) * height;
-        if (job.roiShift >= 31) {
-            std::fill(out, out + count, 0);
-        } else {
-            const int32_t threshold = int32_t(1) << job.roiShift;
-            for (size_t i = 0; i < count; i++) {
-                const int32_t v = out[i];
-                int32_t magnitude = v < 0 ? -v : v;
-                if (magnitude >= threshold) {
-                    magnitude >>= job.roiShift;
-                    out[i] = v < 0 ? -magnitude : magnitude;
-                }
-            }
+        const int32_t threshold = int32_t(2) << job.roiShift;
+        for (size_t i = 0; i < count; i++) {
+            const int32_t v = out[i];
+            const int32_t magnitude = v < 0 ? -v : v;
+            if (magnitude >= threshold) out[i] = v < 0 ? -(magnitude >> job.roiShift) : magnitude >> job.roiShift;
         }
     }
     return Result::Ok;

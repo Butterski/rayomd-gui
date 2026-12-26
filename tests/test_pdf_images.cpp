@@ -3,6 +3,7 @@
 // and damage, each a few pixels worked out by hand; the reducers against each other.
 #include "runner.h"
 
+#include "jpx_encoder.h"
 #include "pdf_testing.h"
 
 #include "common/file_io.h"
@@ -563,6 +564,30 @@ RGUI_TEST("pdf.image_large") {
     const auto whole = Decode(
         {ImageStream(packed, 65000, 4000, "/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode")});
     CHECK(!whole.ok && whole.reason == "size");
+    // On a page that asks for more pixels than that it is drawn enlarged from the finest level there may be, and from
+    // the next one where only the decoder finds that it cannot: three inks of 5,000 x 5,000 in one tile.
+    using rgui::jpxtest::Marked;
+    using rgui::jpxtest::Number;
+    std::string inks = Number(0xFF4F, 2) +
+                       Marked(0xFF51, Number(0, 2) + Number(5000, 4) + Number(5000, 4) + Number(0, 8) +
+                                          Number(5000, 4) + Number(5000, 4) + Number(0, 8) + Number(3, 2) +
+                                          std::string("\7\1\1\7\1\1\7\1\1", 9)) +
+                       Marked(0xFF52, std::string("\0\0\0\1\0\1\4\4\0\1", 10)) +
+                       Marked(0xFF5C, "\x40\x40\x40\x40\x40") +
+                       Marked(0xFF90, Number(0, 2) + Number(0, 4) + Number(1, 2)) + Number(0xFF93, 2) + Number(0, 1);
+    for (const std::string& large :
+         {ImageStream(packed, 65000, 4000, "/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode"),
+          ImageStream(inks, 5000, 5000, "/Filter /JPXDecode")}) {
+        rgui::pdf::RenderStats stats;
+        const auto file = rgui::pdf::PdfFile::Parse(
+            rgui::pdftest::PagePdf("q 70000 0 0 5000 -10 -10 cm /I Do Q", "<< /XObject << /I 5 0 R >> >>", 40, 40,
+                                   {large}),
+            nullptr);
+        rgui::gfx::Image image;
+        CHECK(rgui::pdf::RenderPage(*file, 0, 40, image, &stats, rgui::pdftest::TestEnvironment()));
+        CHECK(stats.images == 1 && stats.unknown.empty());
+        CHECK(image.pixels[820] == image.pixels[825] && image.pixels[820] != 0xFFFFFFFFu);
+    }
     // The bounds: of an image, at any level, of a picture under a mask of its size, and of one as large as its mask.
     const std::string bit = "/ColorSpace /DeviceGray /BitsPerComponent 1 ";
     CHECK(Decode({ImageStream(std::string(8192, 'x'), 65535, 4096, bit)}, 6).ok);

@@ -6,7 +6,9 @@
 #pragma once
 
 #include "common/compiler.h"
+#include "pdf/bigendian.h"
 #include "pdf/pagework.h"
+#include "pdf/room.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +27,11 @@ enum class Result : uint8_t {
 constexpr int kMaxComponents = 256;
 constexpr int kMaxLevels = 32;
 constexpr int kMaxPrecision = 16;
+
+inline uint32_t CeilDiv(uint32_t a, uint32_t b) { return static_cast<uint32_t>((uint64_t(a) + b - 1) / b); }
+inline uint32_t CeilDivPow2(uint32_t a, uint32_t n) {
+    return static_cast<uint32_t>((uint64_t(a) + (uint64_t(1) << n) - 1) >> n);
+}
 
 // ------------------------------------------------------------------------------------- tier-1
 
@@ -67,6 +74,26 @@ private:
 
 // ------------------------------------------------------------------------------ transforms
 
+// Samples kept from tile to tile, not cleared: whoever takes them writes every one before it is read.
+template <typename T>
+class SampleBuffer {
+public:
+    // Null without memory.
+    T* Resize(size_t count) {
+        if (count > capacity_) {
+            data_.reset();
+            data_ = NewRoom<T>(count);
+            capacity_ = data_ ? count : 0;
+        }
+        return data_.get();
+    }
+    T* Data() { return data_.get(); }
+
+private:
+    Room<T> data_;
+    size_t capacity_ = 0;
+};
+
 // One resolution step of the inverse 2-D wavelet transform: the region (width x height) holds the lower resolution's
 // LL (lowWidth x lowHeight) at the top left, HL to its right, LH below and HH at the bottom right. xOdd/yOdd: the
 // parity of the resolution's first column and row on its grid.
@@ -79,8 +106,8 @@ struct Step {
     bool yOdd = false;
 };
 // In place on `data` (row stride `stride`); false once the work stops.
-bool Inverse53(int32_t* data, size_t stride, const Step& step, std::vector<int32_t>& scratch, PageWork& work);
-bool Inverse97(float* data, size_t stride, const Step& step, std::vector<float>& scratch, PageWork& work);
+bool Inverse53(int32_t* data, size_t stride, const Step& step, SampleBuffer<int32_t>& scratch, PageWork& work);
+bool Inverse97(float* data, size_t stride, const Step& step, SampleBuffer<int32_t>& scratch, PageWork& work);
 
 // Inverse reversible and irreversible component transforms on three equal-size planes.
 void InverseRct(int32_t* c0, int32_t* c1, int32_t* c2, size_t count);
@@ -107,11 +134,6 @@ struct ComponentInfo {
     uint32_t dy = 1;
     int precision = 8;
     bool isSigned = false;
-    // At the decoded resolution: the component's sample area on its (reduced) grid.
-    uint32_t x0 = 0;
-    uint32_t y0 = 0;
-    uint32_t width = 0;
-    uint32_t height = 0;
 };
 
 struct CodestreamInfo {
@@ -119,9 +141,7 @@ struct CodestreamInfo {
     uint32_t y0 = 0;
     uint32_t x1 = 0;
     uint32_t y1 = 0;
-    int levels = 0;   // the fewest decomposition levels of the main header's components
-    bool reversible = false;
-    int reduce = 0;   // applied by Decode
+    int levels = 0;   // the fewest decomposition levels of a component, in the main header or a tile's
     std::vector<ComponentInfo> components;
 };
 
@@ -156,8 +176,8 @@ struct TileComponent {
 
 class TileSink {
 public:
-    // The components of a tile; false to stop.
-    virtual bool Tile(const TileComponent* components, int count) = 0;
+    // The components of a tile, all that the codestream has; false to stop.
+    virtual bool Tile(const TileComponent* components) = 0;
 
 protected:
     ~TileSink() = default;
@@ -166,12 +186,11 @@ protected:
 // The most samples of a tile, at the decoded resolution, which are held at once with four bytes each.
 constexpr uint64_t kMaxTileSamples = uint64_t(1) << 26;
 
-// Reads the main header only.
+// Reads the headers only.
 Result ReadMainHeader(const uint8_t* data, size_t size, CodestreamInfo& info, PageWork& work);
 
-// Decodes the codestream tile by tile into `sink`, at 1/2^`reduce` of its size, at most the main header's fewest
-// levels. Ok, with `damaged`, for data that breaks: what a tile's packets gave until then is decoded, a tile without
-// any left out.
+// Decodes the codestream tile by tile into `sink`, at 1/2^`reduce` of its size, at most the fewest levels. Ok, with
+// `damaged`, for data that breaks: what a tile's packets gave until then is decoded, a tile without any left out.
 Result DecodeCodestream(const uint8_t* data, size_t size, int reduce, PageWork& work, TileSink& sink, bool& damaged);
 
 } // namespace rgui::pdf::jpx
