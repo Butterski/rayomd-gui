@@ -246,6 +246,7 @@ RGUI_TEST("app.pageedit.enter") {
     CHECK_EQ(Rig("9. \x01" "a\n10. b").Press(Key::Enter).Type("c").Markdown(), "9. \n10. ca\n11. b");
     CHECK_EQ(Rig("> a\x01").Press(Key::Enter).Type("b").Page(), "> a\n> b|");
     CHECK_EQ(Rig("> a\x01").Press(Key::Enter).Press(Key::Enter).Type("b").Page(), "> a\nb|");
+    CHECK_EQ(Rig("> a\x01\n>\n> - ").Press(Key::Right).Type("b").Markdown(), "> a\n>\n> - b");   // not on the quote's blank line
     CHECK_EQ(Rig("```\na\x01" "b\n```").Press(Key::Enter).Page(), "` a\n` |b");
     CHECK_EQ(Rig("```\na\x01\n```\n\nz").Press(Key::Enter).Press(Key::Enter).Type("x").Page(), "` a\nx|\nz");
     // Styles go on on both sides.
