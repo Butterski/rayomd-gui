@@ -168,8 +168,10 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   The UI thread never opens the font nor draws an emoji: `ui::EmojiPictures` has a thread for that, started
   by the first one shown, whose queue is what the last frame lacked; the build worker measures those of the
   pages (`FontLibrary::EmojiAdvance`), headers and footers too. A picture is an `Image` command at scale 1.
-  Text in a box of its own (`ObjectKind::Label`), list markers and the texts of objects stay text. The tests
-  make their fonts (`tests/emoji_font.h`); `bench.emoji` needs `RAYOMD_EMOJI_FONT`.
+  One picture serves every colour of text, but where the font paints with the text's colour (COLR's entry
+  0xFFFF): those have one for each. Text in a box of its own (`ObjectKind::Label`), list markers and the
+  texts of objects stay text. The tests make their fonts (`tests/emoji_font.h`); `bench.emoji` needs
+  `RAYOMD_EMOJI_FONT`.
 - Files the app reads or writes on its own (documents, exports, settings, Omarchy and PDF theme
   files, fonts.conf) go through `src/app/safefile.h`: `ReadRegularFile` (regular files only,
   never blocks on a FIFO, size-capped) and `WriteFileAtomically` (a random, exclusively created

@@ -67,11 +67,12 @@ public:
         int top = 0;
         int width = 0;
         int height = 0;
+        bool inked = false; // some of it has the text's colour
     };
     // Draws `emoji` with `em` pixels to the em. With a `room` it is in the middle of so many pixels from the pen on, and
-    // smaller where it is wider. False for one the font does not have, and once `cancel` is set, which is looked at between
+    // smaller where it is wider. `ink` is the text's colour, opaque, which a font may ask for. False for one the font does not have, and once `cancel` is set, which is looked at between
     // glyphs: a sequence of a damaged font may take seconds.
-    bool Draw(std::string_view emoji, float em, float room, Picture& picture, const std::atomic<bool>* cancel = nullptr);
+    bool Draw(std::string_view emoji, float em, float room, Picture& picture, uint32_t ink = 0xFF000000u, const std::atomic<bool>* cancel = nullptr);
 
 private:
     struct Impl;

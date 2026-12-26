@@ -91,14 +91,14 @@ struct EmojiFace::Impl {
     }
 
     // Draws a glyph over `picture`, `scale` pixels to the font's unit, its origin at (x, y) of it.
-    bool DrawGlyph(uint16_t glyph, double scale, double x, double y, gfx::Image& picture) {
+    bool DrawGlyph(uint16_t glyph, double scale, double x, double y, const TinyPdf::Internal::PaintColor& ink, gfx::Image& picture) {
         const ColorFont::Glyph& look = font.Look(glyph);
         RayoMd::Raster::Image drawn;
         gfx::Matrix place;
         if (look.png.empty()) {
             drawn.width = picture.width;
             drawn.height = picture.height;
-            if (!TinyPdf::Internal::DrawColorTile(font, glyph, scale, -x, -y, room, drawn)) return false;
+            if (!TinyPdf::Internal::DrawColorTile(font, glyph, scale, -x, -y, room, drawn, ink)) return false;
             place = {static_cast<double>(drawn.width), 0, 0, static_cast<double>(drawn.height), 0, 0};
         } else {
             const double width = (look.right - look.left) * scale;
@@ -128,7 +128,7 @@ float EmojiFace::Advance(std::string_view emoji) {
     return static_cast<float>(impl_->ShapeOf(emoji).advance) / static_cast<float>(impl_->font.UnitsPerEm());
 }
 
-bool EmojiFace::Draw(std::string_view emoji, float em, float room, Picture& picture, const std::atomic<bool>* cancel) {
+bool EmojiFace::Draw(std::string_view emoji, float em, float room, Picture& picture, uint32_t ink, const std::atomic<bool>* cancel) {
     const Impl::Shape& shape = impl_->ShapeOf(emoji);
     if (shape.glyphs.empty() || !(em > 0)) return false;
     double scale = static_cast<double>(em) / impl_->font.UnitsPerEm(), pen = 0;
@@ -138,12 +138,14 @@ bool EmojiFace::Draw(std::string_view emoji, float em, float room, Picture& pict
     }
     // The box of all its glyphs, y down.
     double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9, at = pen;
+    picture.inked = false;
     for (const uint16_t glyph : shape.glyphs) {
         const ColorFont::Glyph& look = impl_->font.Look(glyph);
         left = std::min(left, at + look.left * scale);
         right = std::max(right, at + look.right * scale);
         top = std::min(top, -look.top * scale);
         bottom = std::max(bottom, -look.bottom * scale);
+        picture.inked = picture.inked || look.inked;
         at += impl_->font.Advance(glyph) * scale;
     }
     left = Floor(left);
@@ -161,9 +163,11 @@ bool EmojiFace::Draw(std::string_view emoji, float em, float room, Picture& pict
     image.opaque = false;
     gfx::Fill(image.pixels, static_cast<size_t>(image.width) * static_cast<size_t>(image.height), 0);
     impl_->canvas.SetTarget(image.AsSurface());
+    const auto part = [&](int shift) { return static_cast<float>(ink >> shift & 255) / 255.0f; };
+    const TinyPdf::Internal::PaintColor color{part(16), part(8), part(0), 1};
     for (const uint16_t glyph : shape.glyphs) {
         if (cancel && cancel->load(std::memory_order_relaxed)) return false;
-        if (!impl_->DrawGlyph(glyph, scale * shrink, (pen - left) * shrink, -top * shrink, image)) return false;
+        if (!impl_->DrawGlyph(glyph, scale * shrink, (pen - left) * shrink, -top * shrink, color, image)) return false;
         pen += impl_->font.Advance(glyph) * scale;
     }
     return true;

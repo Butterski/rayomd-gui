@@ -127,6 +127,14 @@ RGUI_TEST("text.emoji_face") {
         const bool layers = kind == UseEmojiFont::Kind::Layers;
         CHECK_EQ(picture.image.pixels[80 * 40 + 4], layers ? 0xFF0000FFu : 0xFFFF0000u);
         CHECK_EQ(Middle(picture.image, 0, 1), layers ? 0xFF00FF00u : 0xFFFF0000u);
+        CHECK(!picture.inked);
+        // A layer in the text's colour, below one that has its own.
+        CHECK_EQ(face->Draw(test::kInked, 100, 0, picture, 0xFFC0CAF5u), layers);
+        if (layers) {
+            CHECK(picture.inked);
+            CHECK_EQ(picture.image.pixels[80 * 40 + 4], 0xFFC0CAF5u);
+            CHECK_EQ(Middle(picture.image, 0, 1), 0xFF00FF00u);
+        }
 
         // With room it stands in the middle, and is made smaller where that is too little.
         CHECK(face->Draw(test::kRocket, 100, 140, picture));
@@ -143,7 +151,7 @@ RGUI_TEST("text.emoji_face") {
         CHECK_EQ(Middle(picture.image, 0.4, 0.6), 0u);
         CHECK_EQ(Middle(picture.image, 0.6, 1), layers ? 0xFF00FF00u : 0xFFFF0000u);
         const std::atomic<bool> cancel{true};
-        CHECK(!face->Draw(test::kRocket, 100, 0, picture, &cancel));
+        CHECK(!face->Draw(test::kRocket, 100, 0, picture, 0xFF000000u, &cancel));
         // A very large one is drawn smaller than it is shown.
         CHECK(face->Draw(test::kRocket, 4000, 0, picture));
         CHECK_EQ(picture.width, 3200);

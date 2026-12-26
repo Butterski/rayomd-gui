@@ -31,7 +31,7 @@ Bytes Words(std::initializer_list<long> values) {
 }
 
 // Characters, their ligatures, then the shapes that layers are of.
-enum Glyph : int { kJoinerGlyph = 1, kPlain, kL, kP, kWoman, kLaptop, kRocketGlyph, kTone, kCoderGlyph, kFlagGlyph, kSquare, kTriangle, kGlyphs };
+enum Glyph : int { kJoinerGlyph = 1, kPlain, kL, kP, kWoman, kLaptop, kRocketGlyph, kTone, kCoderGlyph, kFlagGlyph, kInkedGlyph, kSquare, kTriangle, kGlyphs };
 constexpr int kEm = 1000;
 
 struct Character {
@@ -39,7 +39,7 @@ struct Character {
     int glyph;
 };
 constexpr Character kCharacters[] = {{'1', kPlain}, {0x200D, kJoinerGlyph}, {0x20E3, kRocketGlyph}, {0x26A0, kPlain}, {0x2705, kPlain},
-    {0x1F1F1, kL}, {0x1F1F5, kP}, {0x1F3FD, kTone}, {0x1F44D, kPlain}, {0x1F469, kWoman}, {0x1F4BB, kLaptop}, {0x1F680, kRocketGlyph}};
+    {0x1F1F1, kL}, {0x1F1F5, kP}, {0x1F3FD, kTone}, {0x1F44D, kPlain}, {0x1F464, kInkedGlyph}, {0x1F469, kWoman}, {0x1F4BB, kLaptop}, {0x1F680, kRocketGlyph}};
 
 // A closed outline of straight lines.
 Bytes Outline(const std::vector<std::pair<int, int>>& points) {
@@ -106,12 +106,12 @@ Bytes FontFile(std::vector<std::pair<std::string, Bytes>> tables) {
 }
 
 Bytes LayerFont() {
-    const int bases[] = {kPlain, kL, kP, kWoman, kLaptop, kRocketGlyph, kTone, kCoderGlyph, kFlagGlyph};
+    const int bases[] = {kPlain, kL, kP, kWoman, kLaptop, kRocketGlyph, kTone, kCoderGlyph, kFlagGlyph, kInkedGlyph};
     const long count = static_cast<long>(std::size(bases));
     Bytes colr = Words({0, count, 0, 14, 0, 14 + 6 * count, 2 * count}), layers;
     for (long i = 0; i < count; i++) {
         colr += Words({bases[i], 2 * i, 2});
-        layers += Words({kSquare, bases[i] == kRocketGlyph ? 2 : 0, kTriangle, 1});
+        layers += Words({kSquare, bases[i] == kRocketGlyph ? 2 : bases[i] == kInkedGlyph ? 0xFFFF : 0, kTriangle, 1});
     }
     // Red, green, blue.
     const Bytes cpal = Words({0, 3, 1, 3, 0, 14, 0}) + Bytes("\0\0\xFF\xFF\0\xFF\0\xFF\xFF\0\0\xFF", 12);

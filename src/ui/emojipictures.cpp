@@ -21,11 +21,19 @@ uint32_t In64ths(float pixels) {
     return pixels > 0 ? static_cast<uint32_t>(Round(static_cast<double>(std::min(pixels, 65536.0f)) * 64)) : 0;
 }
 
+// A premultiplied colour as it is without its alpha.
+uint32_t Opaque(uint32_t color) {
+    const uint32_t alpha = color >> 24;
+    if (alpha == 0 || alpha == 255) return color | 0xFF000000u;
+    const auto part = [&](int shift) { return std::min(((color >> shift & 255) * 255 + alpha / 2) / alpha, 255u) << shift; };
+    return 0xFF000000u | part(16) | part(8) | part(0);
+}
+
 } // namespace
 
 size_t EmojiPictures::KeyHash::operator()(const Key& key) const {
     const uint64_t sizes = static_cast<uint64_t>(key.em64) << 32 | key.room64;
-    const uint64_t hash = Fnv1a64(key.emoji, sizes * 0x9E3779B97F4A7C15ull);
+    const uint64_t hash = Fnv1a64(key.emoji, (sizes ^ static_cast<uint64_t>(key.ink) << 8) * 0x9E3779B97F4A7C15ull);
     return hash ^ hash >> 32;
 }
 
@@ -53,10 +61,19 @@ void EmojiPictures::BeginFrame() {
         came_.swap(drawn_);
     }
     for (Drawn& drawn : came_) {
-        const auto found = entries_.find({drawn.wanted.emoji, drawn.wanted.em64, drawn.wanted.room64});
+        const auto found = entries_.find({drawn.wanted.emoji, drawn.wanted.em64, drawn.wanted.room64, drawn.wanted.ink});
         // Gone meanwhile, or there: one that was done while a frame asked for it is drawn twice.
         if (found == entries_.end() || found->second->state != Entry::State::Asked) continue;
-        Entry& entry = *found->second;
+        Entry* own = found->second.get();
+        if (drawn.picture.inked && drawn.wanted.ink == 0) {
+            // The first look at one that has the text's colour: it is the picture of that colour.
+            own->state = Entry::State::Inked;
+            const uint64_t shown = own->frame;
+            own = &At({drawn.wanted.emoji, drawn.wanted.em64, drawn.wanted.room64, drawn.wanted.color});
+            if (own->state != Entry::State::Asked) continue;
+            own->frame = shown;
+        }
+        Entry& entry = *own;
         const size_t before = Cost(entry);
         entry.picture = std::move(drawn.picture);
         entry.state = Entry::State::Here;
@@ -94,18 +111,26 @@ void EmojiPictures::EndFrame() {
     wake_.notify_one();
 }
 
+EmojiPictures::Entry& EmojiPictures::At(const Key& key) {
+    const auto found = entries_.find(key);
+    if (found != entries_.end()) return *found->second;
+    auto made = std::make_unique<Entry>();
+    made->emoji = key.emoji;
+    bytes_ += Cost(*made);
+    const Key kept{made->emoji, key.em64, key.room64, key.ink};
+    return *entries_.emplace(kept, std::move(made)).first->second;
+}
+
 bool EmojiPictures::Draw(DisplayList& list, std::string_view emoji, float x, float baseline, float em, float room, uint32_t color) {
-    const Key key{emoji, In64ths(em), In64ths(room)};
-    auto found = entries_.find(key);
-    if (found == entries_.end()) {
-        auto made = std::make_unique<Entry>();
-        made->emoji = emoji;
-        bytes_ += Cost(*made);
-        const Key kept{made->emoji, key.em64, key.room64};
-        found = entries_.emplace(kept, std::move(made)).first;
+    Key key{emoji, In64ths(em), In64ths(room), 0};
+    Entry* own = &At(key);
+    if (own->state == Entry::State::Inked) {
+        own->frame = frame_;
+        key.ink = Opaque(color);
+        own = &At(key);
     }
-    Entry& entry = *found->second;
-    if (entry.state == Entry::State::Asked && entry.frame != frame_) wanted_.push_back({entry.emoji, key.em64, key.room64});
+    Entry& entry = *own;
+    if (entry.state == Entry::State::Asked && entry.frame != frame_) wanted_.push_back({entry.emoji, key.em64, key.room64, key.ink, Opaque(color)});
     entry.frame = frame_;
     if (entry.state != Entry::State::Here) return entry.state == Entry::State::Asked;
     const text::EmojiFace::Picture& picture = entry.picture;
@@ -135,7 +160,8 @@ void EmojiPictures::Run() {
         Drawn drawn;
         drawn.wanted = drawing_;
         lock.unlock();
-        drawn.drawn = face->Draw(drawn.wanted.emoji, static_cast<float>(drawn.wanted.em64) / 64, static_cast<float>(drawn.wanted.room64) / 64, drawn.picture, &stop_);
+        drawn.drawn = face->Draw(drawn.wanted.emoji, static_cast<float>(drawn.wanted.em64) / 64, static_cast<float>(drawn.wanted.room64) / 64, drawn.picture,
+                                 drawn.wanted.color, &stop_);
         drawn.picture.image.id = g_nextImage.fetch_add(1, std::memory_order_relaxed);
         lock.lock();
         drawing_ = {};

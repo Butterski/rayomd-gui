@@ -508,6 +508,40 @@ RGUI_TEST("ui.emoji_pictures_no_font") {
     platform.Pump();   // tasks of one that is gone do nothing
 }
 
+// One that has the text's colour has a picture for each, any other one for all.
+RGUI_TEST("ui.emoji_pictures_inked") {
+    const UseEmojiFont font(UseEmojiFont::Kind::Layers);
+    test::HeadlessPlatform platform;
+    ui::EmojiPictures pictures([&](std::function<void()> task) { platform.PostToUi(std::move(task)); }, [] {}, [] { CHECK(false); });
+    ui::DisplayList list;
+    const auto show = [&](std::vector<uint32_t> colors) {
+        CHECK(platform.PumpUntil([&] {
+            pictures.BeginFrame();
+            list.Reset(400, 200, 1.0);
+            for (const char* const emoji : {test::kInked, test::kRocket}) {
+                for (const uint32_t color : colors) CHECK(pictures.Draw(list, emoji, 0, 100, 20, 0, color));
+            }
+            pictures.EndFrame();
+            return pictures.Settled();
+        }, 10000));
+        CHECK_EQ(list.Commands().size(), 2 * colors.size());
+    };
+    const auto edge = [&](size_t command) { return list.Commands()[command].image->pixels[16 * 8 + 1]; };   // of the square
+    const uint32_t light = 0xFFC0CAF5u, orange = 0xFFFF9E64u;
+    show({light, orange, 0x80804F32u, light});      // the third at half, premultiplied
+    CHECK_EQ(edge(0), light);
+    CHECK_EQ(edge(1), orange);
+    CHECK_EQ(edge(2), 0xFFFF9D64u);
+    CHECK_EQ(list.Commands()[2].opacity, uint8_t(0x80));
+    CHECK(list.Commands()[3].image == list.Commands()[0].image);
+    for (size_t i = 5; i < 8; i++) CHECK(list.Commands()[i].image == list.Commands()[4].image);
+    CHECK_EQ(edge(4), 0xFF0000FFu);
+    // A colour that comes later, and one that was there.
+    show({0xFF00FFFFu, light});
+    CHECK_EQ(edge(0), 0xFF00FFFFu);
+    CHECK_EQ(edge(1), light);
+}
+
 // A frame that no longer shows an emoji does not have it drawn.
 RGUI_TEST("ui.emoji_pictures_scrolled_by") {
     const UseEmojiFont font(UseEmojiFont::Kind::Layers);

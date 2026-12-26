@@ -51,14 +51,17 @@ private:
         std::string emoji;
         uint32_t em64 = 0;      // 1/64 px
         uint32_t room64 = 0;
-        bool operator==(const Wanted& o) const { return em64 == o.em64 && room64 == o.room64 && emoji == o.emoji; }
+        uint32_t ink = 0;       // the key's
+        uint32_t color = 0;     // of the text, opaque
+        bool operator==(const Wanted& o) const { return em64 == o.em64 && room64 == o.room64 && ink == o.ink && emoji == o.emoji; }
     };
     // The same, looked up without a copy.
     struct Key {
         std::string_view emoji;
         uint32_t em64;
         uint32_t room64;
-        bool operator==(const Key& o) const { return em64 == o.em64 && room64 == o.room64 && emoji == o.emoji; }
+        uint32_t ink;           // the text's colour, opaque, for a picture that has it; 0 for any other, and until that is known
+        bool operator==(const Key& o) const { return em64 == o.em64 && room64 == o.room64 && ink == o.ink && emoji == o.emoji; }
     };
     struct KeyHash {
         size_t operator()(const Key& key) const;
@@ -67,7 +70,8 @@ private:
         std::string emoji;      // the key's
         text::EmojiFace::Picture picture;
         uint64_t frame = 0;     // the last that asked for it
-        enum class State : uint8_t { Asked, Here, None } state = State::Asked;
+        // Inked: there is a picture for each colour of text, under keys of their own.
+        enum class State : uint8_t { Asked, Here, None, Inked } state = State::Asked;
     };
     struct Drawn {
         Wanted wanted;
@@ -81,6 +85,8 @@ private:
     };
 
     static size_t Cost(const Entry& entry);
+    // The entry of `key`, made if there is none.
+    Entry& At(const Key& key);
     void Run();
     void Tell(std::function<void()> Link::* what);
 

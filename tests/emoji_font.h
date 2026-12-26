@@ -41,6 +41,7 @@ inline constexpr char kFlag[] = "\xF0\x9F\x87\xB5\xF0\x9F\x87\xB1";             
 inline constexpr char kCoder[] = "\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x92\xBB";                  // the same
 inline constexpr char kThumb[] = "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD";                              // of two parts: the font has no such sequence
 inline constexpr char kLacking[] = "\xF0\x9F\x90\x8C";                                            // not in the font
+inline constexpr char kInked[] = "\xF0\x9F\x91\xA4";                                              // its square has the text's colour; of layers only
 inline constexpr const char* kAllEmoji[] = {kRocket, kCheckMark, kWarning, kKeycap, kFlag, kCoder, kThumb, kLacking};
 
 } // namespace rgui::test
