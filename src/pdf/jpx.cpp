@@ -605,7 +605,9 @@ std::unique_ptr<ImageRows> OpenJpx(const uint8_t* data, size_t size, const JpxUs
     if (reason) {
         *reason = work.Stopped()                       ? "budget"
                   : result == jpx::Result::Unsupported ? "filter:JPXDecode"
-                  : result == jpx::Result::TooLarge    ? "size"
+                  : result == jpx::Result::TooMany     ? "too-large"
+                  // Where there is no coarser resolution another level is no smaller.
+                  : result == jpx::Result::TooLarge    ? (applied < use.level ? "too-large" : "size")
                                                        : "damaged";
     }
     return nullptr;

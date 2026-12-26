@@ -19,7 +19,8 @@ namespace rgui::pdf::jpx {
 enum class Result : uint8_t {
     Ok,
     Unsupported,  // a feature of Part 2 or HTJ2K, or more than 16 bits
-    TooLarge,
+    TooLarge,     // at this size
+    TooMany,      // code-blocks or precincts of a tile, at whatever size
     Corrupt,
     Stopped,      // the page's work is spent
 };

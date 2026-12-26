@@ -787,6 +787,42 @@ RGUI_TEST("jpx.made") {
         const Picture picture = Open(split);
         CHECK(picture.rows && !picture.rows->damaged && picture.samples == Open(whole).samples);
     }
+    // A file moved by 2^31 on the reference grid, where every partition begins anew, is the same picture; without a
+    // decomposition its bands lie there too.
+    for (const char* name : {"levels0.j2k", "rev_gray.j2k"}) {
+        std::string moved = Load(name);
+        for (const size_t at : {8u, 12u, 16u, 20u, 32u, 36u}) moved[at] = static_cast<char>(moved[at] | 0x80);
+        CHECK(Open(moved).samples == Open(Load(name)).samples);
+    }
+    // Across 2^31, and at the end of the grid, no sample is left as memory was: all are gray.
+    for (const int levels : {0, 1, 3}) {
+        for (const uint32_t from : {0x7FFFFFF0u, 0xFFFFFFC0u}) {
+            const Picture gray = Open(MainHeader(from, from, from + 32, from + 32, 0xFFFFFFFFu, plain, levels) +
+                                      TilePart(0, none));
+            CHECK(gray.samples == std::vector<uint8_t>(32 * 32, 128));
+        }
+    }
+    // What is only claimed is paid too: boxes, columns and definitions without their numbers, segments of a tile-part's
+    // header, packed headers.
+    use = JpxUse();
+    const std::string single = MainHeader(0, 0, 64, 64, 64, plain, 0) + TilePart(0, none);
+    uint64_t least = 0;
+    CHECK(open(single, use, 1u << 30, least).rows);
+    const std::string boxes = Repeated(Box("free", ""), 1000);
+    CHECK(open(Jp2(single, 64, 64, 1, boxes), use, 1u << 30, cost).rows && cost > least + 1000 * 100);
+    CHECK(open(Jp2(single, 64, 64, 1, "", boxes), use, 1u << 30, cost).rows && cost > least + 1000 * 100);
+    const std::string columns = Box("pclr", Two(1024) + std::string(256, '\xFF'));
+    CHECK(open(Jp2(single, 64, 64, 1, Repeated(columns, 100)), use, 1u << 30, cost).rows &&
+          cost > least + 100 * 255 * 8);
+    CHECK(open(Jp2(single, 64, 64, 1, Repeated(Box("cdef", Two(65535)), 4)), use, 1u << 30, cost).rows &&
+          cost > least + 4 * 65535 * 8);
+    CHECK(open(MainHeader(0, 0, 64, 64, 64, plain, 0) + TilePart(0, none, Repeated(Segment(0xFF64, ""), 1000)), use,
+               1u << 30, cost).rows && cost > least + 3 * 1000 * 64);
+    CHECK(open(MainHeader(0, 0, 64, 64, 64, plain, 0) + Segment(0xFF60, none + Four(60000) + std::string(60000, 0)) +
+                   TilePart(0, none), use, 1u << 30, cost).rows && cost > least + 4 * 60000);
+    // More progression changes than any file has.
+    CHECK_EQ(open(MainHeader(0, 0, 64, 64, 64, plain, 0) + Repeated(changes, 70) +
+                      TilePart(0, none), use, 1u << 30, cost).reason, std::string("damaged"));
     // The tiles of a file in another order, the first parts of all before the second ones.
     const std::string file = Load("tiles.j2k");
     std::string turned[2];
@@ -835,9 +871,32 @@ RGUI_TEST("jpx.limits") {
     uint64_t cost = 0;
     CHECK_EQ(why(coded(256, 1, 4, 4, 0), &cost), std::string("damaged"));
     CHECK(cost < 10000);
-    CHECK_EQ(why(coded(4096, 4096, 0, 0, 0)), std::string("size"));
-    CHECK_EQ(why(coded(1024, 1024, 4, 4, 0, std::string(1, 0)), &cost), std::string("size"));
+    // Too wide at its size, which another level may mend while there is one.
+    const std::string wide = MainHeader(0, 0, 70000, 1, 70000, plain, 0) + TilePart(0, none);
+    CHECK_EQ(Open(wide).reason, std::string("size"));
+    JpxUse coarser;
+    coarser.level = 1;
+    CHECK_EQ(Open(wide, coarser).reason, std::string("too-large"));
+    CHECK_EQ(why(coded(4096, 4096, 0, 0, 0)), std::string("too-large"));
+    CHECK_EQ(why(coded(1024, 1024, 4, 4, 0, std::string(1, 0)), &cost), std::string("too-large"));
     CHECK(cost < 10000);
+    // Codeword segments below the last bit-plane, whose passes do nothing, are paid.
+    const auto idle = [&](uint32_t segments) {
+        jpxtest::Bits bits;
+        bits.Put(3, 2);
+        bits.Put(1, 10);  // all nine bit-planes left out
+        if (segments == 1) bits.Put(0, 1);
+        else bits.Put(511 << 7 | (segments - 37), 16);
+        bits.Put(0, 1);
+        for (uint32_t i = 0; i < segments; i++) bits.Put(0, 3);
+        const std::string data = bits.Finish(true);
+        std::string tiles = coded(128, 16, 4, 4, 4, "", data);
+        for (uint32_t i = 1; i < 64; i++) tiles += TilePart(i, data);
+        uint64_t paid = 0;
+        CHECK_EQ(why(tiles, &paid), std::string("rows"));
+        return paid;
+    };
+    CHECK(idle(100) >= idle(1) + 64 * 99 * 64 - (1u << 16));  // but for a last step
     // A length of 34 bits, and more codeword segments than a block may have passes for.
     jpxtest::Bits lengths;
     lengths.Put(15, 4);  // a packet, a block in it, no bit-plane left out, one pass

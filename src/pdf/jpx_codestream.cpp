@@ -81,6 +81,7 @@ constexpr int kMaxBlockPasses = 109;
 constexpr uint64_t kMaxStructures = uint64_t(1) << 19;  // code-blocks, and precincts, per tile
 constexpr size_t kMaxPieces = size_t(1) << 21;  // segments, and chunks, of a tile's code-blocks: 32 MB of each
 constexpr size_t kMaxTileParts = size_t(1) << 17;  // of all tiles
+constexpr size_t kMaxChanges = size_t(1) << 16;  // of progression; a header has one segment, of at most 9,362
 constexpr int kMaxTreeDepth = 16;  // a precinct has at most 2^13 blocks a side
 constexpr int32_t kTagTreeInfinity = 999;  // OpenJPEG's "not yet known" tag tree value
 
@@ -148,7 +149,7 @@ struct Segment {
     size_t size;
 };
 
-// PPM's or PPT's segments by their indices, which say the order of what they hold (A.7.4, A.7.5).
+// PPM's or PPT's segments of one header by their indices, which say the order of what they hold (A.7.4, A.7.5).
 class PackedHeaders {
 public:
     // False for a segment without an index or with one that has been.
@@ -252,13 +253,11 @@ Result ReadCod(Segment s, CodDefaults& cod, CodingStyle& cs) {
     return ReadCodingStyle(s.p + 5, s.size - 5, (cod.scod & 1) != 0, cs);
 }
 
-// The component index of COC, QCC and RGN: one byte, two with more than 256 components.
+// The component index of COC, QCC and RGN: one byte, as there are at most kMaxComponents.
 bool ReadComponentIndex(Segment& s, size_t components, uint32_t& index) {
-    const size_t width = components > 256 ? 2 : 1;
-    if (s.size < width) return false;
-    index = width == 2 ? Be16(s.p) : s.p[0];
-    s.p += width;
-    s.size -= width;
+    if (s.size < 1) return false;
+    index = *s.p++;
+    s.size--;
     return index < components;
 }
 
@@ -319,20 +318,13 @@ Result ReadRgn(Segment s, size_t components, std::vector<uint8_t>& shift) {
     return Result::Ok;
 }
 
-Result ReadPoc(Segment s, size_t components, std::vector<ProgressionChange>& pocs) {
-    const size_t width = components > 256 ? 2 : 1;
-    const size_t entry = 5 + 2 * width;
-    if (s.size < entry || s.size % entry != 0) return Result::Corrupt;
+Result ReadPoc(Segment s, std::vector<ProgressionChange>& pocs) {
+    constexpr size_t entry = 7;
+    if (s.size < entry || s.size % entry != 0 || pocs.size() + s.size / entry > kMaxChanges) return Result::Corrupt;
     for (size_t off = 0; off < s.size; off += entry) {
         const uint8_t* p = s.p + off;
-        ProgressionChange poc{};
-        poc.resStart = p[0];
-        poc.compStart = width == 2 ? Be16(p + 1) : p[1];
-        poc.layerEnd = Be16(p + 1 + width);
-        poc.resEnd = p[3 + width];
-        poc.compEnd = width == 2 ? Be16(p + 4 + width) : p[4 + width];
-        if (poc.compEnd == 0) poc.compEnd = width == 2 ? 16384 : 256;
-        poc.order = p[4 + 2 * width];
+        const uint32_t compEnd = p[5] == 0 ? 256 : p[5];
+        const ProgressionChange poc{p[0], p[4], p[1], compEnd, Be16(p + 2), p[6]};
         if (poc.order > 4) return Result::Corrupt;
         pocs.push_back(poc);
     }
@@ -387,7 +379,7 @@ Result ParseMainHeader(const uint8_t* data, size_t size, Header& h, PageWork& wo
                 break;
             case kMarkerQcc: r = ReadQcc(s, h.components.size(), h.qcc, h.hasQcc); break;
             case kMarkerRgn: r = ReadRgn(s, h.components.size(), h.roiShift); break;
-            case kMarkerPoc: r = ReadPoc(s, h.components.size(), h.pocs); break;
+            case kMarkerPoc: r = ReadPoc(s, h.pocs); break;
             case kMarkerPpm:
                 if (!packed.Add(s)) return Result::Corrupt;
                 break;
@@ -454,7 +446,7 @@ Result ScanTileParts(const uint8_t* data, size_t size, Header& h, std::vector<Ti
             size_t next = 0;
             if (!NextSegment(data, end, p, m, s, next)) break;
             if (!work.Decode(kSegmentUnits)) return Result::Stopped;
-            const size_t levels = m == kMarkerCod ? 5 : m == kMarkerCoc ? (h.components.size() > 256 ? 3 : 2) : s.size;
+            const size_t levels = m == kMarkerCod ? 5 : m == kMarkerCoc ? 2 : s.size;
             if (levels < s.size && s.p[levels] <= kMaxLevels) h.tileLevels = std::min<int>(h.tileLevels, s.p[levels]);
             p = next;
         }
@@ -504,7 +496,7 @@ struct Chunk {
 };
 
 struct CodeBlock {
-    int32_t x0, y0, x1, y1;   // band coordinates
+    uint32_t x0, y0, x1, y1;  // band coordinates
     int32_t bitplanes = 0;
     uint32_t lengthBits = 3;
     uint32_t newPasses = 0;
@@ -525,7 +517,7 @@ struct PrecinctBand {
 };
 
 struct Band {
-    int32_t x0, y0, x1, y1;
+    uint32_t x0, y0, x1, y1;
     int orientation;  // 0 LL, 1 HL, 2 LH, 3 HH
     int32_t magnitudeBits;  // Mb
     float step;
@@ -686,8 +678,9 @@ Result TileDecoder::ReadTileHeaders(const TilePart* parts, size_t partCount) {
     cod_ = h_.cod;
     pocs_.clear();
     headers_.clear();
-    PackedHeaders packed;
+    separateHeaders_ = h_.hasPpm;
     for (size_t i = 0; i < partCount; i++) {
+        PackedHeaders packed;  // numbered from 0 in every tile-part's header
         size_t pos = parts[i].headerStart;
         while (pos < parts[i].headerEnd) {
             uint32_t marker = 0;
@@ -698,7 +691,7 @@ Result TileDecoder::ReadTileHeaders(const TilePart* parts, size_t partCount) {
             Result r = Result::Ok;
             if (IsExtensionMarker(marker)) return Result::Unsupported;
             if (marker == kMarkerPoc) {
-                r = ReadPoc(s, n, pocs_);
+                r = ReadPoc(s, pocs_);
             } else if (marker == kMarkerPpt) {
                 if (h_.hasPpm || !packed.Add(s)) return Result::Corrupt;
             } else if (i == 0) {
@@ -724,11 +717,11 @@ Result TileDecoder::ReadTileHeaders(const TilePart* parts, size_t partCount) {
             !Append(headers_, h_.ppm.data() + parts[i].ppmStart, parts[i].ppmEnd - parts[i].ppmStart)) {
             return Result::Stopped;
         }
+        for (const Segment& part : packed.Parts()) {
+            if (!Append(headers_, part.p, part.size)) return Result::Stopped;
+        }
+        separateHeaders_ = separateHeaders_ || !packed.Empty();
     }
-    for (const Segment& part : packed.Parts()) {
-        if (!Append(headers_, part.p, part.size)) return Result::Stopped;
-    }
-    separateHeaders_ = h_.hasPpm || !packed.Empty();
     comps_.resize(n);
     for (size_t c = 0; c < n; c++) {
         // Precedence (A.6.1): tile COC > tile COD > main COC > main COD, likewise QCC and QCD.
@@ -831,6 +824,7 @@ Result TileDecoder::Build(uint32_t tile) {
         tc.y1 = CeilDiv(ty1_, sc.dy);
         tc.resolutions = tc.style.levels + 1;
         tc.decoded = tc.resolutions - reduce_;
+        uint64_t covered = 0;  // samples that lie in the code-blocks to decode
         const int precision = sc.precision;
         for (int r = 0; r < tc.resolutions; r++) {
             if (!StepOn(kResolutionUnits)) return Result::Stopped;
@@ -851,7 +845,7 @@ Result TileDecoder::Build(uint32_t tile) {
             res.bands = r == 0 ? 1 : 3;
             res.firstPrecinct = static_cast<uint32_t>(nextLayer_.size());
             const uint64_t precincts = uint64_t(res.pw) * res.ph;
-            if (precincts + nextLayer_.size() > budget) return Result::TooLarge;
+            if (precincts + nextLayer_.size() > budget) return Result::TooMany;
             // The precinct partition of the bands (B.6): half size above resolution 0.
             const int64_t cbgX = r == 0 ? int64_t(px0) : int64_t((px0 + 1) >> 1);
             const int64_t cbgY = r == 0 ? int64_t(py0) : int64_t((py0 + 1) >> 1);
@@ -872,17 +866,17 @@ Result TileDecoder::Build(uint32_t tile) {
                 Band& band = res.band[b];
                 band.orientation = r == 0 ? 0 : b + 1;
                 if (r == 0) {
-                    band.x0 = static_cast<int32_t>(res.x0);
-                    band.y0 = static_cast<int32_t>(res.y0);
-                    band.x1 = static_cast<int32_t>(res.x1);
-                    band.y1 = static_cast<int32_t>(res.y1);
+                    band.x0 = res.x0;
+                    band.y0 = res.y0;
+                    band.x1 = res.x1;
+                    band.y1 = res.y1;
                 } else {
                     // B-15: the subband of decomposition level nb = resolutions - r.
                     const uint32_t nb = level + 1;
                     const uint64_t xo = band.orientation & 1, yo = band.orientation >> 1;
                     const uint64_t ox = xo << (nb - 1), oy = yo << (nb - 1);
                     auto ceilShift = [nb](uint64_t v, uint64_t o) {
-                        return static_cast<int32_t>(v >= o ? (v - o + (uint64_t(1) << nb) - 1) >> nb : 0);
+                        return static_cast<uint32_t>(v >= o ? (v - o + (uint64_t(1) << nb) - 1) >> nb : 0);
                     };
                     band.x0 = ceilShift(tc.x0, ox);
                     band.y0 = ceilShift(tc.y0, oy);
@@ -920,16 +914,17 @@ Result TileDecoder::Build(uint32_t tile) {
                     const int64_t by1 = ((y1 + (int64_t(1) << blockH) - 1) >> blockH) << blockH;
                     pb.cw = static_cast<uint32_t>((bx1 - bx0) >> blockW);
                     pb.ch = static_cast<uint32_t>((by1 - by0) >> blockH);
-                    if (uint64_t(pb.cw) * pb.ch + blocks_.size() > budget) return Result::TooLarge;
+                    if (uint64_t(pb.cw) * pb.ch + blocks_.size() > budget) return Result::TooMany;
                     for (uint32_t j = 0; j < pb.ch; j++) {
                         for (uint32_t i = 0; i < pb.cw; i++) {
                             if (!StepOn(kBlockUnits)) return Result::Stopped;
                             CodeBlock block;
-                            block.x0 = static_cast<int32_t>(std::max<int64_t>(bx0 + (int64_t(i) << blockW), x0));
-                            block.y0 = static_cast<int32_t>(std::max<int64_t>(by0 + (int64_t(j) << blockH), y0));
-                            block.x1 = static_cast<int32_t>(std::min<int64_t>(bx0 + (int64_t(i + 1) << blockW), x1));
-                            block.y1 = static_cast<int32_t>(std::min<int64_t>(by0 + (int64_t(j + 1) << blockH), y1));
+                            block.x0 = static_cast<uint32_t>(std::max<int64_t>(bx0 + (int64_t(i) << blockW), x0));
+                            block.y0 = static_cast<uint32_t>(std::max<int64_t>(by0 + (int64_t(j) << blockH), y0));
+                            block.x1 = static_cast<uint32_t>(std::min<int64_t>(bx0 + (int64_t(i + 1) << blockW), x1));
+                            block.y1 = static_cast<uint32_t>(std::min<int64_t>(by0 + (int64_t(j + 1) << blockH), y1));
                             blocks_.push_back(block);
+                            if (r < tc.decoded) covered += uint64_t(block.x1 - block.x0) * (block.y1 - block.y0);
                         }
                     }
                     pb.inclusion = NewTree(pb.cw, pb.ch);
@@ -937,6 +932,10 @@ Result TileDecoder::Build(uint32_t tile) {
                 }
             }
         }
+        // DecodeBlocks writes what lies in a block and nothing else, into memory that is not cleared: the blocks, of
+        // which none covers another, are the whole component.
+        const Resolution& top = tc.res[tc.decoded - 1];
+        if (covered != uint64_t(top.x1 - top.x0) * (top.y1 - top.y0)) return Result::Corrupt;
     }
     return Result::Ok;
 }
@@ -1281,7 +1280,7 @@ Result TileDecoder::DecodeBlocks() {
         void* const samples = tc.style.reversible ? static_cast<void*>(ints_[c].Resize(stride * rows))
                                                   : floats_[c].Resize(stride * rows);
         if (!samples && stride * rows > 0) return Result::TooLarge;
-        // Zeros where a code-block has no data: the blocks together cover the component, none another.
+        // Zeros where a code-block has no data; the blocks are the whole component (Build).
         const auto clear = [&](size_t x, size_t y, size_t width, size_t height) {
             for (; height > 0; y++, height--) {
                 if (!StepOn(kClearUnits + width / 2)) return false;
@@ -1310,9 +1309,7 @@ Result TileDecoder::DecodeBlocks() {
                         const CodeBlock& block = blocks_[pb.firstBlock + i];
                         const size_t x = size_t(block.x0 - band.x0) + offsetX, y = size_t(block.y0 - band.y0) + offsetY;
                         if (block.segmentCount == 0) {
-                            if (!clear(x, y, size_t(block.x1 - block.x0), size_t(block.y1 - block.y0))) {
-                                return Result::Stopped;
-                            }
+                            if (!clear(x, y, block.x1 - block.x0, block.y1 - block.y0)) return Result::Stopped;
                             continue;
                         }
                         const Result result = DecodeBlock(BlockPlace{pb.firstBlock + i, static_cast<uint32_t>(c), x, y,
@@ -1330,8 +1327,8 @@ Result TileDecoder::DecodeBlocks() {
 Result TileDecoder::DecodeBlock(const BlockPlace& place) {
     const TileComp& tc = comps_[place.comp];
     const CodeBlock& block = blocks_[place.block];
-    const int w = block.x1 - block.x0;
-    const int h = block.y1 - block.y0;
+    const int w = static_cast<int>(block.x1 - block.x0);
+    const int h = static_cast<int>(block.y1 - block.y0);
     blockData_.clear();
     blockData_.reserve(size_t(block.length) + 2);
     for (int32_t ch = block.chunkHead; ch >= 0; ch = chunks_[ch].next) {

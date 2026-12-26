@@ -49,6 +49,7 @@ struct Options {
     std::vector<Change> changes;
     bool changesInTiles = false;
     Headers headers = Headers::Inside;
+    bool numberedAnew = false;                             // PPT in each header, else through the tile
     int parts = 1;                                         // tile-parts of a tile, at most
     bool openEnd = false;                                  // the last tile-part has no length
 };
@@ -764,7 +765,8 @@ Coded Encode(const Options& o, Sample sample) {
             part.body += packets[i].body;
         }
         for (size_t i = 0; i < parts && o.headers == Headers::Tile; i++) {
-            written[i].head += Packed(0xFF61, written[i].headers, static_cast<int>(2 * i));
+            // Numbered in each header anew, as A.7.5 says, or through all of the tile, as OpenJPEG wants it.
+            written[i].head += Packed(0xFF61, written[i].headers, o.numberedAnew ? 0 : static_cast<int>(2 * i));
         }
         tiles.push_back(std::move(written));
     }
@@ -853,6 +855,7 @@ inline Options RandomOptions() {
     o.headers = static_cast<Headers>(Any(3));
     o.parts = from(1, 4);
     o.openEnd = Any(2);
+    o.numberedAnew = Any(2);
     return o;
 }
 
