@@ -101,10 +101,8 @@ RGUI_TEST("app.shown_files.found") {
     CHECK_EQ(count("text ![a](<b c.png> \"title\") and [![x](d.svg)](https://x.org)"), size_t(2));
     CHECK_EQ(count("<p><IMG width=\"30\" src='e.jpg'></p>\n\n![x][logo]\n\n[logo]: f.png \"T\"\n [^1]: not.png\n[link]: notes.md\n"), size_t(2));
     CHECK_EQ(count("![a](a.png) ![a](./a.png) ![h](h.pdf#page=3) ![h](h.pdf#pages=2-) ![h](h.pdf)"), size_t(2));
-    CHECK(files.HasPdfPictures());
     // Not there yet, but a script may draw it.
     CHECK_EQ(count("![later](plots/later.png)"), size_t(1));
-    CHECK(!files.HasPdfPictures());
     CHECK_EQ(count("![](https://x.org/a.png) ![](data:image/png;base64,xx) ![](../outside.png) ![](/etc/a.png) ![] <img> []: <img src=>"), size_t(0));
     CHECK(files.Empty());
     // Obsidian's own way, also from the notes the document embeds, whose pictures lie beside them.
@@ -282,7 +280,7 @@ RGUI_TEST("app.pdf_pictures.faults") {
     Put(dir / "broken.pdf", "%PDF-1.7\n1 0 obj\n<</Length 24>>stream\n(How /Encrypt works) Tj\nendstream\nendobj\n");
     const auto fault = [&](const char* source, Rule rule = Rule::Any, bool slides = false) {
         const std::string name(source);
-        return PdfPictureFault({{source, dir / name.substr(0, name.find('#'))}}, rule, slides, nullptr);
+        return PdfPictureFault(name, dir / std::string(rgui::PdfNameIn(name)), rule, slides, nullptr);
     };
     for (const char* shown : {"plain.pdf", "plain.pdf#page=3", "plain.pdf#pages=1-3", "plain.pdf#pages=2-", "about.pdf"}) {
         CHECK_EQ(fault(shown), std::string());
@@ -300,9 +298,7 @@ RGUI_TEST("app.pdf_pictures.faults") {
     CHECK_EQ(fault("locked.pdf", Rule::Archive), std::string("locked.pdf is encrypted"));
     CHECK_EQ(fault("broken.pdf"), std::string("broken.pdf is damaged"));
     CHECK(Contains(fault("gone.pdf"), "gone.pdf cannot be read"));
-    // The first that fails, and the file opened once for both its pages.
-    CHECK_EQ(PdfPictureFault({{"plain.pdf", dir / "plain.pdf"}, {"plain.pdf#page=5", dir / "plain.pdf"}, {"text.pdf", dir / "text.pdf"}},
-                             Rule::Any, false, nullptr), std::string("plain.pdf has no page 5"));
+    CHECK(rgui::PdfNameIn("a/b.png").empty() && rgui::PdfNameIn("a/b.PDF#pages=2-") == "a/b.PDF" && rgui::PdfNameIn("b.pdf") == "b.pdf");
     CHECK(rgui::IsPdfName("a.PDF") && rgui::IsPdfName("b/c.pdf") && !rgui::IsPdfName(".pdf") && !rgui::IsPdfName("a.pdfx"));
 }
 
@@ -346,6 +342,45 @@ RGUI_TEST("app.warnings") {
     CHECK(h.Settle());
     CHECK(Contains(w.ShownStatus(), "; 1 image failed: only a PDF shows pages of PDF files"));
     exports("out.epub", "; 1 image failed: only a PDF shows pages of PDF files");
+}
+
+// Only the image that failed is given a reason: not a file that the text merely names, nor one that is shown.
+RGUI_TEST("app.warnings_name_the_image") {
+    if (!rgui::test::HaveFonts()) return;
+    Harness h("warnings-name", "test-app-pictures");
+    Put(h.dir / "broken.pdf", "%PDF-1.7\n");
+    Put(h.dir / "good.pdf", PdfOf(1));
+    Put(h.dir / "sub" / "beside.pdf", "%PDF-1.7\n");
+    Put(h.dir / "sub" / "note.md", "![b](beside.pdf)\n");
+    const fs::path md = h.dir / "doc.md";
+    Put(md, "-\n");
+    h.Start("ui.theme=tokyo-night\nexport.dialect=1\n", md.u8string());
+    CHECK(h.Settle());
+    rgui::MainWindow& w = h.Window();
+    const auto told = [&](const std::string& text) {
+        w.Editor().SelectAll();
+        h.Type(text);
+        CHECK(h.Settle());
+        const std::string status = w.ShownStatus();
+        return status.substr(std::min(status.find("; "), status.size()));
+    };
+    const std::string named = "Write `![b](broken.pdf)` for it.\n\n![good](good.pdf)\n\n";
+    for (const int format : {rgui::ExportSettings::kPdf, rgui::ExportSettings::kEpub, rgui::ExportSettings::kDocx}) {
+        w.SetFormat(format);
+        const bool pdf = format == rgui::ExportSettings::kPdf;
+        if (pdf) CHECK_EQ(told(named), std::string());
+        CHECK_EQ(told((pdf ? named : "`![b](broken.pdf)`\n\n") + "![m](nothere.png)\n"), std::string("; 1 image failed"));
+    }
+    w.SetFormat(rgui::ExportSettings::kPdf);
+    CHECK_EQ(told(named + "![b](broken.pdf)\n"), std::string("; 1 image failed: broken.pdf is damaged"));
+    CHECK_EQ(told(named + "![b](sub/gone.pdf#page=2)\n"), std::string("; 1 image failed: gone.pdf is not in the document's folder"));
+    CHECK_EQ(told("![[sub/note]]\n"), std::string("; 1 image failed: beside.pdf is damaged"));
+    // What was known of a file goes with the file.
+    CHECK_EQ(told("![b](broken.pdf)\n"), std::string("; 1 image failed: broken.pdf is damaged"));
+    Put(h.dir / "broken.pdf", PdfWith(kEncrypted));
+    CHECK(FocusAsksForPreview(h));
+    CHECK(h.Settle());
+    CHECK(Contains(w.ShownStatus(), "; 1 image failed: broken.pdf is encrypted"));
 }
 
 // A PDF dropped on a document: one with its Markdown opens, any other goes beside the document, its pages linked.

@@ -4,14 +4,16 @@
 #include "app/safefile.h"
 #include "common/file_io.h"
 #include "core/image_source.h"
+#include "core/pdf_page.h"
 #include "core/pdf_page_row.h"
 #include "core/pdf_read/budget.h"
 #include "core/pdf_read/document.h"
 
 #include <algorithm>
 #include <memory>
-#include <vector>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace rgui {
 namespace {
@@ -71,51 +73,42 @@ bool IsPdfName(std::string_view source) {
                       [](char a, char b) { return (a >= 'A' && a <= 'Z' ? static_cast<char>(a - 'A' + 'a') : a) == b; });
 }
 
+std::string_view PdfNameIn(std::string_view source) {
+    PdfPageRange range;
+    if (TinyPdf::Internal::ReadPdfPageRange(source, range)) return source.substr(0, range.pathLength);
+    return IsPdfName(source) ? source : std::string_view();
+}
+
 PdfPageRule PdfPictureRule(const TinyPdf::PdfOptions& options) {
     return options.pdfua ? PdfPageRule::ArchiveTagged : options.pdfa ? PdfPageRule::Archive : PdfPageRule::Any;
 }
 
-std::string PdfPictureFault(const std::vector<PdfPicture>& pictures, PdfPageRule rule, bool slides,
+std::string PdfPictureFault(std::string_view source, const std::filesystem::path& path, PdfPageRule rule, bool slides,
                             const std::atomic<bool>* cancel) {
+    const std::string name = RayoMd::File::PathToUtf8(path.filename());
+    PdfPageRange range;
+    if (!TinyPdf::Internal::ReadPdfPageRange(source, range)) range.first = range.last = 1;
+    if (range.several && slides) return "a slide shows one page of " + name + ", not #pages=";
     t_cancel = cancel;
-    const Account account = PdfFile::NewAccount();
+    const auto bytes = std::make_shared<std::vector<uint8_t>>();
+    std::shared_ptr<PdfFile> file;
     std::string fault;
-    std::vector<std::pair<const std::filesystem::path*, std::shared_ptr<PdfFile>>> files;   // each opened once
-    for (const PdfPicture& picture : pictures) {
-        if (Cancelled()) break;
-        const std::string name = RayoMd::File::PathToUtf8(picture.path.filename());
-        auto known = std::find_if(files.begin(), files.end(), [&](const auto& file) { return *file.first == picture.path; });
-        if (known == files.end()) {
-            std::string bytes, error;
-            const auto read = [&] { return ReadRegularFile(picture.path, TinyPdf::Internal::kMaxImageBytes, bytes, &error); };
-            const bool readable = read();
-            std::shared_ptr<PdfFile> file;
-            if (readable && TinyPdf::Internal::LooksLikePdf(bytes)) {
-                file = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end()), rule, account, Cancelled);
-            }
-            if (!file) {
-                fault = readable ? OpenFault(bytes, name, rule) : name + " cannot be read (" + error + ")";
-                break;
-            }
-            files.emplace_back(&picture.path, std::move(file));
-            known = files.end() - 1;
-        }
-        PdfFile& file = *known->second;
-        PdfPageRange range;
-        if (!TinyPdf::Internal::ReadPdfPageRange(picture.source, range)) range.first = range.last = 1;
-        if (range.several && slides) {
-            fault = "a slide shows one page of " + name + ", not #pages=";
-            break;
-        }
-        const int last = range.last == PdfPageRange::kToTheEnd ? file.PageCount() : static_cast<int>(range.last);
-        if (last - static_cast<int>(range.first) >= static_cast<int>(TinyPdf::Internal::kMaxPdfPagesOfAnImage)) {
+    if (!RayoMd::File::ReadAll(path.native(), TinyPdf::Internal::kMaxImageBytes, *bytes)) {
+        std::string again, error;   // for its reason
+        ReadRegularFile(path, TinyPdf::Internal::kMaxImageBytes, again, &error);
+        fault = name + " cannot be read" + (error.empty() ? error : " (" + error + ")");
+    } else {
+        const std::string_view view(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+        if (TinyPdf::Internal::LooksLikePdf(view)) file = PdfFile::Open(bytes, rule, PdfFile::NewAccount(), Cancelled);
+        if (!file) fault = OpenFault(view, name, rule);
+    }
+    if (file) {
+        const int first = static_cast<int>(range.first);
+        const int last = range.last == PdfPageRange::kToTheEnd ? std::max(first, file->PageCount()) : static_cast<int>(range.last);
+        if (last - first >= static_cast<int>(TinyPdf::Internal::kMaxPdfPagesOfAnImage)) {
             fault = "a picture shows at most 1,000 pages of " + name;
-            break;
         }
-        for (int page = static_cast<int>(range.first); page <= std::max(last, static_cast<int>(range.first)) && fault.empty(); page++) {
-            fault = PageFault(file, name, page - 1, rule);
-        }
-        if (!fault.empty()) break;
+        for (int page = first; page <= last && fault.empty(); page++) fault = PageFault(*file, name, page - 1, rule);
     }
     t_cancel = nullptr;
     return fault;
@@ -128,7 +121,9 @@ PdfLink LookAtPdf(const std::string& bytes, const std::string& name) {
         return link;
     }
     std::shared_ptr<PdfFile> file;
-    if (TinyPdf::Internal::LooksLikePdf(bytes)) file = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end()), PdfPageRule::Any, PdfFile::NewAccount());
+    if (TinyPdf::Internal::LooksLikePdf(bytes)) {
+        file = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end()), PdfPageRule::Any, PdfFile::NewAccount());
+    }
     if (!file) {
         link.fault = OpenFault(bytes, name, PdfPageRule::Any);
         return link;

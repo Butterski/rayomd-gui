@@ -12,6 +12,7 @@
 
 #include "app/document.h"
 #include "app/flowbuild.h"
+#include "app/pdfpictures.h"
 #include "app/shownfiles.h"
 #include "app/sourcemap.h"
 #include "common/file_io.h"
@@ -31,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace rgui {
@@ -239,7 +241,10 @@ private:
     TinyPdf::BuildResult BuildPreviewPdf(Job& job, PreviewReady& ready, std::string& bytes);
     TinyPdf::BuildResult BuildPreviewFlow(Job& job, PreviewReady& ready);
     void RunExport(Job& job);
-    static std::string_view PictureFault(const TinyPdf::BuildResult& result, const Job& job, ShownFiles& files);
+    // Why the image `source` (PdfOptions::failedImage) of `job` is not shown, when it is of a PDF file; else empty. `files`:
+    // those its text shows. PreviewFault keeps the last preview's answer: it takes as long as the file is large.
+    static std::string PictureFault(const std::string& source, const Job& job, const ShownFiles& files);
+    std::string_view PreviewFault(const std::string& source, const Job& job);
     // Sets job.options.theme from job.themeFile (when it has one); the theme's error.
     std::string ApplyTheme(Job& job);
     // Stats the files shown; tells the UI thread when one changed.
@@ -277,6 +282,10 @@ private:
     std::chrono::steady_clock::time_point filesDue_, documentDue_;
     ThemeCache themeCache_;
     ShownFiles files_;            // worker thread only: the last preview's
+    // Worker thread only: PreviewFault's answer and what it depends on, the image's source first.
+    using FaultAsked = std::tuple<std::string, uint32_t, ExportFormat, TinyPdf::Internal::PdfPageRule, bool>;
+    FaultAsked faultAsked_;
+    std::string fault_;
     // Worker thread only: the last preview's PDF (most often the one the window shows), whose
     // stream hashes (PdfFile::InheritHashes) and page tree (PdfFile::Parse) the next preview takes
     // over where unchanged.

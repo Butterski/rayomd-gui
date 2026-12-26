@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // The files a preview takes from the disk besides the document: the notes it embeds (Obsidian's dialect), and the
 // pictures and PDF files that it and those notes show. The build worker watches them, so that a note edited elsewhere
-// or a plot drawn again by a script shows, and asks here why a PDF file's page does not.
+// or a plot drawn again by a script shows.
 #pragma once
 
-#include "app/pdfpictures.h"
 #include "common/file_io.h"
 #include "rayomd/tiny_pdf.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -37,12 +37,11 @@ public:
     bool Empty() const { return files_.empty(); }
     size_t Count() const { return files_.size(); }
     void Clear();
-
-    // Why the first of the PDF files' pages that a PDF built with `options` lacks is not in it (PdfPictureFault); empty when
-    // all can be shown. Kept until a file changes.
-    const std::string& PdfFault(const TinyPdf::PdfOptions& options, bool slides);
-    // Whether a page of a PDF file is shown.
-    bool HasPdfPictures() const { return !pdfs_.empty(); }
+    // Another number once the files were looked up again or one changed: what is known of them holds until then.
+    uint32_t Version() const { return version_; }
+    // The file of the picture that the text, or else a note it embeds, names `source`; empty when there is none in the
+    // folders the engine reads from.
+    RayoMd::File::Path PathOf(const std::string& source, const TinyPdf::PdfOptions& options) const;
 
 private:
     struct File {
@@ -54,12 +53,7 @@ private:
 
     std::string key_;   // the vault, the document's path and what its text names
     std::vector<File> files_;
-    std::vector<PdfPicture> pdfs_;
-    // PdfFault's last answer and what it was asked for.
-    bool faultKnown_ = false;
-    TinyPdf::Internal::PdfPageRule faultRule_ = TinyPdf::Internal::PdfPageRule::Any;
-    bool faultSlides_ = false;
-    std::string fault_;
+    uint32_t version_ = 0;
 };
 
 } // namespace rgui

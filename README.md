@@ -218,7 +218,8 @@ line says so; `#page=3` or `#pages=2-5` choose others. EPUB and DOCX show the al
 
 Photos stand upright in every view and export, however the camera was held. Pictures and PDF files the
 preview shows are followed on disk: a plot that a script draws again, or for the first time, shows within
-two seconds while the window has the focus, else when it gets it.
+two seconds while the window has the focus, else when it gets it. The status line counts the images that
+could not be shown, and says of a page of a PDF file why.
 
 <img src="assets/screenshot-epub.png" alt="The EPUB view: a note with a list, a tip, a table and a formula, its Markdown on the left, the e-book's chapter on the right">
 

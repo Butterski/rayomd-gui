@@ -7,6 +7,7 @@
 #include "common/file_io.h"
 #include "core/book.h"
 #include "core/deck.h"
+#include "core/image_source.h"
 #include "pdf/reader.h"
 #include "ui/markdownedit.h"
 
@@ -413,11 +414,30 @@ TinyPdf::BuildResult BuildWorker::BuildPreviewFlow(Job& job, PreviewReady& ready
     return result.build;
 }
 
-// Why an image of `job` failed, as far as the PDF files among its pictures tell; `files` are those its text shows.
-std::string_view BuildWorker::PictureFault(const TinyPdf::BuildResult& result, const Job& job, ShownFiles& files) {
-    if (result.failedImages == 0 || !files.HasPdfPictures()) return {};
+std::string BuildWorker::PictureFault(const std::string& source, const Job& job, const ShownFiles& files) {
+    const std::string name(PdfNameIn(source));
+    if (name.empty() || TinyPdf::Internal::IsHttpUrl(name)) return {};
     if (job.format != ExportFormat::Pdf) return "only a PDF shows pages of PDF files";
-    return files.PdfFault(job.options, TinyPdf::Internal::BuildsDeck(job.utf8, job.options));
+    const RayoMd::File::Path path = files.PathOf(name, job.options);
+    if (!path.empty()) {
+        return PdfPictureFault(source, path, PdfPictureRule(job.options),
+                               TinyPdf::Internal::BuildsDeck(job.utf8, job.options), job.options.cancel);
+    }
+    // A book's may be beside another of its notes; without a place the warning says what to do.
+    if (job.linkDepth > 0 || job.sourcePath.empty()) return {};
+    return name.substr(name.find_last_of("/\\") + 1) + " is not in the document's folder";
+}
+
+std::string_view BuildWorker::PreviewFault(const std::string& source, const Job& job) {
+    if (source.empty()) return {};
+    FaultAsked asked{source, files_.Version(), job.format, PdfPictureRule(job.options),
+                     TinyPdf::Internal::BuildsDeck(job.utf8, job.options)};
+    if (asked != faultAsked_) {
+        fault_ = PictureFault(source, job, files_);
+        // One that was cancelled is no answer.
+        faultAsked_ = cancel_.load() ? FaultAsked() : std::move(asked);
+    }
+    return fault_;
 }
 
 void BuildWorker::RunPreview(Job& job) {
@@ -435,8 +455,11 @@ void BuildWorker::RunPreview(Job& job) {
         // Into the storage of an earlier preview's PDF that is gone, when one is kept.
         if (job.format == ExportFormat::Pdf) bytes = pdf::RecycledBytes();
     }
+    std::string failedImage;
+    job.options.failedImage = &failedImage;
     const TinyPdf::BuildResult result =
         job.format == ExportFormat::Pdf ? BuildPreviewPdf(job, ready, bytes) : BuildPreviewFlow(job, ready);
+    job.options.failedImage = nullptr;
     ready.generation = job.generation;
     bool abandoned = result.error == TinyPdf::BuildError::Cancelled;
     if (!abandoned && cancel_.load()) {
@@ -487,7 +510,7 @@ void BuildWorker::RunPreview(Job& job) {
         }
     }
     if (!job.layoutOnly) {
-        if (result.Ok()) ready.warnings = BuildWarnings(result, PictureFault(result, job, files_), !job.sourcePath.empty());
+        if (result.Ok()) ready.warnings = BuildWarnings(result, PreviewFault(failedImage, job), !job.sourcePath.empty());
         ready.stats = Document::ComputeStats(job.utf8);
         if (job.headings) ready.headings = ui::markdown::DocumentHeadings(job.utf8);
     }
@@ -506,7 +529,8 @@ void BuildWorker::RunExport(Job& job) {
     finished.themeError = ApplyTheme(job);
     std::string bytes;
     TinyPdf::BuildResult result;
-    std::string bookError;
+    std::string bookError, failedImage;
+    job.options.failedImage = &failedImage;
     if (job.linkDepth > 0 && !job.sourcePath.empty()) {
         result = BuildLinkedBook(job.utf8, job.sourcePath, job.options, job.linkDepth, job.format, finished, bytes,
                                  bookError);
@@ -543,8 +567,8 @@ void BuildWorker::RunExport(Job& job) {
             finished.message += "; save the document to add its linked notes";
         }
         ShownFiles files;
-        if (result.failedImages > 0) files.Update(job.utf8, job.options);
-        finished.message += BuildWarnings(result, PictureFault(result, job, files), !job.sourcePath.empty());
+        if (!failedImage.empty()) files.Update(job.utf8, job.options);
+        finished.message += BuildWarnings(result, PictureFault(failedImage, job, files), !job.sourcePath.empty());
     }
     const bool open = finished.ok && job.openAfter;
     Platform* platform = &platform_;

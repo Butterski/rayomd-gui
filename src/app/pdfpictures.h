@@ -3,34 +3,31 @@
 // reader: what a dropped file is linked as, and why one is not shown, which the engine only counts.
 #pragma once
 
-#include "core/pdf_page.h"
+#include "core/pdf_operators.h"
 #include "rayomd/tiny_pdf.h"
 
 #include <atomic>
 #include <filesystem>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace rgui {
 
 // Whether `source` names a PDF file by its extension, any case.
 bool IsPdfName(std::string_view source);
 
-// A picture of a PDF file's page or pages.
-struct PdfPicture {
-    std::string source;           // as written: "a.pdf", "a.pdf#page=3", "a.pdf#pages=2-"
-    std::filesystem::path path;   // the file, there or not
-};
+// The PDF file that a picture's `source` names, the pages after it left out: of "a.pdf", "a.pdf#page=3", "a.pdf#pages=2-".
+// Empty for a source that names none.
+std::string_view PdfNameIn(std::string_view source);
 
 // What a PDF built with `options` asks of the pages it takes.
 TinyPdf::Internal::PdfPageRule PdfPictureRule(const TinyPdf::PdfOptions& options);
 
-// Why the first of `pictures` that cannot be shown is not, as a clause ("offer.pdf is encrypted"); empty when all can.
-// `slides`: on a slide, which shows one page a picture. The files share the memory and work of one build's (PdfFile), and
-// `cancel`, if any, ends the search when it is set.
-std::string PdfPictureFault(const std::vector<PdfPicture>& pictures, TinyPdf::Internal::PdfPageRule rule, bool slides,
-                            const std::atomic<bool>* cancel);
+// Why the picture `source` of pages of the PDF file `path` cannot be shown, as a clause ("offer.pdf is encrypted"); empty
+// when it can. `slides`: on a slide, which shows one page a picture. `cancel`, if any, ends the search when it is set, with
+// an answer that says nothing.
+std::string PdfPictureFault(std::string_view source, const std::filesystem::path& path, TinyPdf::Internal::PdfPageRule rule,
+                            bool slides, const std::atomic<bool>* cancel);
 
 // A document gets every page of a dropped file of at most this many.
 constexpr int kMaxPagesLinked = 10;

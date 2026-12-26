@@ -207,6 +207,10 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   an EPUB or DOCX, hashes every photo's file on every build. Ten photos of 24 MB, processor time a keystroke
   without and with it: PDF 4 and 9 ms, EPUB 9 and 24 ms, DOCX 12 and 24 ms; the first build of a PDF 0.06 and
   0.6 s (2026-12-24).
+- What a preview shows from the disk (`ShownFiles`) is looked up when a name in the text changes, never for another
+  key: the names are the key, found as the engine reads them. The engine says which image failed first
+  (`PdfOptions::failedImage`); only of that one is the reason sought, and once (`BuildWorker::PreviewFault`): for a
+  scan of 25 MB it takes 52 million instructions, where a keystroke's build of the text around it takes 50,000.
 - A photo's EXIF orientation is the engine's to apply in a PDF and a DOCX, and ours in the EPUB view
   (`doc::Media::turn`), as an EPUB keeps the file. The DOCX view shows a picture as its file is, as Word does.
 - An opened EPUB or DOCX is a new document without a file: its pictures are files in a folder of the

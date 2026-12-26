@@ -134,7 +134,6 @@ public:
     Finder(ShownFiles& shown, const TinyPdf::PdfOptions& options)
         : shown_(shown), options_(options), before_(std::move(shown.files_)), policy_(options) {
         shown.files_.clear();
-        shown.pdfs_.clear();
         if (WatchesNotes(options)) vault_ = std::make_unique<Engine::Vault>(options.vaultRoot, options.sourcePath);
     }
 
@@ -193,8 +192,7 @@ private:
     void AddPicture(std::string_view written, const std::string& folder) {
         if (IsRemote(written)) return;
         Engine::PdfPageRange range;
-        const bool pages = Engine::ReadPdfPageRange(written, range);
-        const std::string source(pages ? written.substr(0, range.pathLength) : written);
+        const std::string source(Engine::ReadPdfPageRange(written, range) ? written.substr(0, range.pathLength) : written);
         std::string key, path;
         RayoMd::File::Stamp stamp;
         RayoMd::File::Path file;
@@ -206,7 +204,6 @@ private:
             stamp = RayoMd::File::StampOf(file);
         }
         Watch(file, stamp, false);
-        if ((pages || IsPdfName(source)) && shown_.pdfs_.size() < kMaxFiles) shown_.pdfs_.push_back({std::string(written), file});
     }
 
     // Where a picture that is not there would be, inside of the document's folder: a script may still draw it.
@@ -235,10 +232,9 @@ private:
 };
 
 void ShownFiles::Clear() {
+    if (!files_.empty()) version_++;
     key_.clear();
     files_.clear();
-    pdfs_.clear();
-    faultKnown_ = false;
 }
 
 bool ShownFiles::Changed() {
@@ -251,7 +247,7 @@ bool ShownFiles::Changed() {
         // What it embeds and shows may be other files now.
         if (file.note) key_.clear();
     }
-    if (changed) faultKnown_ = false;
+    if (changed) version_++;
     return changed;
 }
 
@@ -278,20 +274,22 @@ void ShownFiles::Update(std::string_view text, const TinyPdf::PdfOptions& option
     named += options.dialect == TinyPdf::MarkdownDialect::Obsidian ? (options.embedsAsLinks ? 'l' : 'o') : 'g';
     if (named == key_) return;
     key_ = std::move(named);
-    faultKnown_ = false;
+    version_++;
     Finder(*this, options).Find(text);
     if (Cancelled(options)) key_.clear();
 }
 
-const std::string& ShownFiles::PdfFault(const TinyPdf::PdfOptions& options, bool slides) {
-    const TinyPdf::Internal::PdfPageRule rule = PdfPictureRule(options);
-    if (!faultKnown_ || rule != faultRule_ || slides != faultSlides_) {
-        fault_ = PdfPictureFault(pdfs_, rule, slides, options.cancel);
-        faultRule_ = rule;
-        faultSlides_ = slides;
-        faultKnown_ = !Cancelled(options);
+RayoMd::File::Path ShownFiles::PathOf(const std::string& source, const TinyPdf::PdfOptions& options) const {
+    Engine::LocalImagePolicy policy(options);
+    std::string key, path;
+    RayoMd::File::Stamp stamp;
+    if (policy.Resolve(source, key, path, 0, stamp)) return RayoMd::File::PathFromUtf8(path);
+    for (const File& file : files_) {
+        if (!file.note) continue;
+        policy.SetChapter(RayoMd::File::PathToUtf8(file.path));
+        if (policy.Resolve(source, key, path, 0, stamp)) return RayoMd::File::PathFromUtf8(path);
     }
-    return fault_;
+    return {};
 }
 
 } // namespace rgui
