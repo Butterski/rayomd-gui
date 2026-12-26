@@ -37,6 +37,8 @@
 //   (mix(p, q, tk) + 64) >> 7.
 #pragma once
 
+#include "gfx/kernels_image.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -116,7 +118,8 @@ struct Kernels {
     void (*reversePixels)(uint32_t* dst, const uint32_t* src, size_t n);
     void (*rgbToBgra)(const uint8_t* src, uint32_t* dst, size_t n);
     void (*cmykToBgra)(const uint8_t* src, uint32_t* dst, size_t n);
-    const char* isa;  // "scalar", "sse2" or "avx2"
+    ImageKernels image;  // gfx/kernels_image.h
+    const char* isa;     // "scalar", "sse2" or "avx2"
 };
 
 // The fastest kernels this CPU runs, chosen once: avx2 when the CPU (and OS) support AVX2,
