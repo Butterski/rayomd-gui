@@ -17,7 +17,7 @@ seconds=$2
 work=$3
 shift 3
 source_dir=$(cd "$(dirname "$0")/../.." && pwd)
-harnesses=${*:-"pdf jpeg color pdf_font image font theme fontconf settings markdown highlight package picture css epub docx formula xkb compose dbus wl_wire"}
+harnesses=${*:-"pdf jpeg color pdf_font image ccitt font theme fontconf settings markdown highlight package picture css epub docx formula xkb compose dbus wl_wire"}
 
 mkdir -p "$work/logs"
 work=$(cd "$work" && pwd)

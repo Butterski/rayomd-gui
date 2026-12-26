@@ -2,6 +2,7 @@
 list(APPEND RGUI_TEST_SOURCES
     pdf_compare.cpp
     test_jpeg.cpp
+    test_ccitt.cpp
     test_pdf_bench.cpp
     test_pdf_color.cpp
     test_pdf_corpus.cpp

@@ -9,6 +9,7 @@
 // with our encoder, and Wayland event streams for every event of every object FuzzWlWire makes.
 #include "harness.h"
 
+#include "../ccitt_encoder.h"
 #include "../doc_testing.h"
 #include "../font_testing.h"
 
@@ -200,6 +201,25 @@ void PdfFonts() {
           "<< /Differences [65 /a /b] >> /CharProcs << /b 2 0 R /a 2 0 R >> >>\nendobj" + stream("", "0 0 9 9 re f"));
     Write("pdf_font", "helvetica", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>");
     Write("pdf_font", "symbol", "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Symbol,Bold >>");
+}
+
+// Pictures of runs in every mode of CCITT, with the bytes the harness takes its parameters from.
+void Ccitt() {
+    namespace coder = rgui::ccitttest;
+    using coder::Align;
+    const coder::Image picture = coder::MakeImage(200, 60);
+    const auto write = [&](const char* name, int flags, const coder::Mode& mode) {
+        const char head[5] = {static_cast<char>(flags), static_cast<char>(mode.k), 0, static_cast<char>(199), 2};
+        Write("ccitt", name, std::string(head, sizeof head) + coder::Encode(picture, mode));
+    };
+    write("group-4", 4, {-1, false, Align::None, true});
+    write("group-4-bytes", 2 | 8, {-1, false, Align::Rows, false});
+    write("group-3", 1 | 4, {0, true, Align::FillThenEol, true});
+    write("group-3-bare", 4 | 16, {0, false, Align::None, false});
+    write("group-3-mixed", 1 | 2 | 4, {4, true, Align::EolAtByte, true});
+    const std::string data = coder::Encode(picture, {});
+    Write("image", "ccitt", "<< /Subtype /Image /Width 200 /Height 60 /ImageMask true /Filter /CCF /DecodeParms << /K -1 /Columns 200 >> /Length " +
+                                std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream");
 }
 
 // Images of each kind of data, colour and mask, every one with its masks and tables behind it.
@@ -631,6 +651,7 @@ int main(int argc, char** argv) {
     Colors();
     PdfFonts();
     Images(source);
+    Ccitt();
     Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");

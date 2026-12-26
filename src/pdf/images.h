@@ -3,7 +3,7 @@
 // size they are drawn and kept in a cache shared by every preview build and thread.
 //
 // - Data: stored or through any chain of the general filters (pdf/stream_rows.h), or /DCTDecode
-//   (pdf/jpeg.h). Another filter fails with "filter:<name>".
+//   (pdf/jpeg.h), or /CCITTFaxDecode (pdf/ccitt.h). Another filter fails with "filter:<name>".
 // - Samples: 1, 2, 4, 8 and 16 bits (16: the upper byte) in every space of pdf/colorspace.h but
 //   Pattern, through /Decode (pdf/pixel_rows.h).
 // - Transparency: an /SMask, its /Matte undone; a /Mask that is a stencil or a range of colours. One

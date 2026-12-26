@@ -2,6 +2,7 @@
 #include "pdf/images.h"
 
 #include "gfx/kernels.h"
+#include "pdf/ccitt.h"
 #include "pdf/jpeg.h"
 #include "pdf/pixel_rows.h"
 
@@ -109,6 +110,21 @@ bool ReadSamples(const PdfFile& file, const ImageSource& source, Role role, Imag
     return true;
 }
 
+// The /DecodeParms of CCITTFaxDecode; no columns for more than are read.
+CcittParams ReadCcittParams(const PdfFile& file, const PdfValue& dict) {
+    CcittParams out;
+    out.k = file.Get(dict, "K").Int(out.k);
+    out.endOfLine = file.Get(dict, "EndOfLine").Bool(out.endOfLine);
+    out.byteAlign = file.Get(dict, "EncodedByteAlign").Bool(out.byteAlign);
+    out.endOfBlock = file.Get(dict, "EndOfBlock").Bool(out.endOfBlock);
+    out.blackIs1 = file.Get(dict, "BlackIs1").Bool(out.blackIs1);
+    out.rows = file.Get(dict, "Rows").Int(out.rows);
+    out.damagedRowsBeforeError = file.Get(dict, "DamagedRowsBeforeError").Int(out.damagedRowsBeforeError);
+    const int64_t columns = file.Get(dict, "Columns").Int(out.columns);
+    out.columns = columns >= 1 && columns <= kMaxCcittColumns ? static_cast<int>(columns) : 0;
+    return out;
+}
+
 // An image on its way from rows to pixels; a mask as a picture in gray, white where it shows the image.
 class Picture {
 public:
@@ -156,7 +172,13 @@ bool Picture::OpenRows(const PdfFile& file, const ImageSource& source, DecodedSt
         }
         case ImageCodec::Jpx: return Fail(reason, "filter:JPXDecode");
         case ImageCodec::Jbig2: return Fail(reason, "filter:JBIG2Decode");
-        case ImageCodec::Ccitt: return Fail(reason, "filter:CCITTFaxDecode");
+        case ImageCodec::Ccitt: {
+            const CcittParams params = data.parms ? ReadCcittParams(file, *data.parms) : CcittParams();
+            if (params.columns < 1) return Fail(reason, "size");
+            data_ = std::move(data.data);
+            rows_ = OpenCcitt(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), params, samples.shape, work);
+            break;
+        }
     }
     return rows_ != nullptr;
 }

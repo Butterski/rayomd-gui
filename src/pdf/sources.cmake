@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 list(APPEND RGUI_CORE_SOURCES
     pdf/approx.cpp
+    pdf/ccitt.cpp
     pdf/cmap.cpp
     pdf/colorspace.cpp
     pdf/content.cpp

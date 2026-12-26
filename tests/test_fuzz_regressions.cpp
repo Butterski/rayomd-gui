@@ -27,6 +27,7 @@ const Harness kHarnesses[] = {
     {"color", rgui::fuzz::FuzzColor},
     {"pdf_font", rgui::fuzz::FuzzPdfFont},
     {"image", rgui::fuzz::FuzzImage},
+    {"ccitt", rgui::fuzz::FuzzCcitt},
     {"font", rgui::fuzz::FuzzFont},
     {"theme", rgui::fuzz::FuzzTheme},
     {"fontconf", rgui::fuzz::FuzzFontconf},
