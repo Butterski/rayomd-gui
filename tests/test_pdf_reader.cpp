@@ -624,6 +624,11 @@ RGUI_TEST("pdf.lexer") {
     for (size_t i = 0; i < ContentLexer::kMaxOperands + 3; i++) many += "1 ";
     const std::vector<Op> crowded = Lex(many + "op");
     CHECK(crowded.size() == 1 && crowded[0].operands.size() == 3);
+    // Content that ends with the image's begin has an image without data.
+    for (const char* const ends : {"BI ID", "BI /W 8 /H 8 ID", "BI /W 8 /H 8 ID ", "BI"}) {
+        const std::vector<Op> last = Lex(ends);
+        CHECK(last.size() == 1 && last[0].op == "BI" && last[0].inlineData.empty());
+    }
 }
 
 namespace {

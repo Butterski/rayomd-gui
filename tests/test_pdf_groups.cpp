@@ -330,6 +330,12 @@ RGUI_TEST("pdf.soft_masks") {
     const std::string rings = "/G gs 1 1 0 rg 10 10 80 80 re 30 30 40 40 re W* f* 1 0 0 rg 0 0 100 100 re f";
     image = masked("/S /Alpha", Form("0 0 100 100 re W n 0 g 0 0 100 100 re f"), rings);
     CHECK(At(image, 20, 20) == 0xFF0000 && At(image, 50, 50) == 0xFFFFFF && At(image, 5, 5) == 0xFFFFFF);
+    // What is drawn may be what the mask is made of, as a group and without.
+    const std::string same = "/ExtGState << /G << /SMask << /S /Alpha /G 5 0 R >> >> >> /XObject << /F 5 0 R >>";
+    for (const char* const kind : {"", static_cast<const char*>(nullptr)}) {
+        image = Page("/G gs /F Do", "<< " + same + " >>", {Form("0 0 1 rg 10 10 60 60 re f", "", kind)});
+        CHECK(At(image, 40, 40) == 0x0000FF && At(image, 80, 40) == 0xFFFFFF);
+    }
     // Within itself, and without a group to draw: something, and an end.
     const std::string itself = "<< /ExtGState << /G << /SMask << /S /Alpha /G 5 0 R >> >> >> >>";
     Page("/G gs 0 g 0 0 100 100 re f", itself, {Form("/G gs 1 g 0 0 50 50 re f", "/Resources " + itself)}, "form-depth ");

@@ -82,6 +82,7 @@ const char kFont[] = "<< /Font << /T 5 0 R >> /ExtGState << /H << /ca 0.5 >> /M 
 std::string Cell(const std::string& cell, const std::string& entries) {
     return Stream(cell, " /PatternType 1 /TilingType 1 " + entries);
 }
+const char kTint[] = "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>";
 const char kPattern[] = "<< /Pattern << /P 5 0 R >> /ColorSpace << /U [/Pattern /DeviceRGB] >> "
                         "/ExtGState << /H << /ca 0.5 >> >> >>";
 
@@ -98,8 +99,10 @@ RGUI_TEST("pdf.type3_glyphs") {
     image = Page("1 0 0 rg BT /T 20 Tf 10 10 Td (ab) Tj 0 40 Td 0 g (ab) Tj ET", kFont, {Font(2), square, lower});
     CHECK(At(image, 20, 20) == 0xFF0000 && At(image, 40, 15) == 0xFF0000 && At(image, 40, 25) == 0x00FF00);
     CHECK(At(image, 20, 60) == 0 && At(image, 40, 55) == 0 && At(image, 40, 65) == 0x00FF00);
-    // Opacity, a mode, a pattern as the ink; the rendering mode says nothing.
-    image = Page("/H gs 1 0 0 rg BT 3 Tr /T 20 Tf 10 10 Td (ab) Tj ET", kFont, {Font(2), square, lower});
+    // Opacity, a mode, a pattern as the ink; of the rendering modes only the one for text that is not seen counts.
+    image = Page("0 0 1 rg BT 3 Tr /T 20 Tf 10 10 Td (ab) Tj 0 Tr (a) Tj ET", kFont, {Font(2), square, lower});
+    CHECK(At(image, 20, 20) == 0xFFFFFF && At(image, 40, 15) == 0xFFFFFF && At(image, 60, 20) == 0x0000FF);
+    image = Page("/H gs 1 0 0 rg BT 1 Tr /T 20 Tf 10 10 Td (ab) Tj ET", kFont, {Font(2), square, lower});
     CHECK(Near(At(image, 20, 20), 0xFF8080) && Near(At(image, 40, 15), 0xFF8080) && Near(At(image, 40, 25), 0x80FF80));
     image = Page("1 1 0 rg 0 0 100 100 re f /M gs 0 1 1 rg BT /T 20 Tf 10 10 Td (ab) Tj ET", kFont, {Font(2), square, lower});
     CHECK(At(image, 20, 20) == 0x00FF00 && At(image, 40, 25) == 0x00FF00 && At(image, 60, 25) == 0xFFFF00);
@@ -140,10 +143,76 @@ RGUI_TEST("pdf.type3_glyphs") {
             CHECK(At(image, 10, 10) == 0 && At(image, 29, 29) == 0);
         }
     }
+    // One without colours strokes in the ink of letters too; a pattern of the font's lies in the glyph's space.
+    const std::string bars = Stream("1000 0 0 0 1000 1000 d1 300 w 0 500 m 1000 500 l S");
+    for (const char* const matrix : {"20 0 0 20 10 10", "0 20 -20 0 30 10"}) {
+        image = Page("0 0 1 rg 1 0 0 RG BT /T 1 Tf " + std::string(matrix) + " Tm (a) Tj ET", kFont, {Font(1), bars});
+        CHECK(At(image, 20, 20) == 0x0000FF);
+        const std::string halves = "/FontBBox [0 0 1000 1000] /Resources << /Pattern << /P 7 0 R >> >>";
+        image = Page("BT /T 1 Tf " + std::string(matrix) + " Tm (a) Tj ET", kFont,
+                     {Font(1, halves), Stream("1000 0 d0 /Pattern cs /P scn 0 0 1000 1000 re f"),
+                      Cell("1 0 0 rg 0 0 500 1000 re f 0 0 1 rg 500 0 500 1000 re f", "/PaintType 1 /BBox [0 0 1000 1000]")});
+        const bool turned = matrix[0] == '0';
+        CHECK(At(image, 13, turned ? 13 : 20) == 0xFF0000 && At(image, turned ? 13 : 27, 27) == 0x0000FF);
+    }
+    // One with colours that sets none for its strokes takes the text's, whichever it was kept with.
+    const std::string line = Stream("1000 0 d0 300 w 0 500 m 1000 500 l S");
+    image = Page("BT /T 20 Tf 10 10 Td 1 0 0 RG (a) Tj 40 0 Td 0 0 1 RG (a) Tj ET", kFont, {Font(1), line});
+    CHECK(At(image, 20, 20) == 0xFF0000 && At(image, 60, 20) == 0x0000FF);
+    // An ink that leaves no mark leaves none where a glyph sets no colour of its own.
+    image = Page("/N cs 1 scn BT /T 20 Tf 10 10 Td (ab) Tj ET",
+                 "<< /Font << /T 5 0 R >> /ColorSpace << /N [/Separation /None /DeviceGray " + std::string(kTint) + "] >> >>",
+                 {Font(2), square, lower});
+    CHECK(At(image, 20, 20) == 0xFFFFFF && At(image, 40, 15) == 0xFFFFFF && At(image, 40, 25) == 0x00FF00);
+    image = Page("/N CS 1 SCN BT /T 20 Tf 10 10 Td (a) Tj ET",
+                 "<< /Font << /T 5 0 R >> /ColorSpace << /N [/Separation /None /DeviceGray " + std::string(kTint) + "] >> >>",
+                 {Font(1), line});
+    CHECK(At(image, 20, 20) == 0xFFFFFF);
     // One that shows itself comes to an end; no glyph is none.
     const std::string itself = Stream("1000 0 d0 0 0 500 500 re f BT /T 500 Tf 500 500 Td (a) Tj ET");
     image = Page("BT /T 20 Tf 10 10 Td (az) Tj ET", kFont, {Font(1), itself}, "form-depth ");
     CHECK(At(image, 15, 15) == 0 && At(image, 28, 12) == 0xFFFFFF);
+}
+
+// A glyph is kept for every page: not one that was drawn for the place it was first shown at.
+RGUI_TEST("pdf.type3_kept") {
+    const auto form = [](const std::string& content, const std::string& resources) {
+        return Stream(content, " /Subtype /Form /BBox [0 0 1000 1000] /Resources << " + resources + " >>");
+    };
+    const std::string text = "BT /T 20 Tf 10 10 Td (a) Tj ET", font = "/Font << /T 5 0 R >> ";
+    // A font without resources takes those of the content that shows it: here two forms', there another page's.
+    const std::string names = Stream("1000 0 d0 /X Do"), red = form("1 0 0 rg 0 0 1000 1000 re f", ""),
+                      blue = form("0 0 1 rg 0 0 1000 1000 re f", "");
+    Image image = Page("/F Do 1 0 0 1 40 0 cm /G Do", "<< /XObject << /F 7 0 R /G 8 0 R >> >>",
+                       {Font(1), names, form(text, font + "/XObject << /X 9 0 R >>"),
+                        form(text, font + "/XObject << /X 10 0 R >>"), red, blue});
+    CHECK(At(image, 20, 20) == 0xFF0000 && At(image, 60, 20) == 0x0000FF);
+    image = Page(text, "<< " + font + "/XObject << /X 7 0 R >> >>", {Font(1), names, blue});
+    CHECK(At(image, 20, 20) == 0x0000FF);
+    // First in a pattern that takes the ink's colour, then in its own.
+    const std::string colors = Stream("1000 0 d0 1 0 0 rg 0 0 1000 1000 re f");
+    const std::string cell = Cell("BT /T 20 Tf (a) Tj ET", "/PaintType 2 /BBox [0 0 20 20] /Resources << " + font + " >>");
+    image = Page("/U cs 0 0 0 /P scn 0 0 20 20 re f 0 g BT /T 20 Tf 40 40 Td (a) Tj ET",
+                 "<< " + font + "/Pattern << /P 7 0 R >> /ColorSpace << /U [/Pattern /DeviceRGB] >> >>",
+                 {Font(1), colors, cell});
+    CHECK(At(image, 10, 10) == 0 && At(image, 50, 50) == 0xFF0000);
+    // First as deep as content goes, where a form in it is one too deep; first where the page's operators end.
+    const std::string own = "/FontBBox [0 0 1000 1000] /Resources << /XObject << /X 7 0 R >> >>";
+    const std::string both = Stream("1000 0 d0 0 1 0 rg 0 0 1000 500 re f 1 0 0 1 0 500 cm /X Do");
+    std::vector<std::string> chain = {Font(1, own), both, form("0 0 1 rg 0 0 1000 500 re f", "")};
+    for (int next = 9; next <= 22; next++) {
+        chain.push_back(form("/N Do", "/XObject << /N " + std::to_string(next) + " 0 R >>"));
+    }
+    chain.push_back(form(text, font));
+    Page("/N Do", "<< /XObject << /N 8 0 R >> >>", chain, "form-depth ");
+    image = Page("/N Do", "<< /XObject << /N 22 0 R >> >>", chain);
+    CHECK(At(image, 20, 14) == 0x00FF00 && At(image, 20, 26) == 0x0000FF);
+    std::string many = "1000 0 d0 0 0 1 rg ", ends;
+    for (int i = 0; i < 200; i++) many += "0 0 1000 100 re f ";
+    for (int i = 0; i < (1 << 21) - 90; i++) ends += "n ";
+    const std::vector<std::string> long_ = {Font(1), Stream(many + "0 0 1000 1000 re f")};
+    Page(ends + text, kFont, long_, "operators ");
+    CHECK(At(Page(text, kFont, long_), 20, 26) == 0x0000FF);
 }
 
 // In a form at the nearest quarter of a pixel, on the engine's pages on rows, like other letters.
@@ -220,6 +289,43 @@ RGUI_TEST("pdf.tiling_steps") {
     CHECK(Near(At(image, 2, 2), 0xFF8080));
     image = Page("/Pattern CS /P SCN 10 w 0 25 m 100 25 l S", kPattern, {Cell(dot, "/PaintType 1 /BBox [0 0 5 10]")});
     CHECK(At(image, 50, 22) == 0xFF0000 && At(image, 50, 27) == 0xFFFFFF && At(image, 50, 35) == 0xFFFFFF);
+}
+
+// Cells that reach into those above them, and cells too narrow to see one by one.
+RGUI_TEST("pdf.tiling_over") {
+    const std::string all = "/Pattern cs /P scn 0 0 100 100 re f";
+    Image image = Page(all, kPattern, {Cell("0 1 0 rg 0 20 10 5 re f", "/PaintType 1 /BBox [0 0 10 25] /YStep 10")});
+    CHECK(At(image, 5, 2) == 0x00FF00 && At(image, 5, 7) == 0xFFFFFF && At(image, 5, 92) == 0x00FF00);
+    image = Page(all, kPattern, {Cell("0 0 5 20 re f", "/PaintType 1 /BBox [0 0 10 20] /Matrix [0.03 0 0 1 0 0]")});
+    CHECK(Near(At(image, 5, 5), 0x808080) && Near(At(image, 50, 50), 0x808080));
+}
+
+// What patterns keep: a tile is made once for all of a page, and what is painted within a glyph counts as well.
+RGUI_TEST("pdf.tiling_kept") {
+    const auto operators = [](const std::string& content, const std::string& resources, const std::vector<std::string>& extra,
+                              int width) {
+        Image image;
+        RenderStats stats;
+        const auto file = PdfFile::Parse(PagePdf(content, resources, 100, 100, extra), nullptr);
+        CHECK(file && rgui::pdf::RenderPage(*file, 0, width, image, &stats, TestEnvironment()) && stats.unknown.empty());
+        return stats.operators;
+    };
+    const std::string ink = "/Pattern cs /P scn ", one = "q 0 0 40 40 re W n 0 0 99 99 re f Q ";
+    const std::string other = "q 50 50 40 40 re W n 0 0 99 99 re f Q ";
+    const std::vector<std::string> small = {Cell("1 0 0 rg 0 0 5 5 re f", "/PaintType 1 /BBox [0 0 40 40]")};
+    CHECK_EQ(operators(ink + one + other, kPattern, small, 100) - operators(ink + one, kPattern, small, 100), 7u);
+    // 16 patterns of 5 MB are more than are kept: the first is made again.
+    std::string names, shown;
+    std::vector<std::string> many = {Font(1), Stream("1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f")};
+    for (int i = 0; i < 16; i++) {
+        names += "/P" + std::to_string(i) + " " + std::to_string(7 + i) + " 0 R ";
+        shown += "/P" + std::to_string(i) + " scn BT 0 100 -100 0 100 0 Tm /T 1 Tf (a) Tj ET ";
+        many.push_back(Cell("0 0 100 100 re f", "/PaintType 1 /BBox [0 0 100 100]"));
+    }
+    const std::string resources = "<< /Font << /T 5 0 R >> /Pattern << " + names + ">> >>";
+    const std::string again = "/P0 scn 0 0 9 9 re f ";
+    CHECK_EQ(operators("/Pattern cs " + shown + again, resources, many, 1100) -
+                 operators("/Pattern cs " + shown, resources, many, 1100), 5u);
 }
 
 // Cells of every size and turn against the same squares drawn one by one.
@@ -306,6 +412,15 @@ RGUI_TEST("pdf.tiles_leave_nothing") {
     }
 }
 
+// Nor do the saves past those that are kept.
+RGUI_TEST("pdf.saves_leave_nothing") {
+    std::string saves;
+    for (int i = 0; i < 100; i++) saves += "q ";
+    const Image image = Page("q 1 0 0 rg /F Do Q 0 0 100 100 re f", "<< /XObject << /F 5 0 R >> >>",
+                             {Stream(saves, " /Subtype /Form /BBox [0 0 100 100]")});
+    CHECK_EQ(At(image, 50, 50), 0u);
+}
+
 RGUI_TEST("pdf.text_clip") {
     if (NoHelvetica("pdf.text_clip")) return;
     const std::string font = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
@@ -338,6 +453,9 @@ RGUI_TEST("pdf.text_clip") {
     const std::string before = "7 Tr BT /F1 40 Tf 10 30 Td (H) Tj ", after = "(I) Tj ET 0 0 100 100 re f";
     const std::string with = font.substr(0, font.size() - 2) + "/XObject << /F 5 0 R >> >>";
     CHECK(Page(before + "/F Do " + after, with, {form}).pixels == Page(before + after, with, {form}).pixels);
+    // Each text object is a clip of its own within the one before.
+    const Image apart = Page("7 Tr BT /F1 40 Tf 10 30 Td (H) Tj ET BT /F1 40 Tf 60 30 Td (H) Tj ET 0 0 100 100 re f", font);
+    CHECK(std::count(apart.pixels.begin(), apart.pixels.end(), 0xFFFFFFFFu) == 10000);
     // Nothing shown is no clip; one within another cuts it.
     CHECK_EQ(At(Page("BT 7 Tr /F1 40 Tf (   ) Tj ET 0 0 100 100 re f", font), 1, 1), 0u);
     const Image cut = Page("0 0 100 40 re W n 7 Tr " + text + "0 0 100 100 re f", font);
@@ -437,7 +555,7 @@ RGUI_TEST("pdf.limits_tiles") {
         std::printf("  %s: %.0f ms, %.0f M pixels, %.0f M units, %u operators, %s\n", what, ms,
                     static_cast<double>(stats.pixels) / 1e6, static_cast<double>(stats.decoded) / 1e6,
                     stats.operators, names.c_str());
-        CHECK(names.find(stop) != std::string::npos);
+        CHECK(stop ? names.find(stop) != std::string::npos : names.empty());
 #ifdef NDEBUG
         CHECK(ms < 2500);
 #endif
@@ -450,10 +568,16 @@ RGUI_TEST("pdf.limits_tiles") {
     };
     const std::string turned = "/Matrix [0.8 0.6 -0.6 0.8 0 0]";
     draw("steps of a thousandth", all, kPattern, "", cell("/BBox [0 0 1 1] /XStep 0.001 /YStep 0.001", dot));
-    draw("steps of nothing", all, kPattern, "", cell("/BBox [0 0 1 1] /XStep 1e-30 /YStep 1e-30", dot));
+    // PDF has no exponents.
+    const std::string huge = "1" + std::string(30, '0'), tiny = "0." + std::string(29, '0') + "1";
+    draw("steps of nothing", all, kPattern, "pattern:tiling ",
+         cell("/BBox [0 0 1 1] /XStep " + tiny + " /YStep " + tiny, dot));
     draw("a box of a million steps", all, kPattern, "pattern:tiling ", cell("/BBox [0 0 9999 9999] /XStep 1 /YStep 1", dot));
+    draw("a cell longer than numbers", all, kPattern, nullptr,
+         cell("/BBox [0 0 1 1] /XStep 1000000000000 /YStep 0.0000000001", dot));
     draw("numbers beyond all", all, kPattern, "",
-         cell("/BBox [-1e30 -1e30 1e30 1e30] /XStep 1e29 /YStep 1e-9 /Matrix [1e20 1e9 -1e9 1e-20 1e30 -1e30]", dot));
+         cell("/BBox [-" + huge + " -" + huge + " " + huge + " " + huge + "] /XStep " + huge + " /YStep " + tiny +
+                  " /Matrix [" + huge + " 9 -9 " + tiny + " " + huge + " -" + huge + "]", dot));
     draw("turned over all the page, again and again", times(2000, all), kPattern, "budget ",
          cell("/BBox [0 0 9 9] " + turned, dot));
     CHECK(draw("a cell within itself", all, kPattern, "form-depth ",
@@ -480,6 +604,19 @@ RGUI_TEST("pdf.limits_tiles") {
     draw("a heavy glyph at every size", "BT " + sizes + "ET", kFont, "", {Font(1), heavy});
     draw("a turned glyph, again and again", "BT /T 20 Tf 1 1 -1 1 0 0 Tm " + times(4000, "(aaaaaaaa) Tj ") + "ET", kFont, "",
          {Font(1), heavy});
+    // What no operator takes: read at every use, and once more for whether the glyph has colours.
+    const std::string shown = "BT /T 20 Tf " + times(300, "(aaaaaaaa) Tj ") + "ET";
+    draw("a glyph of a million numbers", shown, kFont, "budget ", {Font(1, ""), Stream(times(1000000, "1 "))});
+    draw("a glyph of a million strings", shown, kFont, "budget ", {Font(1, ""), Stream("[" + times(1000000, "()") + "] n")});
+    draw("a glyph of many long operators", shown, kFont, "budget ",
+         {Font(1, ""), Stream(times(2000, "[" + times(500, "()") + "] n "))});
+    {  // on a page, too, the operands of an operator are paid by their length
+        Image image;
+        RenderStats stats;
+        const auto file = PdfFile::Parse(PagePdf("[" + times(1000, "()") + "] n", kFont, 100, 100, {Font(1)}), nullptr);
+        CHECK(file && rgui::pdf::RenderPage(*file, 0, 100, image, &stats, TestEnvironment()));
+        CHECK(stats.decoded > 30 * 2000 && stats.decoded < 40 * 2000);
+    }
     std::vector<std::string> doubling = {Font(16)};  // each glyph shows the next twice
     for (int i = 1; i <= 16; i++) {
         const std::string next(2, static_cast<char>('a' + i % 16));

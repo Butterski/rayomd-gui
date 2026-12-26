@@ -205,12 +205,18 @@ private:
         const PdfValue* resources = nullptr;
         const PdfValue* content = nullptr;  // the stream that runs in it
         const Nest* outer = nullptr;
+        bool mask = false;                  // a soft mask is made in it
     };
     void Enter(Nest& nest, const PdfValue* content);
     void Leave(Nest& nest);
     // Whether the stream may not run here: too deep in others, or within itself, which could double at every
     // level. Named, both.
     bool TooDeep(const PdfValue& content);
+    // Something is not drawn for what is around it: it might be elsewhere.
+    void Refuse(const char* what) {
+        stats_.AddUnknown(what);
+        same_ = false;
+    }
     // The same for content that is drawn apart from the page: a mask, a tile. It begins with a page's
     // state, and with none of the patterns placed on the page.
     struct Aside : Nest {
@@ -282,7 +288,7 @@ private:
     GlyphRun RunOf(const Matrix& fontToText, bool fill, bool stroke);
     void DrawGlyph(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText, GlyphRun& run, bool fill,
                    bool stroke);
-    void SetDown(const text::GlyphBitmap* bitmap, double x, double y);
+    void SetDown(const text::GlyphBitmap* bitmap, int column, int row);
     void DrawBetween(const text::GlyphSource& source, uint16_t glyph, const Matrix& trm);
     void ShowText(std::string_view bytes);
     void SkipText(const PdfFont& font, std::string_view bytes);
@@ -384,6 +390,10 @@ private:
     bool isolated_ = false;    // what is drawn on is a layer that began with nothing, or the page as a group
     bool blind_ = false;       // it is such a layer though its group should see what is under it
     bool needsGroup_ = false;
+    // A glyph is kept for all pages if it is the same on all: nothing in it was refused, and nothing asked
+    // for of `borrowed_`, the resources of the page when its font has none.
+    bool same_ = true;
+    const PdfValue* borrowed_ = nullptr;
     bool uncolored_ = false;   // operators of colour do nothing: a glyph or a pattern that takes the ink's
     gfx::Path path_;
     bool hasCurrent_ = false;

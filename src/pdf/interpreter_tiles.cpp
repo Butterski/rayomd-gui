@@ -36,6 +36,8 @@ constexpr double kLargeCell = 1 << 16;
 // of pixels is rounded once for all of them.
 constexpr double kTileSide = 16;
 constexpr int kMaxCells = 8;
+// Pixels no tile is as long as.
+constexpr double kLongest = 1 << 28;
 // The pixels that a cell narrower than one is drawn with, whose mean it is.
 constexpr int kMeanOf = 8;
 // Cells on a tile at most, with those that reach into it.
@@ -64,8 +66,9 @@ struct GlyphStart {
     PdfRect box;          // of d1, in glyph space
 };
 GlyphStart StartOf(std::string_view content) {
+    constexpr size_t kFar = 256;  // it is read again and again
     GlyphStart start;
-    ContentLexer lexer(content);
+    ContentLexer lexer(content.substr(0, kFar));
     std::string_view op;
     std::vector<PdfValue> ops;
     if (!lexer.Next(op, ops) || op != "d1") return start;
@@ -109,9 +112,10 @@ size_t TileKeyHash::operator()(const TileKey& key) const {
 
 bool Interpreter::TooDeep(const PdfValue& content) {
     const Nest* nest = nest_;
-    while (nest && nest->content != &content) nest = nest->outer;
+    // What is drawn through a mask may be what the mask is made of; SoftMask::making ends that.
+    while (nest && nest->content != &content) nest = nest->mask ? nullptr : nest->outer;
     if (depth_ < kMaxNesting && !nest) return false;
-    stats_.AddUnknown("form-depth");
+    Refuse("form-depth");
     return true;
 }
 
@@ -143,12 +147,18 @@ void Interpreter::Leave(Aside& aside) {
 void Interpreter::ShowType3(const PdfFont& font, const Type3Font& glyphs, std::string_view bytes) {
     // What a glyph covers it says itself, if at all: anywhere, for a band's index.
     if (fill_) NoteRows(-kInfinity, kInfinity);
+    // ISO 32000-1 has no rendering mode for these fonts, but text that is not to be seen may lie over a picture
+    // of itself: poppler leaves it out, too.
+    if (gs_.mode == 3) return SkipText(font, bytes);
+    // Here, so that the page's patterns are counted as the page's.
+    if (gs_.fill.pattern) PaintOf(gs_.fill);
+    if (gs_.stroke.pattern) PaintOf(gs_.stroke);
     const Matrix toText =
         glyphs.matrix.Multiply(Matrix{gs_.fontSize * gs_.hscale, 0, 0, gs_.fontSize, 0, gs_.rise});
     size_t at = 0;
     PdfGlyph g;
     while (!halt_ && font.Next(bytes, at, g) && CountGlyph()) {
-        // The rendering mode has no say in these fonts.
+        // The other rendering modes have no say in these fonts.
         if (g.shown) DrawType3(glyphs, static_cast<uint8_t>(g.glyph), toText.Multiply(tm_).Multiply(gs_.ctm));
         Advance(g, false);
     }
@@ -165,8 +175,8 @@ void Interpreter::DrawType3(const Type3Font& font, uint8_t code, const Matrix& t
         const int down = between ? static_cast<int>((m.f + 0.125 - y) * 4) : 0;
         TileKey key;
         key.font = font.id;
-        key.a = static_cast<float>(m.a);
-        key.d = static_cast<float>(m.d);
+        key.a = ToFloat(m.a);
+        key.d = ToFloat(m.d);
         key.code = code;
         key.phase = static_cast<uint8_t>(static_cast<int>((x - Floor(x)) * 4) | down << 2);
         std::shared_ptr<const GlyphTile> tile = TileOf(font, key);
@@ -174,10 +184,11 @@ void Interpreter::DrawType3(const Type3Font& font, uint8_t code, const Matrix& t
             // Colours it does not set are those of the text.
             key.fill = gs_.fill.color;
             key.stroke = gs_.stroke.color;
-            tile = gs_.fill.pattern || gs_.stroke.pattern ? nullptr : TileOf(font, key);
-            if (!tile && work_.Stopped()) return;
+            const bool colors = !uncolored_ && !gs_.fill.pattern && !gs_.stroke.pattern && gs_.fill.paintable &&
+                                gs_.stroke.paintable;
+            tile = colors ? TileOf(font, key) : nullptr;
         }
-        if (work_.Stopped()) return;
+        if (halt_ || work_.Stopped()) return;
         if (tile && tile->kind != GlyphTile::Kind::InPlace) {
             const int column = static_cast<int>(Floor(x)), row = static_cast<int>(LRound(y));
             const RectI& r = tile->place;
@@ -235,10 +246,15 @@ std::shared_ptr<const GlyphTile> Interpreter::MakeGlyphTile(const Type3Font& fon
     if (!canvas_.BeginTile(w, h)) return work_.Stopped() ? nullptr : tile;
     m.e -= left;
     m.f -= top;
+    const bool around = std::exchange(same_, true);
+    const PdfValue* const borrowed = std::exchange(borrowed_, font.resources ? nullptr : resources_);
     RunGlyph(font, key.code, content.bytes, m, &key);
+    borrowed_ = borrowed;
+    const bool same = std::exchange(same_, around);
     gfx::PixelVector pixels;
     canvas_.EndTile(pixels);
-    if (work_.Stopped()) return nullptr;
+    if (work_.Stopped() || halt_ == kStopped) return nullptr;
+    if (!same) return tile;
     // What there is of it.
     RectI drawn{w, h, 0, 0};
     for (int y = 0; y < h; y++) {
@@ -348,8 +364,9 @@ const gfx::Shader* Interpreter::ShaderOf(PlacedPattern& pattern) {
         pattern.shader = pattern.shading->Place(pattern.toDevice, pattern.known, true, work_);
     } else {
         // Most are for one place: made for what is asked first, and for all when that is not enough.
-        pattern.known = pattern.placed ? canvas_.SurfaceBounds() : clip;
-        pattern.shader = MakeTiles(pattern, pattern.known);
+        const RectI area = pattern.placed ? canvas_.SurfaceBounds() : clip;
+        pattern.known = area;
+        pattern.shader = MakeTiles(pattern, area);
     }
     pattern.placed = true;
     const size_t bytes = pattern.shader ? pattern.shader->Bytes() : 0;
@@ -395,9 +412,11 @@ std::unique_ptr<gfx::Shader> Interpreter::MakeTiles(PlacedPattern& pattern, cons
     }
 
     const bool upright = Straight(ax, ay) && Straight(by, bx), quarter = Straight(ay, ax) && Straight(bx, by);
+    pattern.known = canvas_.SurfaceBounds();  // what is made from here on is right everywhere
     // Along the tile's sides: how long a step is, how many are on it, and the pixels they are drawn with.
     double length[2] = {upright ? Abs(ax) : quarter ? Abs(bx) : Sqrt(ax * ax + ay * ay),
                         upright ? Abs(by) : quarter ? Abs(ay) : Sqrt(bx * bx + by * by)};
+    if (!(length[0] + length[1] < kLongest)) return nullptr;
     int side[2], drawn[2];
     double scale[2];
     for (int i = 0; i < 2; i++) {
@@ -461,13 +480,13 @@ bool Interpreter::RunCells(const PlacedPattern& pattern, const PdfRect& box, con
     // Cells i of which some lies within: step i + box.x1 > seen.x0 and step i + box.x0 < seen.x1.
     const double i0 = Floor((seen.x0 - box.x1) / step[0]) + 1, i1 = -Floor(-(seen.x1 - box.x0) / step[0]);
     const double j0 = Floor((seen.y0 - box.y1) / step[1]) + 1, j1 = -Floor(-(seen.y1 - box.y0) / step[1]);
-    if (!Finite(i0 + i1 + j0 + j1) || Abs(i0) + Abs(i1) + Abs(j0) + Abs(j1) > 1e15) return false;
-    if ((i1 - i0) * (j1 - j0) > kMaxCellsRun) {
+    // Beyond 1e15 one cell more is the same number.
+    if (!(Abs(i0) + Abs(i1) + Abs(j0) + Abs(j1) < 1e15) || (i1 - i0) * (j1 - j0) > kMaxCellsRun) {
         stats_.AddUnknown("pattern:tiling");
         return false;
     }
     if (!canvas_.BeginTile(width, height)) {
-        if (!work_.Stopped()) stats_.AddUnknown("group-budget");
+        if (!work_.Stopped()) Refuse("group-budget");
         return false;
     }
     const PdfValue& resources = file_.Get(cell, "Resources");

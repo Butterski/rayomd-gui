@@ -105,7 +105,7 @@ void Interpreter::SetMask(const PdfValue& mask) {
     if (!Finite(m.a + m.b + m.c + m.d + m.e + m.f) || !work_.Pay(1000)) return;
     auto& masks = TheEffects().masks;
     const PlaceKey key = KeyOf(mask, m);
-    if (masks.size() >= RenderLimits::kSoftMasks && masks.count(key) == 0) return stats_.AddUnknown("gs:SMask");
+    if (masks.size() >= RenderLimits::kSoftMasks && masks.count(key) == 0) return Refuse("gs:SMask");
     SoftMask& placed = masks[key];
     placed.dict = &mask;
     placed.ctm = m;
@@ -133,7 +133,7 @@ void Interpreter::WithEffects(std::string_view op, const Operands& ops, const Co
     if (clips) clip = path_;
     pendingClip_ = false;
     const bool layered = canvas_.BeginLayer(touched.box, gfx::Canvas::Layer::Isolated);
-    if (!layered && !work_.Stopped()) stats_.AddUnknown("group-budget");
+    if (!layered && !work_.Stopped()) Refuse("group-budget");
     Operator(op, ops, lexer);
     if (layered) canvas_.EndLayer(gs_.blend, 255, mask.get());
     if (clips) Clip(clip, clipRule_);
@@ -243,7 +243,11 @@ gfx::RectI Interpreter::TextBox(std::string_view op, const Operands& ops) {
 // What `mask` lets through in `box`; nullptr for no mask and within itself. Most masks are for one drawing:
 // a mask is made for the pixels it is first asked for, and for the whole page when that is not enough.
 std::shared_ptr<const gfx::MaskPlane> Interpreter::PlaneOf(SoftMask* mask, const RectI& box) {
-    if (!mask || mask->making || box.Empty()) return nullptr;
+    if (!mask || box.Empty()) return nullptr;
+    if (mask->making) {
+        Refuse("form-depth");
+        return nullptr;
+    }
     if (mask->plane && box.Intersect(mask->known) == box) return mask->plane;
     mask->known = mask->plane ? canvas_.SurfaceBounds() : box;
     auto plane = std::make_shared<gfx::MaskPlane>();
@@ -317,6 +321,7 @@ void Interpreter::MakePlane(const SoftMask& mask, gfx::MaskPlane& plane, const R
     // The group in a state of its own, as a page's.
     Aside aside;
     Enter(aside, nullptr);
+    aside.mask = true;
     gs_.ctm = mask.ctm;
     DrawForm(form, *entry);
     Leave(aside);
@@ -395,7 +400,7 @@ void Interpreter::BeginGroup(const PdfValue& dict, const PdfValue& resources, Gr
     if (box.Empty() || work_.Stopped()) return;  // nothing of it shows
     group.layered = canvas_.BeginLayer(box, alone || isolated ? gfx::Canvas::Layer::Isolated : gfx::Canvas::Layer::OnBackdrop);
     if (group.layered || work_.Stopped()) return;
-    stats_.AddUnknown("group-budget");
+    Refuse("group-budget");
     gs_.fill.alpha = gs_.stroke.alpha = group.opacity;
 }
 

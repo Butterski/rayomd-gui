@@ -439,6 +439,14 @@ RGUI_TEST("pdf.render_text_between_rows") {
         const Image page = Render(PagePdf("1 0 0 1 0 " + moved + " cm " + text, "<< " + font + " >>"), 100);
         for (int row = 24; row < 34; row++) CHECK(cover(page, row, 10, 38) % 255 == 0);
     }
+    // Just short of where the next quarter is nearer the pixel and the quarter are those of one number.
+    const auto at = [&](const char* place) {
+        const std::string form = Stream("BT /F1 40 Tf " + std::string(place) + " Td (H) Tj ET",
+                                        " /Subtype /Form /BBox [0 0 100 100] /Resources << " + font + " >>");
+        return Render(PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 100, 100, {form}), 100);
+    };
+    CHECK(at("19.8749999 30").pixels == at("19.8 30").pixels);
+    CHECK(at("20 29.8749999").pixels == at("20 29.8").pixels);
 }
 
 RGUI_TEST("pdf.render_text_downwards") {

@@ -138,7 +138,7 @@ RGUI_TEST("pdf.render_compressed_form") {
         rgui::pdf::RenderStats stats;
         CHECK(rgui::pdf::RenderPage(*file, 0, 20, image, &stats, environment));
         CHECK(stats.unknown.empty() && image.pixels[210] == 0xFFFF0000u);
-        CHECK_EQ(stats.decoded == 25, again);  // the operators' bytes alone
+        CHECK_EQ(stats.decoded == 16 * 25, again);  // the operators' bytes alone
     }
     CHECK_EQ(streams.Count(), size_t(1));
     // A picture's data are no operators, whether there is a cache or not.

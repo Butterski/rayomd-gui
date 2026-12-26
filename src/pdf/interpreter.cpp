@@ -30,6 +30,10 @@ text::GlyphStore& RenderGlyphStore() {
     return store;
 }
 
+// What content costs to read, and an operator whose operands cost more than that.
+constexpr uint64_t kUnitsAByte = 16;
+constexpr size_t kLongOperator = 1024;
+
 } // namespace
 
 Scratch::Scratch() : glyphs(text::GlyphCache::kDefaultBudget, &RenderGlyphStore()) {}
@@ -48,8 +52,9 @@ Interpreter::Interpreter(const PdfFile& file, const RenderEnvironment& env, Rend
 }
 
 void Interpreter::Run(std::string_view content, const PdfValue& resources) {
-    // What a page may run again and again is paid by the byte: blanks and comments are no operators to count.
-    if (depth_ > 0 && !work_.Pay(content.size())) {
+    // What a page may run again and again is paid by the byte, as operands that no operator takes cost: they
+    // are nothing to count.
+    if (depth_ > 0 && !work_.Pay(kUnitsAByte * content.size())) {
         halt_ = kStopped;
         return;
     }
@@ -71,7 +76,11 @@ void Interpreter::Loop(ContentLexer& lexer) {
     while (kWithEffects ? halt_ != kStopped : !halt_) {
         const size_t at = lexer.Offset();
         if (indexed && Pass(lexer, at, next)) continue;
-        if (!lexer.Next(op, operands)) break;
+        const bool more = lexer.Next(op, operands);
+        // An array of a million strings takes its room at every byte or two of them.
+        const size_t read = lexer.Offset() - at;
+        if (read > kLongOperator) work_.Pay(kUnitsAByte * 2 * (read - lexer.InlineImageData().size()));
+        if (!more) break;
         if (++stats_.operators > RenderLimits::kOperators) {
             stats_.AddUnknown("operators");
             halt_ = kStopped;
@@ -240,6 +249,7 @@ const PdfValue& Interpreter::Resource(std::string_view category, std::string_vie
     constexpr size_t kSearches = 12, kUnitsAnEntry = 5;  // a cache miss now and then
     constexpr size_t kFew = 200;                         // entries, in the cache: about half a microsecond
     static const PdfValue kNone{};
+    if (resources_ == borrowed_) same_ = false;
     const PdfValue& dict = file_.Get(*resources_, category);
     const PdfValue* const found = dict.Find(name);
     const PdfValue& value = found ? file_.Resolve(*found) : kNone;
@@ -324,7 +334,7 @@ void Interpreter::Clip(const gfx::Path& path, gfx::FillRule rule) {
     bool inPlace = clipDepth_ > levelClips;
     if (!inPlace && clipDepth_ > 0 &&
         (clipDepth_ >= RenderLimits::kClipDepth || canvas_.MaskBytes() > maskLimit_)) {
-        stats_.AddUnknown("clip-depth");
+        Refuse("clip-depth");
         inPlace = true;
     }
     if (inPlace) {
@@ -596,10 +606,10 @@ __attribute__((noinline)) bool Interpreter::BandText(const Matrix& fontToText, b
     return !(y1 + 32 >= clip.y0 && y0 - 32 <= clip.y1);
 }
 
-// A glyph's bitmap with its pen in the pixel that x is in, on the row next to y.
-__attribute__((always_inline)) inline void Interpreter::SetDown(const text::GlyphBitmap* bitmap, double x, double y) {
+// A glyph's bitmap with its pen in the pixel of `column` and `row`.
+__attribute__((always_inline)) inline void Interpreter::SetDown(const text::GlyphBitmap* bitmap, int column, int row) {
     if (!bitmap || bitmap->width <= 0 || bitmap->height <= 0) return;
-    const int x0 = static_cast<int>(Floor(x)) + bitmap->left, y0 = static_cast<int>(LRound(y)) + bitmap->top;
+    const int x0 = column + bitmap->left, y0 = row + bitmap->top;
     const RectI place{x0, y0, x0 + bitmap->width, y0 + bitmap->height};
     if (gs_.fill.pattern) {
         canvas_.DrawMask(bitmap->alpha.data(), bitmap->width, place, PaintOf(gs_.fill));
@@ -610,10 +620,12 @@ __attribute__((always_inline)) inline void Interpreter::SetDown(const text::Glyp
 
 // A glyph whose pen stays where it is, to the nearest quarter of a pixel.
 __attribute__((noinline)) void Interpreter::DrawBetween(const text::GlyphSource& source, uint16_t glyph, const Matrix& trm) {
-    const double x = trm.e + 0.125, y = trm.f + 0.125, row = Floor(y);
-    text::GlyphKey key = text::GlyphCache::KeyFor(source, glyph, static_cast<float>(trm.a), static_cast<float>(x));
-    key.phase = static_cast<uint8_t>(key.phase | static_cast<int>((y - row) * 4) << 2);
-    SetDown(s_.glyphs.Get(source, key, &work_), x, row);
+    // In quarters, from where all are above 0: Floor as an integer's shift.
+    constexpr int kFar = 1 << 28;
+    const int x = static_cast<int>(trm.e * 4 + (kFar * 4.0 + 0.5)), y = static_cast<int>(trm.f * 4 + (kFar * 4.0 + 0.5));
+    text::GlyphKey key = text::GlyphCache::KeyFor(source, glyph, static_cast<float>(trm.a), 0);
+    key.phase = static_cast<uint8_t>((x & 3) | (y & 3) << 2);
+    SetDown(s_.glyphs.Get(source, key, &work_), (x >> 2) - kFar, (y >> 2) - kFar);
 }
 
 void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText, GlyphRun& run,
@@ -636,7 +648,9 @@ void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, con
     if (run.kept == Kept::OnRows && near()) {
         const text::GlyphKey key =
             text::GlyphCache::KeyFor(source, glyph, static_cast<float>(trm.a), static_cast<float>(trm.e));
-        return SetDown(s_.glyphs.Get(source, key, &work_), trm.e, trm.f);
+        const text::GlyphBitmap* const bitmap = s_.glyphs.Get(source, key, &work_);
+        if (!bitmap || bitmap->width <= 0) return;  // a blank has no place to round
+        return SetDown(bitmap, static_cast<int>(Floor(trm.e)), static_cast<int>(LRound(trm.f)));
     }
     if (run.kept == Kept::Between && near()) return DrawBetween(source, glyph, trm);
     stats_.glyphOutlines++;
@@ -901,7 +915,9 @@ void Interpreter::Operator(std::string_view op, const Operands& ops, const Conte
             }
             if (Is(op, "BDC") || Is(op, "BMC") || Is(op, "BX")) return;
             if (Is(op, "BI")) {
-                if (ops.size() == 1) DrawImage({&ops[0], resources_, lexer.InlineImageData(), true});
+                if (ops.size() != 1) return;
+                if (resources_ == borrowed_ && (ops[0].Find("CS") || ops[0].Find("ColorSpace"))) same_ = false;
+                DrawImage({&ops[0], resources_, lexer.InlineImageData(), true});
                 return;
             }
             break;
