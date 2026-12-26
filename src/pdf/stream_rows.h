@@ -6,8 +6,8 @@
 //
 // Data that ends early gives the rows it has, the last with zeros for what it lacks, and sets `damaged`.
 // Flate data that breaks is decoded once more by the engine, which keeps what comes before the damage
-// to the byte. The engine inflates up to 288 KB at a time, 0.1 to 0.5 ms, in which nobody looks at the
-// cancel flag; nor does anybody in what is decoded whole.
+// to the byte. The engine inflates 32 KB at a time, or two rows, between two looks at the cancel flag, and
+// looks itself at least every 64 KB of what is decoded whole.
 #pragma once
 
 #include "pdf/filters.h"

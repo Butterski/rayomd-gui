@@ -72,11 +72,14 @@ public:
         components = shape.components;
         bits = shape.bits;
         if (predictor != Predictor::None) rows_.resize((predictor == Predictor::Png ? 3 : 1) * rowBytes_);
-        // The output may be longer than the image, which only the rows tell.
+        // The output may be longer than the image, which only the rows tell. A stream of nothing but code tables is
+        // left to what decodes it whole, and counts them.
+        const uint64_t tables = uint64_t(rowBytes_) * static_cast<uint64_t>(shape.height) / 256 + 64;
         const std::string_view bytes = data_.data.bytes;
         broken_ = !work.Decode(kStreamUnits) ||
                   !reader_.Start(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
-                                 std::numeric_limits<size_t>::max(), 2 * (rowBytes_ + 1));
+                                 std::numeric_limits<size_t>::max(), 2 * (rowBytes_ + 1),
+                                 static_cast<uint32_t>(std::min<uint64_t>(tables, UINT32_MAX)));
     }
 
     const uint8_t* Next() override {
@@ -89,9 +92,12 @@ public:
         }
         const uint8_t* const row = broken_ ? nullptr : predictor_ == Predictor::Png ? PngRow() : PlainRow();
         if (work_.Stopped()) return nullptr;
-        if (!row) return Rest();
-        next_++;
-        return row;
+        if (row) {
+            next_++;
+            return row;
+        }
+        const uint8_t* const last = broken_ ? nullptr : LastRow();
+        return last ? last : Rest();
     }
 
 private:
@@ -106,14 +112,18 @@ private:
 
     // Two rows at a time where there are two, which the engine undoes together.
     const uint8_t* PngRow() {
-        const bool two = next_ + 1 < height;
-        const uint8_t* const stored = reader_.Take((two ? 2 : 1) * (rowBytes_ + 1));
+        bool two = next_ + 1 < height;
+        const uint8_t* stored = reader_.Take((two ? 2 : 1) * (rowBytes_ + 1));
+        if (!stored && two && reader_.Left() > rowBytes_) {
+            two = false;  // the data ends within the second
+            stored = reader_.Take(rowBytes_ + 1);
+        }
         if (!stored || !work_.Decode((two ? 2 : 1) * kFlateUnits * rowBytes_)) return nullptr;
         uint8_t* const base = rows_.data();
         if (!up_) up_ = base;
         uint8_t* const first = up_ == base ? base + rowBytes_ : base;
         uint8_t* const second = up_ == base + 2 * rowBytes_ ? base + rowBytes_ : base + 2 * rowBytes_;
-        const size_t pixelBytes = (static_cast<size_t>(components) * static_cast<size_t>(bits) + 7) / 8;
+        const size_t pixelBytes = PixelBytes();
         const uint8_t* const next = stored + rowBytes_ + 1;
         if (two ? !TinyPdf::Internal::UnfilterPngRows(stored[0], stored + 1, next[0], next + 1, up_, rowBytes_,
                                                       pixelBytes, first, second)
@@ -125,7 +135,34 @@ private:
         return first;
     }
 
-    // The rows after damage, or after the end of data that is too short, from a stream decoded whole.
+    // The row that whole data end in, with zeros for what it lacks; nullptr where they broke or have no more of it.
+    const uint8_t* LastRow() {
+        const size_t lead = predictor_ == Predictor::Png ? 1 : 0, left = reader_.Left();
+        if (left <= lead || left > rowBytes_ || !work_.Decode(kFlateUnits * rowBytes_)) return nullptr;
+        const uint8_t* const stored = reader_.Take(left);
+        last_.resize(rowBytes_);
+        const size_t there = left - lead;
+        if (lead == 0) {
+            std::memcpy(last_.data(), stored, there);
+            if (predictor_ == Predictor::Tiff) UndoTiffRow(last_.data(), there, components, bits);
+        } else {
+            const size_t pixelBytes = PixelBytes();
+            if (!up_) up_ = rows_.data();
+            if (!TinyPdf::Internal::UnfilterPngRow(stored[0], stored + 1, up_, there, pixelBytes, last_.data())) {
+                return nullptr;
+            }
+        }
+        damaged = true;
+        next_ = height;
+        return last_.data();
+    }
+
+    // Of a predictor.
+    size_t PixelBytes() const {
+        return (static_cast<size_t>(components) * static_cast<size_t>(bits) + 7) / 8;
+    }
+
+    // The rows after damage, or where the data ended with a row, from a stream decoded whole.
     const uint8_t* Rest() {
         if (!rest_) {
             DecodedStream whole;
@@ -152,6 +189,7 @@ private:
     RayoMd::Inflate::ZlibReader reader_;
     bool broken_ = false;
     int next_ = 0;
+    std::vector<uint8_t> last_;      // LastRow
     std::vector<uint8_t> rows_;      // Png: the row above and the two being undone
     uint8_t* up_ = nullptr;          // Png: the last row undone
     bool waiting_ = false;           // Png: up_ is still to be given

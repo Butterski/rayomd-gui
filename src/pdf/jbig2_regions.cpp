@@ -109,7 +109,8 @@ bool NominalAt(int t, const int* at) {
     return at[0] == (t == 1 ? 3 : 2) && at[1] == -1;
 }
 
-// Row `y` of `b` as the one above it, 0 for the first. Apart from the loop of the pixels, whose registers it would take.
+// Row `y` of `b` as the one above it, 0 for the first. Apart from the loop of the pixels, whose registers it would
+// take.
 [[gnu::noinline]] bool RepeatRow(Bitmap& b, uint32_t y, Budget& budget) {
     uint8_t* const row = b.data.data() + size_t(y) * b.stride;
     if (y > 0) std::memcpy(row, row - b.stride, b.stride);
