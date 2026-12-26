@@ -373,3 +373,52 @@ RGUI_TEST("app.pageedit.keeps") {
     code.page.Key(Key::Enter, 0, nullptr, 600);
     CHECK_EQ(code.TypeFast("[x").Markdown(), "```\nab\n```\n\n[x");
 }
+
+// Enter where a line of a paragraph ends begins the new paragraph with the next one, and the caret is there.
+RGUI_TEST("app.pageedit.enter_at_line_end") {
+    const auto entered = [](const char* markdown, uint8_t mods = 0) { return Rig(markdown).Press(Key::Enter, mods).Type("x").Markdown(); };
+    CHECK_EQ(entered("one\x01\ntwo\n"), "one\n\nxtwo\n");
+    CHECK_EQ(entered("**one\x01**\ntwo\n"), "**one**\n\nxtwo\n");
+    CHECK_EQ(entered("> one\x01\n> two\n"), "> one\n>\n> xtwo\n");
+    CHECK_EQ(entered("- one\x01\n  two\n"), "- one\n- xtwo\n");
+    CHECK_EQ(entered("one\x01\ntwo\n", kShift), "one  \nxtwo\n");
+}
+
+// A fence that nothing ends yet takes text below it, once.
+RGUI_TEST("app.pageedit.open_fence") {
+    CHECK_EQ(Rig("```\x01").Type("a").Type("b").Markdown(), "```\nab");
+    CHECK_EQ(Rig("> ```\x01\n\nc\n").Type("a").Type("b").Markdown(), "> ```\n> ab\n\nc\n");
+    CHECK_EQ(Rig("a\n\n```c\x01").Type("b").Markdown(), "a\n\n```c\nb");
+    CHECK_EQ(Rig("```\n```\x01").Type("a").Markdown(), "```\na\n```");
+}
+
+// A key before the build takes back a letter, not a part of what it is written as, nor the end of the style it was in.
+RGUI_TEST("app.pageedit.fast_backspace_in_style") {
+    for (const char* const letter : {"c", "<", "~"}) {
+        Rig rig("**ab\x01** d");
+        rig.page.Type(" ");
+        rig.page.Type(letter);
+        rig.page.Key(Key::Backspace, 0, nullptr, 600);
+        rig.Build();
+        CHECK_EQ(rig.Markdown(), "**ab**  d");
+    }
+}
+
+// Of several spaces side by side, which the page shows as one, Backspace takes the last.
+RGUI_TEST("app.pageedit.spaces_erased") {
+    CHECK_EQ(Rig("n\x01").Type("  ").Press(Key::Backspace).Markdown(), "n ");
+    CHECK_EQ(Rig("n\x01").Type("  ").Press(Key::Backspace).Press(Key::Backspace).Markdown(), "n");
+    CHECK_EQ(Rig("| a\x01 |\n|---|").Type(" ").Press(Key::Backspace).Markdown(), "| a |\n|---|");
+    CHECK_EQ(Rig("```\na\x01 b\n```").Type(" ").Press(Key::Backspace).Markdown(), "```\na b\n```");
+}
+
+// What is only Obsidian's stays as it is written when its paragraph is written anew.
+RGUI_TEST("app.pageedit.note_links") {
+    const auto entered = [](const std::string& markdown) { return Rig(markdown, true).Press(Key::Enter).Markdown(); };
+    CHECK_EQ(entered("See [[note]] for more\x01 of it."), "See [[note]] for more\n\nof it.");
+    CHECK_EQ(entered("See [[note|that]] **for\x01 more** of%%not now%% it. ^id"), "See [[note|that]] **for**\n\n**more** of%%not now%% it. ^id");
+    CHECK_EQ(Rig("See [[note]]\x01 for", true).Press(Key::Enter, kShift).Markdown(), "See [[note]]  \nfor");
+    CHECK_EQ(Rig("- ![[note]] b\x01", true).Press(Key::Enter, kShift).Type("c").Markdown(), "- ![[note]] b  \n  c");
+    CHECK_EQ(Rig("![[note]]\x01\n", true).Press(Key::Enter, kShift).Type("a").Markdown(), "![[note]]  \na\n");
+    CHECK_EQ(Rig("a [[\xC5\xBC\xC3\xB3]] b\x01", true).Page(), "a \xC5\xBC\xC3\xB3 b|");
+}

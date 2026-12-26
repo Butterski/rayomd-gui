@@ -5,6 +5,7 @@
 #include "page_random.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
@@ -69,7 +70,7 @@ std::vector<Unseen> UnseenOf(const std::string& markdown, const PageView& view) 
         if (seen[at] || (name != kNone && markdown.find_first_of(" }&](\n", name) > at)) continue;
         const size_t target = markdown.rfind("](", at), tag = markdown.rfind("title=", at);
         if (target != kNone && markdown[std::min(markdown.find_last_not_of(' ', target - 1), target)] == '[') continue;   // a link without words goes
-        const bool link = (target != kNone && markdown.find_first_of(" \n", target) > at) || (tag != kNone && at - tag <= 7);
+        const bool link = (target != kNone && markdown.find_first_of(" \n", target) > at) || (tag != kNone && at - tag <= 7) || (at > 1 && markdown.compare(at - 2, 2, "[[") == 0);
         found.push_back({markdown.substr(at, 6), at, link, false});
         at += 5;
     }
@@ -605,7 +606,7 @@ private:
             if (std::string problem = Check(wanted); !problem.empty()) return problem;
             // Behind a character the space shows.
             const size_t at = before_.caret.at, shown = caret_ > 0 ? markdown_.find_last_not_of(" >", caret_ - 1) : kNone;
-            if (at > 0 && caret_ > 0 && shown != kNone && markdown_[shown] != '\n' && !Blank(line.text[at - 1]) && line.text[at - 1] != kThingEnd && after.caret.Valid()) {
+            if (at > 0 && caret_ > 0 && shown != kNone && markdown_[shown] != '\n' && !Blank(line.text[at - 1]) && line.text[at - 1] != kThingEnd && after.caret.Valid() && markdown_.find("$$", caret_) > caret_ + 3) {
                 const PageLine& now = after.lines[after.caret.line];
                 const size_t caret = rig_.editor.Caret();
                 const bool goes = (after.caret.at < now.text.size() && now.text[after.caret.at] == ' ') || (caret < rig_.Markdown().size() && rig_.Markdown()[caret] == '\n' && before_.caret.at < line.text.size());
@@ -641,6 +642,12 @@ private:
         return source < markdown_.size() && markdown_[source] == '`';
     }
 
+    // Whether the caret is in the name of a note, which brackets, bars and marks of code are none of.
+    bool InNoteName() const {
+        const size_t at = Line().source[before_.caret.at], open = obsidian_ && at > 1 ? markdown_.rfind("[[", at) : kNone, close = open == kNone ? kNone : markdown_.find("]]", open);
+        return close != kNone && close >= std::min(at, caret_) && markdown_.find('\n', open) > close;
+    }
+
     // Whether there is what begins a callout, which is one, with a title that shows otherwise, only as the first of a quote.
     bool Titled() const { return obsidian_ && markdown_.find("[!") != kNone; }
 
@@ -661,7 +668,7 @@ private:
         if (text == "\\" && (next == '@' || (next == kThing && line.text[before_.caret.at + 1] == '@'))) return true;
         if (line.kind[0] == '1' && line.kind[1] == '.' && line.text.find('@') != kNone && text.find_first_of("]_*") != kNone) return true;
         if (line.kind[0] == '1' && line.kind[1] == '.' && text == "}") return true;
-        if (obsidian_ && markdown_.compare(line.begin, 3, "![[") == 0 && text.find_first_of("[]|") != kNone) return true;   // in the name of a note
+        if (InNoteName() && std::ispunct(static_cast<unsigned char>(text[0]))) return true;   // in the name of a note
         if (text.find(']') != kNone && markdown_.compare(caret_, 2, "](") == 0) return true;   // at a link's end
         if (text.find(']') != kNone && markdown_.rfind("[@", caret_) != kNone && markdown_.find(']', markdown_.rfind("[@", caret_)) >= caret_) return true;   // which would end a group of references
         if (markdown_.compare(line.begin, 4, "<!--") == 0) return true;   // which stays before the text
@@ -748,6 +755,10 @@ private:
         }
         if (Titled() || markdown_.find(")  ![") != kNone) return rgui::test::CheckPlaces(rig_);
         wanted.joined = true;
+        if (before_.caret.Valid() && !soft && Line().kind[0] != '8' && !Line().code && rig_.Markdown() != markdown_) {
+            const PageView after = rgui::test::ViewOf(rig_);
+            if (after.caret.Valid() && !BelowComment(rig_.Markdown()) && !Unboxed(Compact(after.lines[after.caret.line].text.substr(0, after.caret.at))).empty()) return "the caret is not where a paragraph begins";
+        }
         if (before_.caret.Valid() && !soft) {
             // "---" is a rule then, "```" the beginning of code.
             PageLine& line = wanted.view.lines[before_.caret.line];
@@ -880,6 +891,7 @@ private:
         if (!rig_.page.Caret().Valid() || before_.from.line != before_.to.line) return {};
         log_ += " Paste";
         const std::string cut = rig_.Markdown();
+        if (obsidian_ && markdown_.find("[[") != kNone) return {};   // a name takes no brackets
         rig_.Paste(std::string(rig_.clipboard));
         if (rig_.Markdown() == cut && rig_.clipboard.find("]:") != kNone) return {};   // which would define what a name leads to
         wanted.view = before_;

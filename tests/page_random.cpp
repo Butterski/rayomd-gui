@@ -88,7 +88,7 @@ private:
         case 20: return "![pic " + Word() + "](g" + Token() + ".png)";
         case 21: return random_(2) ? "![](gray.jpg \"" + Token() + "\")" : "![](g" + Token() + ".png)";
         case 22: return "***" + Word() + "***";
-        case 23: return "[w]";
+        case 23: return !obsidian_ ? std::string("[w]") : random_(2) ? std::string("[[note]]") : "[[" + Token() + "|" + Word() + "]]";
         case 24: return obsidian_ ? "==hi==" : "_" + Word() + "_";
         default: return "\\[" + Word();
         }
