@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Table layouts from the OpenType specification 1.9 (head, hhea, hmtx, maxp, OS/2, post, name,
-// cmap formats 4 and 12, the table directory and the collection header).
+// cmap formats 0, 4, 6 and 12, the table directory and the collection header).
 #include "text/sfnt.h"
 
 #include <algorithm>
@@ -482,8 +482,8 @@ uint16_t FontFace::AdvanceWidth(uint16_t glyph) const {
     return U16(data_ + hmtx_.offset + 4 * index);
 }
 
-bool FontFace::GlyphPath(uint16_t glyph, gfx::Path& out) const {
-    return GlyphOutline(*this, glyph, out);
+bool FontFace::GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget) const {
+    return GlyphOutline(*this, glyph, out, budget);
 }
 
 gfx::Matrix FontFace::UnitsToEm(uint16_t) const {

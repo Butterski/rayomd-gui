@@ -25,8 +25,9 @@ public:
     Type1Outlines(const Type1Outlines&) = delete;
     Type1Outlines& operator=(const Type1Outlines&) = delete;
 
-    // Reads the program in `data`, which must stay while this is used; once. False when it has no glyphs.
-    bool Open(std::string_view data);
+    // Reads the program in `data`, which must stay while this is used; once. False when it has no glyphs or `work`
+    // ran out.
+    bool Open(std::string_view data, PageWork& work);
 
     // Glyphs are numbered from 1 on in the order of the program; 0 is none.
     uint16_t GlyphCount() const { return static_cast<uint16_t>(glyphs_.size()); }
@@ -41,7 +42,7 @@ public:
     }
 
     uint32_t SourceId() const override { return id_; }
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override;
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget = nullptr) const override;
     gfx::Matrix UnitsToEm(uint16_t) const override { return matrix_; }
 
 private:

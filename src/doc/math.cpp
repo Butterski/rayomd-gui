@@ -61,7 +61,7 @@ class MathFace final : public text::GlyphSource {
 public:
     MathFace(int face, const MathGlyphLook& look) : face_(face), look_(look), id_(text::NewGlyphSourceId()) {}
     uint32_t SourceId() const override { return id_; }
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override {
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* = nullptr) const override {
         out.Clear();
         gfx::Path path;
         PathSink sink(path);
@@ -85,7 +85,7 @@ class ShapeFace final : public text::GlyphSource {
 public:
     ShapeFace() : id_(text::NewGlyphSourceId()) {}
     uint32_t SourceId() const override { return id_; }
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override {
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* = nullptr) const override {
         std::lock_guard<std::mutex> lock(mutex_);
         out.Clear();
         if (glyph >= shapes_.size()) return false;

@@ -3,6 +3,9 @@
 
 #include "pdf/filters.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace rgui::pdf {
 namespace {
 
@@ -32,7 +35,9 @@ std::shared_ptr<const std::string> ReadFontStream(const PdfFile& file, const Pdf
         what = "font:" + reason;
         return nullptr;
     }
-    if (decoded.data.owner) return decoded.data.owner;
+    // Kept for as long as the font: without the room a decoder's string grew ahead.
+    const std::shared_ptr<const std::string>& own = decoded.data.owner;
+    if (own && own->capacity() - own->size() <= own->size() / 8) return own;
     if (!work.Decode(decoded.data.bytes.size())) {
         what = "font:budget";
         return nullptr;
@@ -48,7 +53,7 @@ double FontProgram::Advance(uint16_t glyph) const {
 }
 
 std::string_view NameOf(const PdfFile& file, const PdfValue& font) {
-    std::string_view name = file.Get(font, "BaseFont").Name();
+    std::string_view name = file.Get(font, "BaseFont").Name().substr(0, kMaxName);
     if (name.size() > 7 && name[6] == '+') name.remove_prefix(7);
     return name;
 }
@@ -62,7 +67,11 @@ const PdfValue& ProgramStream(const PdfFile& file, const PdfValue& descriptor) {
 }
 
 std::shared_ptr<const FontProgram> ReadFontProgram(const PdfFile& file, const PdfValue& stream, PageWork& work,
-                                                   std::string& what) {
+                                                   std::string& what, FontCache* cache) {
+    const PdfHash key = cache ? file.ValueHash(stream) : PdfHash();
+    if (cache) {
+        if (auto found = cache->FindProgram(key)) return found;
+    }
     auto program = std::make_shared<FontProgram>();
     program->bytes = ReadFontStream(file, stream, work, what);
     if (!program->bytes) return nullptr;
@@ -79,26 +88,29 @@ std::shared_ptr<const FontProgram> ReadFontProgram(const PdfFile& file, const Pd
         program->kind = FontProgram::Kind::Cff;
         open = program->cff.Open(data, bytes.size());
     } else {
-        // Deciphered a byte at a time.
-        constexpr uint64_t kByteUnits = 4;
         program->kind = FontProgram::Kind::Type1;
-        open = work.Decode(bytes.size() * kByteUnits) && program->type1.Open(bytes);
+        open = program->type1.Open(bytes, work);
     }
-    if (open) return program;
+    if (open) {
+        if (cache) cache->KeepProgram(key, program);
+        return program;
+    }
     what = work.Stopped() ? "font:budget" : "font:unreadable";
     return nullptr;
 }
 
 std::shared_ptr<const PdfFont> LoadFont(const PdfFile& file, const PdfValue& font, const text::FontIndex* index,
-                                        PageWork& work) {
+                                        PageWork& work, FontCache* cache) {
     // The tables of a font and the search for a face, whatever its program costs.
-    constexpr uint64_t kFontUnits = 20000;
+    constexpr uint64_t kFontUnits = 100000;
     if (!work.Decode(kFontUnits)) return UnsupportedFont("font:budget");
     const PdfValue& dict = file.Resolve(font);
     if (!dict.IsDict()) return UnsupportedFont("font:missing");
     const std::string_view subtype = file.Get(dict, "Subtype").Name();
-    if (subtype == "Type0") return LoadCompositeFont(file, dict, index, work);
-    if (subtype == "Type1" || subtype == "MMType1" || subtype == "TrueType") return LoadSimpleFont(file, dict, index, work);
+    if (subtype == "Type0") return LoadCompositeFont(file, dict, index, work, cache);
+    if (subtype == "Type1" || subtype == "MMType1" || subtype == "TrueType") {
+        return LoadSimpleFont(file, dict, index, work, cache);
+    }
     if (subtype == "Type3") return LoadType3Font(file, dict, font, work);
     return UnsupportedFont("font:" + std::string(subtype.empty() ? std::string_view("?") : subtype));
 }
@@ -110,10 +122,28 @@ std::shared_ptr<const PdfFont> FontCache::Load(const PdfFile& file, const PdfVal
     PdfHash key = file.ValueHash(entry);
     key.hi ^= static_cast<uint64_t>(reinterpret_cast<uintptr_t>(index)) * 0x9E3779B97F4A7C15ull;
     if (auto found = cache_.Find(key)) return found;
-    std::shared_ptr<const PdfFont> font = LoadFont(file, entry, index, work);
+    std::shared_ptr<const PdfFont> font = LoadFont(file, entry, index, work, this);
     if (font->Type3() || work.Stopped()) return font;
     const size_t bytes = font->Bytes();
     return cache_.Insert(key, std::move(font), bytes);
+}
+
+std::shared_ptr<const FontProgram> FontCache::FindProgram(const PdfHash& key) {
+    std::lock_guard<std::mutex> lock(programsMutex_);
+    const auto found = programs_.find(key);
+    return found != programs_.end() ? found->second.lock() : nullptr;
+}
+
+void FontCache::KeepProgram(const PdfHash& key, const std::shared_ptr<const FontProgram>& program) {
+    std::lock_guard<std::mutex> lock(programsMutex_);
+    // What fonts no longer hold goes once it may be half of all.
+    if (programs_.size() >= 2 * alive_) {
+        for (auto it = programs_.begin(); it != programs_.end();) {
+            it = it->second.expired() ? programs_.erase(it) : std::next(it);
+        }
+        alive_ = std::max<size_t>(programs_.size(), 64);
+    }
+    programs_[key] = program;
 }
 
 FontCache& SharedFontCache() {

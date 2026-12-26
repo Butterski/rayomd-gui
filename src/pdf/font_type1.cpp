@@ -12,7 +12,6 @@ namespace {
 
 constexpr int kMaxStack = 48;
 constexpr int kMaxSubrDepth = 10;
-constexpr uint32_t kMaxOperators = 65536;
 constexpr size_t kMaxGlyphs = 65535;
 
 // The cipher of eexec and of charstrings (section 7.1), a byte at a time.
@@ -82,10 +81,13 @@ bool ReadCharstring(std::string_view text, size_t& at, int count, uint32_t& inde
 class Type1Interpreter {
 public:
     // Without `out` only the advance.
-    Type1Interpreter(const Type1Outlines& font, gfx::Path* out) : font_(font), out_(out) {}
+    Type1Interpreter(const Type1Outlines& font, gfx::Path* out, gfx::WorkBudget* budget)
+        : font_(font), out_(out), budget_(budget) {}
 
     // False for a malformed glyph.
-    bool Run(uint16_t glyph) { return glyph != 0 && glyph < font_.glyphs_.size() && Execute(font_.glyphs_[glyph].code, 0) && ended_; }
+    bool Run(uint16_t glyph) {
+        return glyph != 0 && glyph < font_.glyphs_.size() && Execute(font_.glyphs_[glyph].code, 0) && ended_;
+    }
     double Width() const { return width_; }
 
 private:
@@ -112,6 +114,7 @@ private:
         if (!part_) {
             bearing_ = x;
             width_ = width;
+            ended_ = out_ == nullptr;  // that was all there is to find
         }
     }
     void Move(double dx, double dy) {
@@ -151,6 +154,8 @@ private:
 
     const Type1Outlines& font_;
     gfx::Path* out_;
+    gfx::WorkBudget* budget_;
+    size_t left_ = text::kMaxGlyphBytes;
     double stack_[kMaxStack];
     int count_ = 0;
     double results_[kMaxStack];  // of an OtherSubr, for pop, the last on top
@@ -160,7 +165,6 @@ private:
     double bearing_ = 0, width_ = 0;    // of the glyph itself
     Point flexPoints_[7];
     int flexCount_ = 0;
-    uint32_t operators_ = 0;
     bool flex_ = false;
     bool open_ = false;
     bool part_ = false;
@@ -169,7 +173,8 @@ private:
 
 // A charstring or a subroutine of it, up to its return or the glyph's end.
 bool Type1Interpreter::Execute(std::string_view code, int depth) {
-    if (depth > kMaxSubrDepth) return false;
+    if (depth > kMaxSubrDepth || code.size() > left_ || !text::PayGlyphBytes(budget_, code.size())) return false;
+    left_ -= code.size();
     size_t at = 0;
     Cipher cipher(Cipher::kCharstring);
     const auto next = [&] {
@@ -196,7 +201,6 @@ bool Type1Interpreter::Execute(std::string_view code, int depth) {
             if (!Push(value)) return false;
             continue;
         }
-        if (++operators_ > kMaxOperators) return false;
         const double* v = nullptr;
         switch (b0) {
         case 1:   // hstem
@@ -244,6 +248,7 @@ bool Type1Interpreter::Execute(std::string_view code, int depth) {
         case 13:  // hsbw
             if (!(v = Take(2))) return false;
             Bearing(v[0], 0, v[1]);
+            if (ended_) return true;
             break;
         case 14:  // endchar
             Close();
@@ -355,7 +360,10 @@ bool Type1Interpreter::Accented() {
     return true;
 }
 
-bool Type1Outlines::Open(std::string_view data) {
+bool Type1Outlines::Open(std::string_view data, PageWork& work) {
+    // Deciphering a byte and finding the charstrings in what comes out.
+    constexpr uint64_t kByteUnits = 8;
+    if (!work.Decode(data.size() * kByteUnits)) return false;
     // The clear text ends with "eexec"; the encrypted bytes follow, in hexadecimal or as they are.
     std::string_view clear;
     Cipher cipher(Cipher::kEexec);
@@ -392,10 +400,10 @@ bool Type1Outlines::Open(std::string_view data) {
     if (glyphs_.size() < 2) return false;
     CodeNames names;
     for (size_t code = 0; code < 256; code++) names[code] = NameIn(BaseEncoding::Standard, static_cast<uint8_t>(code));
-    NameMatcher wanted(names, standard_);
+    NameMatcher wanted(names, standard_, work);
     for (uint16_t glyph = 1; glyph < glyphs_.size() && wanted.Wanting(); glyph++) wanted.Offer(glyphs_[glyph].name, glyph);
     id_ = text::NewGlyphSourceId();
-    return true;
+    return !work.Stopped();
 }
 
 // /FontMatrix [a b c d e f], and /Encoding: StandardEncoding or "dup code /name put" for each code.
@@ -421,7 +429,9 @@ void Type1Outlines::ReadClearText(std::string_view text) {
     cursor.pos = at + kEncoding.size();
     syntax::SkipSpace(cursor);
     if (syntax::ReadToken(cursor) == "StandardEncoding") {
-        for (size_t code = 0; code < 256; code++) encoding_[code] = NameIn(BaseEncoding::Standard, static_cast<uint8_t>(code)).text;
+        for (size_t code = 0; code < 256; code++) {
+            encoding_[code] = NameIn(BaseEncoding::Standard, static_cast<uint8_t>(code)).text;
+        }
         return;
     }
     // The last number and the name after it, until "put" takes them; "def" ends the array.
@@ -457,7 +467,9 @@ void Type1Outlines::ReadPrivate() {
         cursor.pos = at + 6;
         syntax::SkipSpace(cursor);
         PdfValue value;
-        if (syntax::ParseNumber(syntax::ReadToken(cursor), value)) skip_ = static_cast<int>(std::clamp<int64_t>(value.Int(4), -1, 64));
+        if (syntax::ParseNumber(syntax::ReadToken(cursor), value)) {
+            skip_ = static_cast<int>(std::clamp<int64_t>(value.Int(4), -1, 64));
+        }
     }
     const size_t chars = text.find("/CharStrings");
     if (chars == std::string_view::npos) return;
@@ -484,15 +496,15 @@ void Type1Outlines::ReadPrivate() {
     }
 }
 
-bool Type1Outlines::GlyphPath(uint16_t glyph, gfx::Path& out) const {
+bool Type1Outlines::GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget) const {
     out.Clear();
-    if (Type1Interpreter(*this, &out).Run(glyph)) return true;
+    if (Type1Interpreter(*this, &out, budget).Run(glyph)) return true;
     out.Clear();
     return false;
 }
 
 bool Type1Outlines::Advance(uint16_t glyph, double& width) const {
-    Type1Interpreter interpreter(*this, nullptr);
+    Type1Interpreter interpreter(*this, nullptr, nullptr);
     if (!interpreter.Run(glyph)) return false;
     width = interpreter.Width();
     return true;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "pdf/encodings.h"
 
+#include "text/cff_outlines.h"
+
 #include <algorithm>
 #include <iterator>
 
@@ -25,9 +27,6 @@ bool HexCodePoint(std::string_view digits, uint32_t& out) {
     return !digits.empty() && out <= 0x10FFFF && (out < 0xD800 || out > 0xDFFF);
 }
 
-// The longest a PostScript name may be.
-constexpr size_t kMaxName = 127;
-
 size_t Slot(std::string_view name) {
     uint32_t hash = 0;
     for (const char c : name) hash = hash * 31 + static_cast<uint8_t>(c);
@@ -36,7 +35,8 @@ size_t Slot(std::string_view name) {
 
 } // namespace
 
-NameMatcher::NameMatcher(const CodeNames& names, uint16_t (&glyphs)[256]) : names_(names), glyphs_(glyphs) {
+NameMatcher::NameMatcher(const CodeNames& names, uint16_t (&glyphs)[256], PageWork& work)
+    : names_(names), glyphs_(glyphs), work_(work) {
     std::fill(std::begin(first_), std::end(first_), kEnd);
     for (uint16_t code = 0; code < 256; code++) {
         if (glyphs[code] != 0 || names[code].text.empty() || names[code].text.size() > kMaxName) continue;
@@ -48,9 +48,16 @@ NameMatcher::NameMatcher(const CodeNames& names, uint16_t (&glyphs)[256]) : name
 }
 
 void NameMatcher::Offer(std::string_view name, uint16_t glyph) {
+    // What comparing two names of one length takes.
+    constexpr uint64_t kCompareUnits = 8;
     if (name.empty() || name.size() > kMaxName) return;
     for (uint16_t code = first_[Slot(name)]; code != kEnd; code = next_[code]) {
-        if (glyphs_[code] != 0 || names_[code].text != name) continue;
+        if (glyphs_[code] != 0 || names_[code].text.size() != name.size()) continue;
+        if (!work_.Decode(kCompareUnits)) {
+            left_ = 0;
+            return;
+        }
+        if (names_[code].text != name) continue;
         glyphs_[code] = glyph;
         left_--;
     }
@@ -78,8 +85,8 @@ GlyphName MacGlyphName(uint16_t index) {
 }
 
 GlyphName CffStandardString(uint16_t sid) {
-    static_assert(std::size(kCffStandardStrings) == kCffStandardStringCount);
-    return sid < kCffStandardStringCount ? NameAt(kCffStandardStrings[sid]) : GlyphName();
+    static_assert(std::size(kCffStandardStrings) == text::kCffStandardStringCount);
+    return sid < text::kCffStandardStringCount ? NameAt(kCffStandardStrings[sid]) : GlyphName();
 }
 
 uint32_t CodePointOf(const GlyphName& name) {
@@ -108,7 +115,8 @@ void StandardWidths(StandardFont font, const CodeNames& names, double (&widths)[
     uint16_t widthOf[kNameCount] = {};
     if (font == StandardFont::Symbol || font == StandardFont::ZapfDingbats) {
         const bool symbol = font == StandardFont::Symbol;
-        const uint16_t* const encoding = kEncodings[static_cast<size_t>(symbol ? BaseEncoding::Symbol : BaseEncoding::ZapfDingbats)];
+        const BaseEncoding own = symbol ? BaseEncoding::Symbol : BaseEncoding::ZapfDingbats;
+        const uint16_t* const encoding = kEncodings[static_cast<size_t>(own)];
         for (size_t code = 0; code < 256; code++) widthOf[encoding[code]] = (symbol ? kSymbolWidths : kDingbatsWidths)[code];
     } else {
         const uint16_t* const column = kTextWidths[static_cast<size_t>(font)];

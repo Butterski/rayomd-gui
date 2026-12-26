@@ -122,7 +122,7 @@ public:
 
     uint32_t SourceId() const override { return id_; }
     // The outline in font units, y up (see GlyphOutline).
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override;
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget = nullptr) const override;
     gfx::Matrix UnitsToEm(uint16_t) const override;
 
 private:
@@ -156,6 +156,6 @@ private:
 // transforms, nested at most 8 deep (point-matched components are skipped). CFF: the
 // charstring through the FontMatrix, scaled by unitsPerEm. An empty glyph is an empty path
 // and true; a malformed one false, with `out` empty.
-bool GlyphOutline(const FontFace& face, uint16_t glyph, gfx::Path& out);
+bool GlyphOutline(const FontFace& face, uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget = nullptr);
 
 } // namespace rgui::text

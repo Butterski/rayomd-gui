@@ -57,7 +57,10 @@ def main():
            f"//   (version 2.01, SHA-256 {hashlib.sha256(raw).hexdigest()})", "//"]
     out += tables[begin:end]
     out += ["", f"constexpr uint8_t kCp932Rows[{len(index)}] = {{", rows(index), "};", "",
-            f"constexpr uint16_t kCp932[{len(leads)}][{TRAILS}] = {{", *(f"    {{\n{rows(f'0x{point:X}' for point in row)}\n    }}," for row in table), "};"]
+            f"constexpr uint16_t kCp932[{len(leads)}][{TRAILS}] = {{"]
+    for row in table:
+        out += ["    {", rows(f"0x{point:X}" for point in row), "    },"]
+    out += ["};"]
     (ROOT / "src" / "pdf" / "cp932.inc").write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
     print(f"{len(leads)} rows, {2 * len(table) * TRAILS} bytes")
 

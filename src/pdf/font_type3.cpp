@@ -54,12 +54,12 @@ void StreamFont::Read(const PdfFile& file, const PdfValue& dict, const PdfValue&
     if (const PdfValue& resources = file.Get(dict, "Resources"); resources.IsDict()) data_.resources = &resources;
 
     SimpleEncoding encoding;
-    ReadEncoding(file, dict, nullptr, encoding);
+    ReadEncoding(file, dict, nullptr, work, encoding);
     const auto procs = file.Get(dict, "CharProcs").Entries();
     const uint16_t count = static_cast<uint16_t>(std::min<size_t>(procs.size(), 0xFFFE));
     if (!work.Decode(count * kNameUnits)) return;
     uint16_t numbers[256] = {};
-    NameMatcher wanted(encoding.names, numbers);
+    NameMatcher wanted(encoding.names, numbers, work);
     for (uint16_t i = 0; i < count && wanted.Wanting(); i++) wanted.Offer(procs[i].key, static_cast<uint16_t>(i + 1));
     for (size_t code = 0; code < 256; code++) {
         if (numbers[code] != 0) data_.procs[code] = &procs[numbers[code] - 1u].value;
@@ -68,7 +68,8 @@ void StreamFont::Read(const PdfFile& file, const PdfValue& dict, const PdfValue&
 
 } // namespace
 
-std::shared_ptr<const PdfFont> LoadType3Font(const PdfFile& file, const PdfValue& dict, const PdfValue& entry, PageWork& work) {
+std::shared_ptr<const PdfFont> LoadType3Font(const PdfFile& file, const PdfValue& dict, const PdfValue& entry,
+                                             PageWork& work) {
     auto font = std::make_shared<StreamFont>();
     font->Read(file, dict, entry, work);
     return font;

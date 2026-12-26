@@ -61,11 +61,14 @@ const text::FontFace* OpenWindowsStandardFace(const FontStyle& style) {
 
 // The families that stand in for one, the best first.
 constexpr const char* kSans[] = {"Liberation Sans", "Arimo", "Nimbus Sans", "DejaVu Sans", "Arial", "Noto Sans"};
-constexpr const char* kSerif[] = {"Liberation Serif", "Tinos", "Nimbus Roman", "DejaVu Serif", "Times New Roman", "Noto Serif"};
-constexpr const char* kMono[] = {"Liberation Mono", "Cousine", "Nimbus Mono PS", "DejaVu Sans Mono", "Courier New", "Noto Sans Mono"};
-constexpr const char* kSymbol[] = {"Standard Symbols PS", "Liberation Serif", "Times New Roman", "DejaVu Serif", "DejaVu Sans",
-                                   "Segoe UI Symbol"};
-constexpr const char* kDingbats[] = {"D050000L", "DejaVu Sans", "Noto Sans Symbols2", "Noto Sans Symbols", "Segoe UI Symbol"};
+constexpr const char* kSerif[] = {"Liberation Serif", "Tinos", "Nimbus Roman", "DejaVu Serif", "Times New Roman",
+                                  "Noto Serif"};
+constexpr const char* kMono[] = {"Liberation Mono", "Cousine", "Nimbus Mono PS", "DejaVu Sans Mono", "Courier New",
+                                 "Noto Sans Mono"};
+constexpr const char* kSymbol[] = {"Standard Symbols PS", "Liberation Serif", "Times New Roman", "DejaVu Serif",
+                                   "DejaVu Sans", "Segoe UI Symbol"};
+constexpr const char* kDingbats[] = {"D050000L", "DejaVu Sans", "Noto Sans Symbols2", "Noto Sans Symbols",
+                                     "Segoe UI Symbol"};
 
 // Those for the characters of an ordering, with serifs and without.
 constexpr struct {
@@ -184,7 +187,8 @@ constexpr double kSlant = 0.2126;
 float StretchFor(double natural, double width) {
     constexpr double kClose = 0.02, kNarrowest = 0.5, kWidest = 1.5;
     const double stretch = natural > 0 && width > 0 ? width / natural : 1;
-    return stretch > 1 - kClose && stretch < 1 + kClose ? 1.0f : static_cast<float>(std::clamp(stretch, kNarrowest, kWidest));
+    if (stretch > 1 - kClose && stretch < 1 + kClose) return 1;
+    return static_cast<float>(std::clamp(stretch, kNarrowest, kWidest));
 }
 
 // The advance of a glyph in thousandths of an em.
@@ -250,7 +254,8 @@ FontStyle StyleOf(std::string_view name, int64_t flags) {
         style.standard = false;
         if (HasAny(stem, {"courier", "mono", "consol", "typewriter"})) style.family = Family::Mono;
         else if (HasAny(stem, {"sans", "gothic", "arial", "helvetica"})) style.family = Family::Sans;
-        else if (HasAny(stem, {"times", "serif", "roman", "georgia", "garamond", "palatino", "cambria"})) style.family = Family::Serif;
+        else if (HasAny(stem, {"times", "serif", "roman", "georgia", "garamond", "palatino", "cambria"}))
+            style.family = Family::Serif;
         else if (flags & kFixedPitch) style.family = Family::Mono;
         else if (flags & kSerifs) style.family = Family::Serif;
     }
@@ -269,10 +274,10 @@ StandardFont MetricsOf(const FontStyle& style) {
     return style.bold ? StandardFont::TimesBold : StandardFont::TimesRoman;
 }
 
-bool SubstituteOutlines::GlyphPath(uint16_t glyph, gfx::Path& out) const {
-    if (glyph < std::size(letters_) && letters_[glyph].face) return letters_[glyph].face->GlyphPath(letters_[glyph].glyph, out);
+bool SubstituteOutlines::GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget) const {
     out.Clear();
-    return false;
+    const Letter letter = glyph < std::size(letters_) ? letters_[glyph] : Letter();
+    return letter.face && letter.face->GlyphPath(letter.glyph, out, budget);
 }
 
 gfx::Matrix SubstituteOutlines::UnitsToEm(uint16_t glyph) const {
@@ -282,7 +287,7 @@ gfx::Matrix SubstituteOutlines::UnitsToEm(uint16_t glyph) const {
 }
 
 bool Substitution::Find(const FontStyle& style, std::string_view name, const text::FontIndex* index, const CodeNames& names,
-                        double (&widths)[256]) {
+                        const double (&usual)[256], double (&widths)[256]) {
     if (!index) return false;
     uint32_t codePoints[256];
     size_t missing = 0;
@@ -306,7 +311,7 @@ bool Substitution::Find(const FontStyle& style, std::string_view name, const tex
             shape = shape || &face != first;
             const double natural = NaturalWidth(face, letter.glyph);
             if (widths[code] < 0) widths[code] = natural;
-            letter.stretch = StretchFor(natural, widths[code]);
+            if (widths[code] != usual[code]) letter.stretch = StretchFor(natural, widths[code]);
             shape = shape || letter.stretch != 1;
         }
         return oneFace || missing == 0;

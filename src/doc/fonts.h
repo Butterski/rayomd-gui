@@ -36,7 +36,7 @@ inline uint32_t CharacterAt(std::string_view text, size_t at, size_t& length) {
 class Face final : public text::GlyphSource {
 public:
     uint32_t SourceId() const override { return id_; }
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override;
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget = nullptr) const override;
     gfx::Matrix UnitsToEm(uint16_t glyph) const override;
 
     // A line of CSS's normal height: hhea's ascent, descent (positive) and gap.

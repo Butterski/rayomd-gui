@@ -56,10 +56,14 @@ inline std::string CmapTable(const std::vector<Cmap>& maps) {
                 for (const auto& [c, glyph] : map.glyphs) found = static_cast<int>(c) == code ? glyph : found;
                 glyphs += Be16(found);
             }
-            body += Be16(6) + Be16(static_cast<int>(10 + glyphs.size())) + Be16(0) + Be16(first) + Be16(last - first + 1) + glyphs;
+            body += Be16(6) + Be16(static_cast<int>(10 + glyphs.size())) + Be16(0) + Be16(first) +
+                Be16(last - first + 1) + glyphs;
         } else if (map.format == 12) {
-            body += Be16(12) + Be16(0) + Be32(static_cast<uint32_t>(16 + 12 * count)) + Be32(0) + Be32(static_cast<uint32_t>(count));
-            for (const auto& [code, glyph] : map.glyphs) body += Be32(code) + Be32(code) + Be32(static_cast<uint32_t>(glyph));
+            body += Be16(12) + Be16(0) + Be32(static_cast<uint32_t>(16 + 12 * count)) + Be32(0) +
+                Be32(static_cast<uint32_t>(count));
+            for (const auto& [code, glyph] : map.glyphs) {
+                body += Be32(code) + Be32(code) + Be32(static_cast<uint32_t>(glyph));
+            }
         } else {
             // A segment a code, and the last one that the format asks for.
             std::string ends, starts, deltas, offsets;
@@ -70,7 +74,8 @@ inline std::string CmapTable(const std::vector<Cmap>& maps) {
                 offsets += Be16(0);
             }
             const int segments = count + 1;
-            body += Be16(4) + Be16(16 + 8 * segments) + Be16(0) + Be16(2 * segments) + std::string(6, '\0') + ends + Be16(0xFFFF) +
+            body += Be16(4) + Be16(16 + 8 * segments) + Be16(0) + Be16(2 * segments) + std::string(6, '\0') + ends +
+                Be16(0xFFFF) +
                     Be16(0) + starts + Be16(0xFFFF) + deltas + Be16(1) + offsets + Be16(0);
         }
     }
@@ -88,7 +93,8 @@ inline std::string TrueType(int glyphs, const std::vector<Cmap>& maps, const std
         loca += Be32(static_cast<uint32_t>(glyf.size()));
         hmtx += Be16(width) + Be16(0);
         if (i == 0) continue;
-        glyf += Be16(1) + Be16(0) + Be16(0) + Be16(width) + Be16(700) + Be16(3) + Be16(0) + std::string(4, '\1') + Be16(0) + Be16(0) +
+        glyf += Be16(1) + Be16(0) + Be16(0) + Be16(width) + Be16(700) + Be16(3) + Be16(0) + std::string(4, '\1') +
+            Be16(0) + Be16(0) +
                 Be16(width) + Be16(0) + Be16(0) + Be16(700) + Be16(0) + Be16(-700);
     }
     loca += Be32(static_cast<uint32_t>(glyf.size()));
@@ -96,7 +102,8 @@ inline std::string TrueType(int glyphs, const std::vector<Cmap>& maps, const std
                                                               {"hmtx", hmtx}, {"loca", loca}, {"maxp", maxp}};
     if (!maps.empty()) tables.push_back({"cmap", CmapTable(maps)});
     if (!names.empty()) {
-        std::string post = Be32(0x00020000) + std::string(28, '\0') + Be16(static_cast<int>(names.size()) + 1) + Be16(0), strings;
+        std::string post = Be32(0x00020000) + std::string(28, '\0') + Be16(static_cast<int>(names.size()) + 1) + Be16(0),
+            strings;
         for (size_t i = 0; i < names.size(); i++) {
             post += Be16(258 + static_cast<int>(i));
             strings += static_cast<char>(names[i].size()) + names[i];
@@ -164,7 +171,8 @@ inline std::string Type1(Type1Form form = Type1Form::Binary) {
         return Charstring({0, width, kHsbw, 0, 0, kMove, width, kH, 700, kV, -width, kH, kClose, kEnd});
     };
     std::vector<int> flex = {0, 250, kHsbw, 0, 0, kMove, 0, 1, kOther};
-    for (const auto& [dx, dy] : {std::pair(100, 0), std::pair(-70, 0), std::pair(20, 100), std::pair(50, 0), std::pair(50, 0),
+    for (const auto& [dx, dy] : {std::pair(100, 0), std::pair(-70, 0), std::pair(20, 100), std::pair(50, 0),
+         std::pair(50, 0),
                                  std::pair(20, -100), std::pair(30, 0)}) {
         for (const int v : {dx, dy, kMove, 0, 2, kOther}) flex.push_back(v);
     }
@@ -174,14 +182,18 @@ inline std::string Type1(Type1Form form = Type1Form::Binary) {
         return head + " " + std::to_string(bytes.size()) + " RD " + bytes + tail;
     };
     const std::string hidden =
-        "dup /Private 8 dict dup begin /RD {string currentfile exch readstring pop} executeonly def /lenIV 4 def\n/Subrs 2 array\n" +
-        item("dup 0", Charstring({300, kH, 700, kV, kReturn}), " NP\n") + item("dup 1", Charstring({0, 300, kHsbw, kReturn}), " NP\n") +
+        "dup /Private 8 dict dup begin /RD {string currentfile exch readstring pop} executeonly def /lenIV 4 "
+        "def\n/Subrs 2 array\n" +
+        item("dup 0", Charstring({300, kH, 700, kV, kReturn}), " NP\n") +
+            item("dup 1", Charstring({0, 300, kHsbw, kReturn}), " NP\n") +
         "ND\n2 index /CharStrings 6 dict dup begin\n" + item("/.notdef", Charstring({0, 0, kHsbw, kEnd}), " ND\n") +
         item("/foo", Charstring({1, kCall, 0, 0, kMove, 0, kCall, -300, kH, kClose, kEnd}), " ND\n") +
         item("/bar", Charstring({50, 100, kHsbw, 10, 300, 800, 65, 194, kSeac}), " ND\n") + item("/A", box(100), " ND\n") +
-        item("/acute", box(200), " ND\n") + item("/flex", Charstring(flex), " ND\n") + "end end readonly put mark currentfile closefile\n";
+        item("/acute", box(200), " ND\n") + item("/flex", Charstring(flex), " ND\n") +
+            "end end readonly put mark currentfile closefile\n";
     const std::string clear = "%!FontType1-1.0: Boxes\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding 256 array\n"
-                              "0 1 255 {1 index exch /.notdef put} for\ndup 1 /foo put\ndup 2 /bar put\ndup 3 /flex put\ndup 65 /A put\n"
+                              "0 1 255 {1 index exch /.notdef put} for\ndup 1 /foo put\ndup 2 /bar put\ndup 3 /flex "
+                              "put\ndup 65 /A put\n"
                               "readonly def\ncurrentfile eexec\n";
     const std::string secret = Encrypted(hidden, 55665);
     const std::string zeros = "\n" + std::string(64, '0') + "\ncleartomark\n";
@@ -189,7 +201,8 @@ inline std::string Type1(Type1Form form = Type1Form::Binary) {
     if (form == Type1Form::Hex) {
         std::string hex;
         for (const char c : secret) {
-            for (const int digit : {static_cast<uint8_t>(c) >> 4, static_cast<uint8_t>(c) & 15}) hex += "0123456789abcdef"[digit];
+            hex += "0123456789abcdef"[static_cast<uint8_t>(c) >> 4];
+            hex += "0123456789abcdef"[static_cast<uint8_t>(c) & 15];
             if (hex.size() % 65 == 64) hex += '\n';
         }
         return clear + hex + zeros;
@@ -198,7 +211,45 @@ inline std::string Type1(Type1Form form = Type1Form::Binary) {
         const std::string length = Be32(static_cast<uint32_t>(bytes.size()));
         return std::string("\x80") + type + std::string(length.rbegin(), length.rend()) + bytes;
     };
-    return segment('\1', clear) + segment('\2', secret.substr(0, 100)) + segment('\2', secret.substr(100)) + segment('\1', zeros) + "\x80\3";
+    return segment('\1', clear) + segment('\2', secret.substr(0, 100)) + segment('\2', secret.substr(100)) +
+        segment('\1', zeros) + "\x80\3";
+}
+
+// A Type 1 program whose code 1 shows a glyph of this charstring; `skip` random bytes before each, -1: they are
+// not enciphered.
+inline std::string Type1Of(const std::vector<int>& glyph, const std::vector<std::vector<int>>& subrs, int skip) {
+    const auto item = [&](const std::string& head, const std::vector<int>& items) {
+        const std::string code = Charstring(items), bytes = skip < 0 ? code : Encrypted(code, 4330, skip);
+        return head + " " + std::to_string(bytes.size()) + " RD " + bytes + " NP\n";
+    };
+    std::string hidden = "/lenIV " + std::to_string(skip) + " def /Subrs " + std::to_string(subrs.size()) + " array\n";
+    for (size_t i = 0; i < subrs.size(); i++) hidden += item("dup " + std::to_string(i), subrs[i]);
+    hidden += "/CharStrings 1 dict dup begin\n" + item("/g", glyph) + "end\n";
+    return "%!\n/Encoding 256 array\ndup 1 /g put\nreadonly def\neexec\n" + Encrypted(hidden, 55665);
+}
+
+// A CFF INDEX.
+inline std::string CffIndex(const std::vector<std::string>& items) {
+    std::string out = Be16(static_cast<int>(items.size())), body;
+    if (items.empty()) return out;
+    out += '\4';
+    for (const std::string& item : items) {
+        out += Be32(static_cast<uint32_t>(body.size() + 1));
+        body += item;
+    }
+    return out + Be32(static_cast<uint32_t>(body.size() + 1)) + body;
+}
+
+// A bare CFF whose `glyphs`, the first of them .notdef, call subroutines: glyph i is the standard string i
+// (1 space, 2 exclam ...), so code 31 + i of the Standard encoding.
+inline std::string CffOfSubroutines(const std::vector<std::string>& glyphs, const std::vector<std::string>& global,
+                                    const std::vector<std::string>& local) {
+    const auto number = [](size_t v) { return "\x1D" + Be32(static_cast<uint32_t>(v)); };
+    const std::string charstrings = CffIndex(glyphs), privateDict = number(6) + "\x13";
+    const std::string start = std::string("\1\0\4\4", 4) + CffIndex({"X"}), after = CffIndex({}) + CffIndex(global);
+    const size_t at = start.size() + CffIndex({std::string(17, ' ')}).size() + after.size();
+    const std::string top = number(at) + "\x11" + number(privateDict.size()) + number(at + charstrings.size()) + "\x12";
+    return start + CffIndex({top}) + after + charstrings + privateDict + CffIndex(local);
 }
 
 } // namespace rgui::fonttest

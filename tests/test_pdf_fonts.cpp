@@ -48,7 +48,8 @@ struct Loaded {
         rgui::gfx::Path path;
         const PdfGlyph glyph = Of(code);
         if (!glyph.shown || !font->Source()->GlyphPath(glyph.glyph, path)) return {};
-        return path.Transformed(font->Source()->UnitsToEm(glyph.glyph).Multiply(rgui::gfx::Matrix::Scale(1000, 1000))).Bounds();
+        return path.Transformed(font->Source()->UnitsToEm(glyph.glyph).Multiply(
+            rgui::gfx::Matrix::Scale(1000, 1000))).Bounds();
     }
 };
 
@@ -57,7 +58,8 @@ Loaded Load(const std::string& entries, const std::string& descriptor = "", cons
             const rgui::text::FontIndex* index = nullptr, PageWork* work = nullptr) {
     Loaded out;
     out.file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100,
-                                      {"<< /Type /Font " + entries + (descriptor.empty() ? "" : " /FontDescriptor 6 0 R") + " >>",
+                                      {"<< /Type /Font " + entries + 
+                                           (descriptor.empty() ? "" : " /FontDescriptor 6 0 R") + " >>",
                                        "<< " + descriptor + " >>", Stream(program)}),
                               nullptr);
     CHECK(out.file != nullptr);
@@ -68,7 +70,8 @@ Loaded Load(const std::string& entries, const std::string& descriptor = "", cons
     return out;
 }
 
-Loaded TrueType(const std::vector<Cmap>& maps, const std::string& entries, int flags, const std::vector<std::string>& names = {}) {
+Loaded TrueType(const std::vector<Cmap>& maps, const std::string& entries, int flags,
+                const std::vector<std::string>& names = {}) {
     return Load("/Subtype /TrueType " + entries, "/Flags " + std::to_string(flags) + " /FontFile2 7 0 R",
                 rgui::fonttest::TrueType(8, maps, names));
 }
@@ -84,7 +87,8 @@ RGUI_TEST("pdf.encodings") {
     CHECK(NameIn(BaseEncoding::ZapfDingbats, 0x21).text == "a1");
     CHECK(NameIn(BaseEncoding::MacRoman, 0).text.empty());
     CHECK(MacGlyphName(36).text == "A" && MacGlyphName(258).text.empty());
-    CHECK(CffStandardString(34).text == "A" && CffStandardString(390).text == "Semibold" && CffStandardString(391).text.empty());
+    CHECK(CffStandardString(34).text == "A" && CffStandardString(390).text == "Semibold" &&
+          CffStandardString(391).text.empty());
     // Every name is found by its text, under its number.
     for (int encoding = 0; encoding < 6; encoding++) {
         for (int code = 0; code < 256; code++) {
@@ -101,7 +105,9 @@ RGUI_TEST("pdf.encodings") {
     CHECK_EQ(codePoint("uni20AC"), 0x20ACu);
     CHECK_EQ(codePoint("u1F600"), 0x1F600u);
     CHECK_EQ(codePoint("A.swash"), 0x41u);
-    for (const char* name : {"uniD800", "uni00G0", "uni", "u110000", "u12", ".notdef", "g17", ""}) CHECK_EQ(codePoint(name), 0u);
+    for (const char* name : {"uniD800", "uni00G0", "uni", "u110000", "u12", ".notdef", "g17", ""}) {
+        CHECK_EQ(codePoint(name), 0u);
+    }
 
     CodeNames names;
     names[0] = FindName("Adieresis");
@@ -152,7 +158,8 @@ RGUI_TEST("pdf.font_truetype") {
     const Loaded none = TrueType({}, winAnsi, kNonsymbolic);
     CHECK(none[3] == 3 && none[8] == 0);
     // A program is what its bytes say.
-    const Loaded cff = Load("/Subtype /TrueType /Encoding /WinAnsiEncoding", "/Flags 32 /FontFile2 7 0 R", rgui::fonttest::Type1C());
+    const Loaded cff = Load("/Subtype /TrueType /Encoding /WinAnsiEncoding", "/Flags 32 /FontFile2 7 0 R",
+                            rgui::fonttest::Type1C());
     CHECK_EQ(cff[65], 3);
 }
 
@@ -164,7 +171,8 @@ RGUI_TEST("pdf.font_type1c") {
     // An encoding moves the glyphs by their names, the font's own strings among them.
     const Loaded named = Load("/Subtype /Type1 /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [7 /foo /bar /A] >>",
                               descriptor, program);
-    CHECK(named[7] == 1 && named[8] == 2 && named[9] == 3 && named[65] == 3 && named[1] == 0 && named[0xB4] == 4 && named[194] == 0);
+    CHECK(named[7] == 1 && named[8] == 2 && named[9] == 3 && named[65] == 3 && named[1] == 0 && named[0xB4] == 4 &&
+          named[194] == 0);
     // Differences alone leave the other codes as the font has them, but for those they take away.
     const Loaded some = Load("/Subtype /Type1 /Encoding << /Differences [1 /A /.notdef] >>", descriptor, program);
     CHECK(some[1] == 3 && some[2] == 0 && some[65] == 3 && some[194] == 4);
@@ -184,7 +192,8 @@ RGUI_TEST("pdf.font_substitutes") {
     using Family = FontStyle::Family;
     const auto is = [](const char* name, int64_t flags, Family family, bool bold, bool italic, bool standard) {
         const FontStyle style = StyleOf(name, flags);
-        const bool right = style.family == family && style.bold == bold && style.italic == italic && style.standard == standard;
+        const bool right = style.family == family && style.bold == bold && style.italic == italic &&
+            style.standard == standard;
         if (!right) std::printf("the style of %s\n", name);
         CHECK(right);
     };
@@ -200,7 +209,9 @@ RGUI_TEST("pdf.font_substitutes") {
     is("CenturyGothic", 34, Family::Sans, false, false, false);
     is("", 0, Family::Sans, false, false, false);
 
-    const auto load = [](const std::string& entries) { return Load("/Subtype /Type1 " + entries, "", "", &TestFontIndex()); };
+    const auto load = [](const std::string& entries) {
+        return Load("/Subtype /Type1 " + entries, "", "", &TestFontIndex());
+    };
     const Loaded arial = load("/BaseFont /ArialMT /Encoding /WinAnsiEncoding");
     if (!arial.font->Unsupported().empty()) {
         std::printf("skip pdf.font_substitutes: no face for Arial\n");
@@ -218,9 +229,7 @@ RGUI_TEST("pdf.font_substitutes") {
     CHECK_NEAR(narrow.Box('J').Right(), arial.Box('J').Right() * 1.5, 2);
     CHECK(narrow.Of('H').width == 361);
     // Fonts that need no other shape show the face itself, so glyph caches hold it once.
-    if (arial.Of('H').glyph != 'H' + 1) {
-        CHECK_EQ(arial.font->Source()->SourceId(), load("/BaseFont /Helvetica").font->Source()->SourceId());
-    }
+    CHECK_EQ(arial.font->Source()->SourceId(), load("/BaseFont /Helvetica").font->Source()->SourceId());
     CHECK(narrow.font->Source()->SourceId() != arial.font->Source()->SourceId());
     // Code 0 shows a letter like any other, in a shape of its own too.
     CHECK(load("/BaseFont /NoSuchFont /Encoding << /Differences [0 /H] >> /FirstChar 0 /Widths [361]")[0] != 0);
@@ -254,7 +263,8 @@ RGUI_TEST("pdf.font_type1") {
         CHECK_NEAR(own.Box(3).x, 0, 0.01);
         CHECK_NEAR(own.Box(3).Bottom(), 300, 0.01);
     }
-    const Loaded named = Load("/Subtype /Type1 /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [7 /foo /flex] >> /FirstChar 7 "
+    const Loaded named = Load("/Subtype /Type1 /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [7 /foo "
+                              "/flex] >> /FirstChar 7 "
                               "/Widths [444]", descriptor, rgui::fonttest::Type1());
     CHECK(named[7] != 0 && named[8] != 0 && named[65] != 0 && named[0xB4] != 0 && named[1] == 0 && named.Of(7).width == 444);
     // Cut anywhere it is a font with fewer glyphs or none.
@@ -281,15 +291,19 @@ RGUI_TEST("pdf.cmap") {
     using Codes = std::vector<uint32_t>;
     CMap mixed;
     CHECK_EQ(read(mixed, "/CMapName /X def /WMode 1 def 2 begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange "
-                         "1 begincidchar <41> 7 endcidchar 2 begincidrange <8140> <8142> 100 % a comment\n<20> <22> 1 endcidrange"),
+                         "1 begincidchar <41> 7 endcidchar 2 begincidrange <8140> <8142> 100 % a comment\n<20> <22> "
+                         "1 endcidrange"),
              std::string());
     CHECK(mixed.vertical);
     CHECK(codes(mixed, "\x41\x81\x41\x20\xFF\x81") == (Codes{0x41, 0x8141, 0x20, 0xFF}));
-    CHECK(mixed.Of(0x41) == 7 && mixed.Of(0x8141) == 101 && mixed.Of(0x8143) == 0 && mixed.Of(0x22) == 3 && mixed.Of(0xFFFFFFFF) == 0);
+    CHECK(mixed.Of(0x41) == 7 && mixed.Of(0x8141) == 101 && mixed.Of(0x8143) == 0 && mixed.Of(0x22) == 3 &&
+          mixed.Of(0xFFFFFFFF) == 0);
     // What a /ToUnicode map says: strings, arrays of them, pairs; not several letters for one code.
     CMap unicode;
-    read(unicode, "1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <0041> <0002> <D83DDE00> <0003> "
-                  "<00660069> endbfchar 2 beginbfrange <0010> <0012> <0061> <0020> <0021> [<0078> <0079> <007A>] endbfrange");
+    read(unicode, "1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <0041> <0002> "
+                  "<D83DDE00> <0003> "
+                  "<00660069> endbfchar 2 beginbfrange <0010> <0012> <0061> <0020> <0021> [<0078> <0079> <007A>] "
+                  "endbfrange");
     CHECK(unicode.Of(1) == 0x41 && unicode.Of(2) == 0x1F600 && unicode.Of(3) == 0 && unicode.Of(0x12) == 0x63);
     CHECK(unicode.Of(0x20) == 0x78 && unicode.Of(0x21) == 0x79 && unicode.Of(0x22) == 0);
     CMap based;
@@ -301,7 +315,9 @@ RGUI_TEST("pdf.cmap") {
     CHECK(codes(*CMap::ShiftJis(), "A\x88\x9F\xB1") == (Codes{0x41, 0x889F, 0xB1}));
     CHECK(rgui::pdf::ShiftJisCodePoint(0x889F) == 0x4E9C && rgui::pdf::ShiftJisCodePoint(0xB1) == 0xFF71);
     CHECK(rgui::pdf::ShiftJisCodePoint(0xFC4B) == 0x9ED1 && rgui::pdf::ShiftJisCodePoint(0xFCFC) == 0);
-    for (const uint32_t none : {0x80u, 0xA0u, 0xFFu, 0x8100u, 0x813Fu, 0x8540u, 0xFD40u, 0xFFFFu}) CHECK_EQ(rgui::pdf::ShiftJisCodePoint(none), 0u);
+    for (const uint32_t none : {0x80u, 0xA0u, 0xFFu, 0x8100u, 0x813Fu, 0x8540u, 0xFD40u, 0xFFFFu}) {
+        CHECK_EQ(rgui::pdf::ShiftJisCodePoint(none), 0u);
+    }
     // Ranges are paid by their length.
     std::string ranges = "9 begincidrange ";
     for (int i = 0; i < 2000; i++) ranges += "<00000000> <FFFFFFFF> 0 ";
@@ -315,12 +331,14 @@ RGUI_TEST("pdf.cmap") {
 namespace {
 
 // A composite font: object 6 is its CIDFont, 7 its program, 8 a stream for `entries` or `cidFont` to name.
-Loaded LoadComposite(const std::string& entries, const std::string& cidFont, const std::string& program, const std::string& stream = "",
+Loaded LoadComposite(const std::string& entries, const std::string& cidFont, const std::string& program,
+                     const std::string& stream = "",
                      PageWork* work = nullptr) {
     Loaded out;
     out.file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100,
                                       {"<< /Type /Font /Subtype /Type0 /DescendantFonts [6 0 R] " + entries + " >>",
-                                       "<< /Type /Font " + cidFont + (program.empty() ? "" : " /FontDescriptor << /FontFile2 7 0 R >>") + " >>",
+                                       "<< /Type /Font " + cidFont + 
+                                           (program.empty() ? "" : " /FontDescriptor << /FontFile2 7 0 R >>") + " >>",
                                        Stream(program), Stream(stream)}),
                               nullptr);
     CHECK(out.file != nullptr);
@@ -362,27 +380,35 @@ RGUI_TEST("pdf.font_cid_widths") {
 RGUI_TEST("pdf.font_cmaps") {
     const std::string program = rgui::fonttest::TrueType(4, {});
     const Loaded bytes = LoadComposite("/Encoding 8 0 R", "/Subtype /CIDFontType2 /W [2 [222]]", program,
-                                       "1 begincodespacerange <00> <FF> endcodespacerange 1 begincidrange <20> <22> 1 endcidrange");
-    CHECK(First(bytes, " ").glyph == 1 && First(bytes, " ").wordSpace && First(bytes, "!").glyph == 2 && First(bytes, "!").width == 222);
+                                       "1 begincodespacerange <00> <FF> endcodespacerange 1 begincidrange <20> <22> "
+                                       "1 endcidrange");
+    CHECK(First(bytes, " ").glyph == 1 && First(bytes, " ").wordSpace && First(bytes, "!").glyph == 2 &&
+          First(bytes, "!").width == 222);
     CHECK(LoadComposite("/Encoding 8 0 R", "", program, "/90ms-RKSJ-H usecmap").font->Unsupported() == "font:cmap");
     CHECK(LoadComposite("/Encoding /UniJIS-UCS2-H", "", program).font->Unsupported() == "font:cmap");
     CHECK(LoadComposite("/Encoding /GBK-EUC-H", "", "").font->Unsupported() == "font:cmap");
     // Downwards: the origin is half the advance to the right and 880 up unless /W2 says otherwise.
-    const Loaded down = LoadComposite("/Encoding /Identity-V", "/Subtype /CIDFontType2 /DW 600 /DW2 [800 -900] /W2 [2 [-500 1 2] 3 9 -7 8 9]", program);
+    const Loaded down = LoadComposite("/Encoding /Identity-V",
+                                      "/Subtype /CIDFontType2 /DW 600 /DW2 [800 -900] /W2 [2 [-500 1 2] 3 9 -7 8 9]",
+                                          program);
     CHECK(down.font->Vertical());
-    const PdfGlyph other = First(down, rgui::fonttest::Be16(1)), own = First(down, rgui::fonttest::Be16(2)), range = First(down, rgui::fonttest::Be16(9));
-    CHECK(other.width == -900 && other.originX == 300 && other.originY == 800 && own.width == -500 && own.originX == 1 && own.originY == 2);
+    const PdfGlyph other = First(down, rgui::fonttest::Be16(1)), own = First(down, rgui::fonttest::Be16(2)),
+        range = First(down, rgui::fonttest::Be16(9));
+    CHECK(other.width == -900 && other.originX == 300 && other.originY == 800 && own.width == -500 && own.originX == 1 &&
+          own.originY == 2);
     CHECK(range.width == -7 && range.originX == 8 && range.originY == 9);
 
     // Not embedded: through /ToUnicode, else by the glyph numbers TrueType fonts share, where 36 is A.
-    const Loaded mapped = LoadComposite("/Encoding /Identity-H /ToUnicode 8 0 R", "/BaseFont /Arial /Subtype /CIDFontType2 /W [5 [200]]", "",
+    const Loaded mapped = LoadComposite("/Encoding /Identity-H /ToUnicode 8 0 R",
+                                        "/BaseFont /Arial /Subtype /CIDFontType2 /W [5 [200]]", "",
                                         "1 beginbfchar <0005> <0048> endbfchar");
     if (!mapped.font->Unsupported().empty()) {
         std::printf("skip pdf.font_cmaps: no face for Arial\n");
         return;
     }
     const Loaded shared = LoadComposite("/Encoding /Identity-H", "/BaseFont /Arial /Subtype /CIDFontType2 /DW 722", "");
-    const Loaded latin = LoadComposite("/Encoding /UniGB-UTF16-H", "/BaseFont /Arial /Subtype /CIDFontType0 /W [1 95 500]", "");
+    const Loaded latin = LoadComposite("/Encoding /UniGB-UTF16-H",
+                                       "/BaseFont /Arial /Subtype /CIDFontType0 /W [1 95 500]", "");
     CHECK(First(mapped, rgui::fonttest::Be16(5)).shown && !First(mapped, rgui::fonttest::Be16(6)).shown);
     CHECK(First(shared, rgui::fonttest::Be16(36)).shown && !First(shared, rgui::fonttest::Be16(300)).shown);
     CHECK_EQ(First(shared, rgui::fonttest::Be16(43)).glyph, First(mapped, rgui::fonttest::Be16(5)).glyph);   // H
@@ -395,28 +421,35 @@ RGUI_TEST("pdf.font_cmaps") {
     };
     // As wide as the file says, within bounds.
     CHECK_NEAR(right(mapped, 5), right(shared, 43) / 2, 0.001);
-    CHECK(LoadComposite("/Encoding /Identity-H", "/Subtype /CIDFontType0 /BaseFont /Arial /CIDSystemInfo << /Ordering (GB1) >>", "")
+    CHECK(LoadComposite("/Encoding /Identity-H",
+                        "/Subtype /CIDFontType0 /BaseFont /Arial /CIDSystemInfo << /Ordering (GB1) >>", "")
               .font->Unsupported() == "font:not-embedded");
     // Adobe-Japan1's letters: A is 34, and 264 half as wide.
-    const Loaded japan = LoadComposite("/Encoding /Identity-H", "/Subtype /CIDFontType0 /BaseFont /Arial /CIDSystemInfo << /Ordering (Japan1) >>", "");
+    const Loaded japan = LoadComposite("/Encoding /Identity-H",
+                                       "/Subtype /CIDFontType0 /BaseFont /Arial /CIDSystemInfo << /Ordering (Japan1) >>",
+                                           "");
     CHECK(First(japan, rgui::fonttest::Be16(34)).glyph == First(shared, rgui::fonttest::Be16(36)).glyph);
     CHECK(First(japan, rgui::fonttest::Be16(264)).glyph == First(shared, rgui::fonttest::Be16(36)).glyph);
 }
 
 RGUI_TEST("pdf.font_type3") {
     const auto file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100,
-                                             {"<< /Type /Font /Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 65 /Widths [50 60] "
-                                              "/Encoding << /Differences [65 /a /b /c] >> /CharProcs << /b 6 0 R /a 7 0 R >> /Resources << /X 1 >> >>",
+                                             {"<< /Type /Font /Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0] "
+                                              "/FirstChar 65 /Widths [50 60] "
+                                              "/Encoding << /Differences [65 /a /b /c] >> /CharProcs << /b 6 0 R /a "
+                                              "7 0 R >> /Resources << /X 1 >> >>",
                                               Stream("b"), Stream("a")}),
                                      nullptr);
     CHECK(file != nullptr);
     PageWork work;
     rgui::pdf::FontCache cache;
-    const auto font = cache.Load(*file, file->Object(5), nullptr, work), again = cache.Load(*file, file->Object(5), nullptr, work);
+    const auto font = cache.Load(*file, file->Object(5), nullptr, work);
+    const auto again = cache.Load(*file, file->Object(5), nullptr, work);
     const rgui::pdf::Type3Font* const data = font->Type3();
     CHECK(data != nullptr && again.get() != font.get() && cache.Count() == 0);
     CHECK(data->id != 0 && again->Type3()->id == data->id && data->matrix.a == 0.01);
-    CHECK(data->procs[65] && file->Resolve(*data->procs[65]).IsStream() && data->procs[65]->refNum == 7 && data->procs[66]->refNum == 6);
+    CHECK(data->procs[65] && file->Resolve(*data->procs[65]).IsStream() && data->procs[65]->refNum == 7 &&
+          data->procs[66]->refNum == 6);
     CHECK(!data->procs[67] && !data->procs[0] && data->resources && data->resources->Find("X"));
     PdfGlyph glyph;
     size_t at = 0;
@@ -445,4 +478,215 @@ RGUI_TEST("pdf.font_limits") {
     }
     std::printf("fonts of 65,535 names: %d in %.0f ms, then out of budget\n", fonts, milliseconds);
     CHECK(work.Stopped());
+    CHECK(milliseconds < 6000);   // about one is meant, several times that for a loaded machine
+
+    // The names of a CFF font's glyphs are paid for as well.
+    const std::string glyphs = rgui::fonttest::CffOfSubroutines(std::vector<std::string>(0xFFFF, "\x0E"), {}, {});
+    PageWork names;
+    names.decode = uint64_t(1) << 24;
+    Load("/Subtype /Type1 /Encoding << /Differences [0 /none] >> /Widths [1]", "/Flags 4 /FontFile3 7 0 R", glyphs,
+         nullptr, &names);
+    CHECK(names.decode < (uint64_t(1) << 24) - 0xFFFF * 100);
+}
+
+RGUI_TEST("pdf.font_subroutines") {
+    using rgui::fonttest::Box;
+    using rgui::fonttest::Number;
+    // Boxes: one by a global subroutine that ends the glyph, one by a local subroutine that returns, one by a
+    // subroutine that calls itself.
+    const auto call = [](int subroutine, char op) { return Number(subroutine - 107) + op; };
+    const std::string open = Box(200, 700).substr(0, Box(200, 700).size() - 1);
+    const std::string font = rgui::fonttest::CffOfSubroutines(
+        {"\x0E", call(0, '\x1D'), call(0, '\x0A') + "\x0E", call(1, '\x0A') + "\x0E"}, {Box(100, 700)},
+        {open + "\x0B", call(1, '\x0A')});
+    const Loaded f = Load("/Subtype /Type1", "/Flags 4 /FontFile3 7 0 R", font);
+    CHECK_NEAR(f.Box(32).Right(), 100, 0.01);
+    CHECK_NEAR(f.Box(33).Right(), 200, 0.01);
+    CHECK_EQ(f.Box(34).Right(), 0.0f);
+    // 65,000 operators of 48 operands each out of 60 KB: refused at once, at opening too (no /Widths).
+    std::string hints;
+    while (hints.size() < 60000) hints += std::string(47, '\x8B') + "\x01";
+    std::string glyph, names;
+    for (int i = 0; i < 50; i++) glyph += call(0, '\x0A');
+    for (int i = 0; i < 256; i++) names += " /space";
+    const Loaded slow = Load("/Subtype /Type1 /Encoding << /Differences [0" + names + "] >>", "/Flags 4 /FontFile3 7 0 R",
+                             rgui::fonttest::CffOfSubroutines({"\x0E", glyph + "\x0E"}, {}, {hints}));
+    CHECK(slow.milliseconds < 200);
+    CHECK_EQ(slow.Box(32).Right(), 0.0f);
+}
+
+RGUI_TEST("pdf.font_last_resorts") {
+    const std::string winAnsi = "/Encoding /WinAnsiEncoding";
+    // A name that the Unicode cmap has no glyph for: its code in the symbol cmap, at U+F000 or U+F100.
+    const Loaded both = TrueType({{3, 1, 4, {{0x41, 1}}}, {3, 0, 4, {{0xF042, 2}, {0xF143, 3}}}}, winAnsi, kNonsymbolic);
+    CHECK(both[0x41] == 1 && both[0x42] == 2 && both[0x43] == 3);
+    // A Unicode cmap of platform 0.
+    CHECK_EQ(TrueType({{0, 3, 4, {{0x41, 5}}}}, winAnsi, kNonsymbolic)[0x41], 5);
+    // The first glyph of a name counts.
+    const Loaded twice = TrueType({{3, 1, 4, {{0x41, 4}}}}, "/Encoding << /Differences [1 /foo] >>", kNonsymbolic,
+                                  {"foo", "foo"});
+    CHECK_EQ(twice[1], 1);
+    // A cmap of format 6 ends with its last code, whatever bytes follow.
+    const Loaded dense = TrueType({{1, 0, 6, {{0x41, 1}}}, {1, 9, 6, {{0x41, 1}}}}, "", kSymbolic);
+    CHECK(dense[0x41] == 1 && dense[0x42] == 0);
+    // /MissingWidth is the advance of codes that /Widths leaves out.
+    const Loaded missing = Load("/Subtype /TrueType /FirstChar 65 /Widths [500]",
+                                "/Flags 32 /MissingWidth 333 /FontFile2 7 0 R", rgui::fonttest::TrueType(4, {}));
+    CHECK(missing.Of(65).width == 500 && missing.Of(70).width == 333);
+}
+
+RGUI_TEST("pdf.font_cid_charset") {
+    // The CIDs of a CIDFontType0 are those of its program's charset.
+    namespace Cff = TinyPdf::Internal::Cff;
+    const std::string simple = rgui::fonttest::Type1C();
+    Cff::CffFont source;
+    std::string program;
+    CHECK(Cff::ParseCff(reinterpret_cast<const uint8_t*>(simple.data()), simple.size(), 5, source));
+    CHECK(Cff::WriteCidKeyedSubset(source, "Subset", {{0x41, 3}, {0x6F, 1}}, program));
+    const std::vector<std::string> objects = {
+        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [6 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType0 /FontDescriptor << /FontFile3 7 0 R >> >>", Stream(program)};
+    const auto file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100, objects), nullptr);
+    PageWork work;
+    const auto font = LoadFont(*file, file->Object(5), nullptr, work);
+    PdfGlyph glyph;
+    size_t at = 0;
+    CHECK(font->Next(rgui::fonttest::Be16(0x6F), at, glyph));
+    CHECK_EQ(glyph.glyph, uint16_t(2));
+}
+
+RGUI_TEST("pdf.font_standard_shapes") {
+    const auto load = [](const std::string& entries) {
+        return Load("/Subtype /Type1 " + entries, "", "", &TestFontIndex());
+    };
+    const Loaded helvetica = load("/BaseFont /Helvetica /Encoding /WinAnsiEncoding");
+    if (!helvetica.font->Unsupported().empty()) return;
+    // The system's letters stand for the font's as they are: none is stretched to Adobe's advance, which only moves
+    // the pen. The engine's own pages show these.
+    const double em = helvetica.font->Source()->UnitsToEm(helvetica.Of('H').glyph).a;
+    for (int code = 32; code < 256; code++) {
+        if (helvetica[code] != 0) CHECK_NEAR(helvetica.font->Source()->UnitsToEm(helvetica[code]).a, em, 1e-12);
+    }
+    CHECK(helvetica.Of(0xB1).width == 584 && helvetica.Of('H').glyph != 'H' + 1);
+    CHECK_EQ(load("/BaseFont /Times-BoldItalic").Of('A').width, 667.0);
+    const Loaded dingbats = load("/BaseFont /ZapfDingbats,Oblique");
+    if (dingbats.font->Unsupported().empty()) {
+        CHECK_EQ(dingbats.Of(0x21).width, 974.0);
+        // Slanted to the right, by the face or by us.
+        CHECK(dingbats[0x21] == 0 || dingbats.font->Source()->UnitsToEm(dingbats[0x21]).c >= 0);
+    }
+    // A font the system has is drawn with it.
+    if (TestFontIndex().HasFamily("DejaVu Serif") && TestFontIndex().HasFamily("Liberation Serif")) {
+        const Loaded own = load("/BaseFont /DejaVuSerif"), other = load("/BaseFont /NoSuchSerif");
+        CHECK(own.font->Source()->SourceId() != other.font->Source()->SourceId());
+    }
+}
+
+RGUI_TEST("pdf.font_type1_operators") {
+    // What an operator draws: the box of a glyph of the charstring alone, whose advance is 700.
+    constexpr int kHsbw = 1013, kMove = 1021, kH = 1006, kV = 1007, kClose = 1009, kEnd = 1014, kCall = 1010, kReturn = 1011;
+    constexpr int kDiv = 1212, kOther = 1216, kPop = 1217, kSbw = 1207;
+    const auto box = [&](std::vector<int> items, const std::vector<std::vector<int>>& subrs = {}, int skip = 4) {
+        std::vector<int> whole = {10, 700, kHsbw};
+        if (!items.empty() && items.back() == kSbw) {
+            whole = {};
+        } else {
+            items.insert(items.end(), {kClose, kEnd});
+        }
+        whole.insert(whole.end(), items.begin(), items.end());
+        if (items.back() == kSbw) whole.insert(whole.end(), {0, 0, kMove, 30, kH, 40, kV, kClose, kEnd});
+        const Loaded f = Load("/Subtype /Type1", "/FontFile 7 0 R", rgui::fonttest::Type1Of(whole, subrs, skip));
+        CHECK(f.font->Unsupported().empty());
+        const rgui::gfx::RectF b = f.Box(1);
+        return std::vector<double>{b.x, b.y, b.Right(), b.Bottom(), f.Of(1).width};
+    };
+    const auto is = [](const std::vector<double>& got, std::initializer_list<double> wanted) {
+        size_t i = 0;
+        for (const double v : wanted) CHECK_NEAR(got[i++], v, 0.01);
+    };
+    // Moves and lines from the bearing on.
+    is(box({5, 6, kMove, 100, kH, 50, kV}), {15, 6, 115, 56, 700});
+    is(box({6, 1004, 5, 1022, 100, 50, 1005}), {15, 6, 115, 56, 700});
+    // Curves: the control points count in the box.
+    is(box({0, 0, kMove, 1, 2, 30, 40, 5, 6, 1008}), {10, 0, 46, 48});
+    is(box({0, 0, kMove, 20, 30, 40, 50, 1030}), {10, 0, 90, 60});
+    is(box({0, 0, kMove, 20, 30, 40, 50, 1031}), {10, 0, 60, 90});
+    is(box({0, 0, kMove, 100, 4, kDiv, kH, 50, kV}), {10, 0, 35, 50});
+    // Hints draw nothing. New ones come by an OtherSubr that gives the subroutine back.
+    is(box({0, 9, 1001, 0, 9, 1003, 1, 2, 3, 4, 5, 6, 1201, 0, 0, kMove, 1, 1, 3, kOther, kPop, kCall, 30, kH, 40, kV},
+           {{99, kH, kReturn}, {0, 9, 1001, kReturn}}), {10, 0, 40, 40});
+    // Multiple masters: of what they blend the first is the font's own shape.
+    is(box({0, 0, kMove, 30, 40, 7, 7, 4, 15, kOther, kPop, kPop, 1005, 5, kH}), {10, 0, 55, 30});
+    // sbw: a bearing in both directions.
+    is(box({3, 4, 600, 0, kSbw}), {3, 4, 33, 44, 600});
+    // The random bytes before charstrings: another number of them, and none that are not enciphered.
+    is(box({5, 6, kMove, 100, kH, 50, kV}, {}, 0), {15, 6, 115, 56, 700});
+    is(box({5, 6, kMove, 100, kH, 50, kV}, {}, -1), {15, 6, 115, 56, 700});
+    // Glyphs that are none: too few operands, a subroutine that is not there or calls itself, a division by 0.
+    is(box({0, 0, kMove, 100, kH, 50, 1005}), {0, 0, 0, 0});
+    is(box({0, 0, kMove, 100, kH, 50, kV, 7, kCall}), {0, 0, 0, 0});
+    is(box({0, 0, kMove, 100, kH, 50, kV, 0, kCall}, {{0, kCall}}), {0, 0, 0, 0});
+    is(box({0, 0, kMove, 100, kH, 50, 0, kDiv, kV}), {0, 0, 0, 0});
+    // A glyph of 48 operands an operator out of a long subroutine is refused by its length, and paid for.
+    std::vector<int> hints, calls = {0, 700, kHsbw};
+    for (int i = 0; i < 200; i++) hints.insert(hints.end(), {1, 2, 3, 4, 5, 1001});
+    for (int i = 0; i < 40; i++) calls.insert(calls.end(), {0, kCall});
+    calls.push_back(kEnd);
+    hints.push_back(kReturn);
+    const Loaded slow = Load("/Subtype /Type1", "/FontFile 7 0 R", rgui::fonttest::Type1Of(calls, {hints}, 4));
+    rgui::gfx::Path path;
+    rgui::gfx::WorkBudget work;
+    work.geometry = 100000;
+    CHECK(!slow.font->Source()->GlyphPath(slow.Of(1).glyph, path, &work));
+    CHECK(work.geometry < 100000 - 65535 / 80 && !work.Stopped());
+    work.geometry = 10;
+    CHECK(!slow.font->Source()->GlyphPath(slow.Of(1).glyph, path, &work) && work.Stopped());
+}
+
+RGUI_TEST("pdf.font_shared") {
+    // A simple and a composite font over one program hold it once, as long as either lives.
+    const std::string program = rgui::fonttest::TrueType(4, {{1, 0, 0, {{65, 1}}}});
+    const auto file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100,
+                                             {"<< /Type /Font /Subtype /TrueType /FontDescriptor << /FontFile2 7 0 R >> >>",
+                                              "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts "
+                                              "[<< /Subtype "
+                                              "/CIDFontType2 /FontDescriptor << /FontFile2 7 0 R >> >>] >>",
+                                                  Stream(program)}),
+                                     nullptr);
+    CHECK(file != nullptr);
+    PageWork work;
+    rgui::pdf::FontCache cache;
+    const auto simple = cache.Load(*file, file->Object(5), nullptr, work);
+    const auto composite = cache.Load(*file, file->Object(6), nullptr, work);
+    CHECK_EQ(simple->Source()->SourceId(), composite->Source()->SourceId());
+    CHECK(rgui::pdf::LoadFont(*file, file->Object(6), nullptr, work)->Source()->SourceId() != simple->Source()->SourceId());
+}
+
+RGUI_TEST("pdf.font_work") {
+    // Lists that say nothing are paid for by their length, as each font of a page may name the same one.
+    std::string differences = "/Encoding << /Differences [", widths = "/W [";
+    for (int i = 0; i < 50000; i++) {
+        differences += "0/z";
+        widths += "1 0 0 ";
+    }
+    const auto spent = [](const auto& load) {
+        PageWork work;
+        work.decode = uint64_t(1) << 30;
+        load(work);
+        return (uint64_t(1) << 30) - work.decode;
+    };
+    CHECK(spent([&](PageWork& work) { Load("/Subtype /Type1 " + differences + "] >>", "", "", nullptr, &work); }) > 5000000);
+    CHECK(spent([&](PageWork& work) { Load("/Subtype /Type3 " + differences + "] >>", "", "", nullptr, &work); }) > 5000000);
+    CHECK(spent([&](PageWork& work) {
+              LoadComposite("/Encoding /Identity-H", "/Subtype /CIDFontType2 " + widths + "]",
+                            rgui::fonttest::TrueType(4, {}), "", &work);
+          }) > 500000);
+    // A name of a megabyte is not folded.
+    const Loaded named = Load("/Subtype /Type1 /BaseFont /" + std::string(1 << 20, 'n'), "", "", &TestFontIndex());
+    CHECK(named.milliseconds < 20);
+    // Text after a font that is not drawn keeps its place.
+    const Loaded undrawn = LoadComposite("/Encoding /Identity-H",
+                                         "/Subtype /CIDFontType0 /CIDSystemInfo << /Ordering (GB1) >> /W [7 [345]]", "");
+    CHECK(undrawn.font->Unsupported() == "font:not-embedded" && !undrawn.font->Source());
+    CHECK_EQ(First(undrawn, rgui::fonttest::Be16(7)).width, 345.0);
 }

@@ -22,7 +22,8 @@ bool BaseEncodingOf(std::string_view name, BaseEncoding& out) {
 
 } // namespace
 
-void ReadEncoding(const PdfFile& file, const PdfValue& dict, const BaseEncoding* fallback, SimpleEncoding& out) {
+void ReadEncoding(const PdfFile& file, const PdfValue& dict, const BaseEncoding* fallback, PageWork& work,
+                  SimpleEncoding& out) {
     const PdfValue& encoding = file.Get(dict, "Encoding");
     BaseEncoding base = fallback ? *fallback : BaseEncoding::Standard;
     out.declared = BaseEncodingOf((encoding.IsDict() ? file.Get(encoding, "BaseEncoding") : encoding).Name(), base);
@@ -32,8 +33,10 @@ void ReadEncoding(const PdfFile& file, const PdfValue& dict, const BaseEncoding*
     }
     if (!encoding.IsDict()) return;
     // [code /name /name ... code /name ...]
+    const auto differences = file.Get(encoding, "Differences").Array();
+    if (!work.Decode(differences.size() * kNameUnits)) return;
     int64_t code = 0;
-    for (const PdfValue& item : file.Get(encoding, "Differences").Array()) {
+    for (const PdfValue& item : differences) {
         const PdfValue& value = file.Resolve(item);
         if (value.IsNumber()) {
             code = std::clamp<int64_t>(value.Int(256), 0, 256);
@@ -62,22 +65,25 @@ void MapCff(const text::CffOutlines& cff, const SimpleEncoding& encoding, PageWo
         }
     }
     if (cff.IsCidKeyed()) return;
-    NameMatcher wanted(encoding.names, glyphs);
+    NameMatcher wanted(encoding.names, glyphs, work);
     if (!wanted.Wanting() || !work.Decode(cff.GlyphCount() * kNameUnits)) return;
     for (uint16_t glyph = 1; glyph < cff.GlyphCount() && wanted.Wanting(); glyph++) {
         const uint16_t sid = cff.Charset().IdOf(glyph);
-        wanted.Offer(sid < kCffStandardStringCount ? CffStandardString(sid).text : cff.String(sid), glyph);
+        wanted.Offer(sid < text::kCffStandardStringCount ? CffStandardString(sid).text : cff.String(sid), glyph);
     }
 }
 
 // The program's own encoding is by name, so its codes are found like any others.
 void MapType1(const Type1Outlines& type1, SimpleEncoding& encoding, PageWork& work, uint16_t (&glyphs)[256]) {
     for (size_t code = 0; code < 256; code++) {
-        if (encoding.own && encoding.names[code].text.empty()) encoding.names[code].text = type1.Encoding(static_cast<uint8_t>(code));
+        std::string_view& name = encoding.names[code].text;
+        if (encoding.own && name.empty()) name = type1.Encoding(static_cast<uint8_t>(code));
     }
-    NameMatcher wanted(encoding.names, glyphs);
+    NameMatcher wanted(encoding.names, glyphs, work);
     if (!wanted.Wanting() || !work.Decode(type1.GlyphCount() * kNameUnits)) return;
-    for (uint16_t glyph = 1; glyph < type1.GlyphCount() && wanted.Wanting(); glyph++) wanted.Offer(type1.NameOf(glyph), glyph);
+    for (uint16_t glyph = 1; glyph < type1.GlyphCount() && wanted.Wanting(); glyph++) {
+        wanted.Offer(type1.NameOf(glyph), glyph);
+    }
 }
 
 // Offers the glyph names of the 'post' table, formats 1 and 2.
@@ -138,6 +144,7 @@ void MapTrueType(const text::FontFace& face, const SimpleEncoding& encoding, boo
             return codePoint != 0 ? face.GlyphFor(unicode, codePoint) : uint16_t(0);
         });
     };
+    bool bySymbol = false;
     if (encoding.declared && unicode) {
         byCodePoint();
     } else if (encoding.declared && mac && !(symbolic && symbol)) {
@@ -146,14 +153,15 @@ void MapTrueType(const text::FontFace& face, const SimpleEncoding& encoding, boo
         fill([&](size_t code) { return codes[code] != 0 ? face.GlyphFor(mac, codes[code]) : uint16_t(0); });
     } else if (symbol) {
         bySymbolCode();
+        bySymbol = true;
     } else if (mac) {
         fill([&](size_t code) { return face.GlyphFor(mac, static_cast<uint32_t>(code)); });
     } else if (unicode) {
         byCodePoint();
     }
-    NameMatcher wanted(encoding.names, glyphs);
+    NameMatcher wanted(encoding.names, glyphs, work);
     OfferPostNames(face, work, wanted);
-    if (symbol) bySymbolCode();
+    if (symbol && !bySymbol) bySymbolCode();
     if (!unicode && !mac && !symbol) {
         fill([&](size_t code) { return code < face.GlyphCount() ? static_cast<uint16_t>(code) : uint16_t(0); });
     }
@@ -161,7 +169,8 @@ void MapTrueType(const text::FontFace& face, const SimpleEncoding& encoding, boo
 
 class SimpleFont final : public PdfFont {
 public:
-    void Read(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index, PageWork& work);
+    void Read(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index, PageWork& work,
+              FontCache* cache);
 
     bool Next(std::string_view bytes, size_t& at, PdfGlyph& out) const override {
         if (at >= bytes.size()) return false;
@@ -179,7 +188,8 @@ public:
     }
 
 private:
-    void Substitute(const PdfFile& file, const PdfValue& dict, int64_t flags, bool widths, const text::FontIndex* index);
+    void Substitute(const PdfFile& file, const PdfValue& dict, int64_t flags, bool widths, const text::FontIndex* index,
+                    PageWork& work);
 
     uint16_t glyphs_[256] = {};
     double widths_[256];
@@ -190,7 +200,7 @@ private:
 };
 
 void SimpleFont::Substitute(const PdfFile& file, const PdfValue& dict, int64_t flags, bool widths,
-                            const text::FontIndex* index) {
+                            const text::FontIndex* index, PageWork& work) {
     const std::string_view name = NameOf(file, dict);
     const FontStyle style = StyleOf(name, flags);
     const BaseEncoding base = style.family == FontStyle::Family::Symbol ? BaseEncoding::Symbol
@@ -198,10 +208,13 @@ void SimpleFont::Substitute(const PdfFile& file, const PdfValue& dict, int64_t f
                               : file.Get(dict, "Subtype").IsName("TrueType") ? BaseEncoding::WinAnsi
                                                                              : BaseEncoding::Standard;
     SimpleEncoding encoding;
-    ReadEncoding(file, dict, &base, encoding);
-    if (style.standard && !widths) StandardWidths(MetricsOf(style), encoding.names, widths_);
+    ReadEncoding(file, dict, &base, work, encoding);
+    double usual[256];
+    std::fill(std::begin(usual), std::end(usual), -1.0);
+    if (style.standard) StandardWidths(MetricsOf(style), encoding.names, usual);
+    if (!widths) std::copy(std::begin(usual), std::end(usual), widths_);
     Substitution found;
-    if (!found.Find(style, name, index, encoding.names, widths_)) {
+    if (!found.Find(style, name, index, encoding.names, usual, widths_)) {
         what_ = "font:no-substitute:" + std::string(name.empty() ? std::string_view("?") : name);
         return;
     }
@@ -210,7 +223,8 @@ void SimpleFont::Substitute(const PdfFile& file, const PdfValue& dict, int64_t f
     std::copy(std::begin(found.glyphs), std::end(found.glyphs), glyphs_);
 }
 
-void SimpleFont::Read(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index, PageWork& work) {
+void SimpleFont::Read(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index, PageWork& work,
+                      FontCache* cache) {
     const PdfValue& descriptor = file.Get(dict, "FontDescriptor");
     const int64_t flags = file.Get(descriptor, "Flags").Int(0);
     double missing = 0;
@@ -218,17 +232,17 @@ void SimpleFont::Read(const PdfFile& file, const PdfValue& dict, const text::Fon
     const bool widths = ReadWidths(file, dict, missing, widths_);
     if (!widths) std::fill(std::begin(widths_), std::end(widths_), -1.0);
     if (const PdfValue& stream = ProgramStream(file, descriptor); stream.IsNull()) {
-        Substitute(file, dict, flags, widths, index);
-    } else if ((program_ = ReadFontProgram(file, stream, work, what_)) != nullptr) {
+        Substitute(file, dict, flags, widths, index, work);
+    } else if ((program_ = ReadFontProgram(file, stream, work, what_, cache)) != nullptr) {
         outlines_ = &program_->Outlines();
         SimpleEncoding encoding;
         if (program_->kind == FontProgram::Kind::TrueType) {
             constexpr int64_t kSymbolic = 4;
             const BaseEncoding base = BaseEncoding::WinAnsi;
-            ReadEncoding(file, dict, &base, encoding);
+            ReadEncoding(file, dict, &base, work, encoding);
             MapTrueType(program_->face, encoding, (flags & kSymbolic) != 0, work, glyphs_);
         } else {
-            ReadEncoding(file, dict, nullptr, encoding);
+            ReadEncoding(file, dict, nullptr, work, encoding);
             if (program_->kind == FontProgram::Kind::Cff) MapCff(program_->cff, encoding, work, glyphs_);
             else MapType1(program_->type1, encoding, work, glyphs_);
         }
@@ -242,9 +256,9 @@ void SimpleFont::Read(const PdfFile& file, const PdfValue& dict, const text::Fon
 } // namespace
 
 std::shared_ptr<const PdfFont> LoadSimpleFont(const PdfFile& file, const PdfValue& dict, const text::FontIndex* index,
-                                              PageWork& work) {
+                                              PageWork& work, FontCache* cache) {
     auto font = std::make_shared<SimpleFont>();
-    font->Read(file, dict, index, work);
+    font->Read(file, dict, index, work, cache);
     return font;
 }
 

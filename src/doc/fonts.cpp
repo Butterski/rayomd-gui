@@ -101,9 +101,9 @@ bool Invisible(uint32_t cp) {
 
 // ---- Face -------------------------------------------------------------------------------------------
 
-bool Face::GlyphPath(uint16_t glyph, gfx::Path& out) const {
+bool Face::GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget) const {
     out.Clear();
-    if (!font_ || !font_->GlyphPath(glyph, out)) return false;
+    if (!font_ || !font_->GlyphPath(glyph, out, budget)) return false;
     if (heavier_) {
         // The outline a second time, a little to the right: filled together, its stems are thicker.
         const float shift = font_->UnitsPerEm() * 0.03f;

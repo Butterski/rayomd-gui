@@ -18,8 +18,11 @@
 
 namespace rgui::text {
 
+// The strings that every CFF font has have the SIDs below this.
+constexpr uint16_t kCffStandardStringCount = 391;
+
 // A charset: the SID (name-keyed fonts) or CID (CID-keyed fonts) of every glyph, formats 0, 1
-// and 2, or the predefined ISOAdobe charset (offset 0; the Expert charsets 1 and 2 read as it).
+// and 2, or the predefined ISOAdobe charset (offset 0; of the Expert charsets 1 and 2 every SID is 0).
 class CffCharset {
 public:
     bool Read(const uint8_t* data, size_t size, uint32_t offset, uint16_t glyphCount);
@@ -67,9 +70,10 @@ public:
     // The glyph's outline in charstring units transformed by `m`, appended to `out`; `advance`
     // (if not null) gets its advance width in charstring units. False when the glyph is out of
     // range or its charstring is malformed; `out` may then hold part of the outline.
-    bool Outline(uint16_t glyph, gfx::Path& out, const gfx::Matrix& m, double* advance = nullptr) const;
+    bool Outline(uint16_t glyph, gfx::Path& out, const gfx::Matrix& m, double* advance = nullptr,
+        gfx::WorkBudget* budget = nullptr) const;
     // The advance width in charstring units: nominalWidthX plus the charstring's width operand,
-    // or defaultWidthX without one. False for a malformed glyph.
+    // or defaultWidthX without one. The charstring is read up to it; false when it is malformed there.
     bool Advance(uint16_t glyph, double& width) const;
 
     // What it holds beside the font's bytes, itself not counted.
@@ -77,18 +81,19 @@ public:
 
     const CffCharset& Charset() const { return charset_; }
     // The font's own string of an SID from 391 on, which a name-keyed charset names glyphs by; a view of
-    // its bytes, empty below 391 (the standard strings) and past the last.
+    // its bytes, empty for the standard strings and past the last.
     std::string_view String(uint16_t sid) const;
     // Name-keyed fonts only; a CID-keyed font's encoding maps nothing.
     const CffEncoding& Encoding() const { return encoding_; }
 
     uint32_t SourceId() const override { return id_; }
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override;
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget = nullptr) const override;
     gfx::Matrix UnitsToEm(uint16_t glyph) const override { return GlyphMatrix(glyph); }
 
 private:
     // Outline and Advance, for `part` of an accented letter; without `out` only the advance.
-    bool Draw(uint16_t glyph, gfx::Path* out, const gfx::Matrix& m, double* advance, bool part) const;
+    bool Draw(uint16_t glyph, gfx::Path* out, const gfx::Matrix& m, double* advance, bool part,
+        gfx::WorkBudget* budget) const;
 
     struct FdInfo {
         double defaultWidthX = 0;

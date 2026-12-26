@@ -61,7 +61,7 @@ void RasterizeGlyph(const GlyphSource& source, uint16_t glyph, float sizePx, flo
     out = GlyphBitmap();
     if (!(sizePx > 0)) return;
     gfx::Path path;
-    if (!source.GlyphPath(glyph, path) || path.Empty()) return;
+    if (!source.GlyphPath(glyph, path, budget) || path.Empty()) return;
     const gfx::Matrix m = source.UnitsToEm(glyph)
                               .Multiply(gfx::Matrix::Scale(sizePx, -sizePx))
                               .Multiply(gfx::Matrix::Translate(phasePx, 0));

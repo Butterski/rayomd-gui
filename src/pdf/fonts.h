@@ -31,8 +31,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace rgui::pdf {
 
@@ -68,11 +70,15 @@ public:
     virtual size_t Bytes() const = 0;
 };
 
+class FontCache;
+struct FontProgram;
+
 // Reads the font dictionary `font` (resolved) of `file`. Never nullptr: a font that cannot be
-// read is an unsupported one, "font:budget" when `work` ran out. `index` finds the faces of the
-// standard fonts; nullptr has none.
+// read is an unsupported one, "font:budget" when `work` ran out before it had its glyphs; when it ran out
+// among them, some are missing and `work` tells. `index` finds the faces of the
+// standard fonts; nullptr has none. Font programs are shared with the fonts of `cache`.
 std::shared_ptr<const PdfFont> LoadFont(const PdfFile& file, const PdfValue& font, const text::FontIndex* index,
-                                        PageWork& work);
+                                        PageWork& work, FontCache* cache = nullptr);
 
 // Fonts keyed by PdfFile::ValueHash of the font's entry (its dictionaries and programs, whatever
 // the object numbers) and the font index, least recently used evicted beyond a byte budget.
@@ -92,8 +98,16 @@ public:
     size_t Count() const { return cache_.Count(); }
     void Clear() { cache_.Clear(); }
 
+    // The program of a font read before, by its stream's ValueHash, while any font has it: files name one in
+    // several fonts.
+    std::shared_ptr<const FontProgram> FindProgram(const PdfHash& key);
+    void KeepProgram(const PdfHash& key, const std::shared_ptr<const FontProgram>& program);
+
 private:
     LruCache<PdfHash, PdfFont, PdfHashHasher> cache_;
+    std::mutex programsMutex_;
+    std::unordered_map<PdfHash, std::weak_ptr<const FontProgram>, PdfHashHasher> programs_;
+    size_t alive_ = 64;  // how many of them there were when the others were last let go
 };
 
 // The process's font cache, which preview builds share.

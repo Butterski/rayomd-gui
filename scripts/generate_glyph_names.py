@@ -10,7 +10,8 @@ names of the Adobe Glyph List (Cyrillic, Hebrew and Arabic). Tables:
   kEncodings                the names of the codes in the encodings of ISO 32000-1 annex D
   kMacGlyphOrder            the names of a TrueType 'post' table's first 258 glyph names
   kCffStandardStrings       Adobe Technical Note #5176, appendix A
-  kWidths...                advances of the standard 14 fonts that are not Courier (Adobe's Core 14 metrics)
+  kTextWidthNames, kTextWidths, kSymbolWidths, kDingbatsWidths
+                            advances of the standard 14 fonts that are not Courier (Adobe's Core 14 metrics)
 
 Usage: scripts/generate_glyph_names.py [--sources DIR]
 Without --sources the files are downloaded from the commits below. Written after RayoPDF's
@@ -153,13 +154,15 @@ def main():
     shown = sorted({number[name] for encoding in encodings[:3] for name in encoding} - {0})
     fonts = [widths_of(text["metrics.js"], font) for font in TEXT_FONTS]
     out += table("kTextWidthNames", shown, "The names the text fonts have widths of: those of the first three encodings.")
-    out += [f"// Their widths in {', '.join(TEXT_FONTS)}.", f"constexpr uint16_t kTextWidths[{len(fonts)}][{len(shown)}] = {{"]
+    out += [f"// Their widths in {', '.join(TEXT_FONTS)}.",
+            f"constexpr uint16_t kTextWidths[{len(fonts)}][{len(shown)}] = {{"]
     for font in fonts:
         out += ["    {", rows([font.get(names[i], 0) for i in shown]), "    },"]
     out += ["};", ""]
     for encoding, font, label in ((4, "Symbol", "kSymbolWidths"), (5, "ZapfDingbats", "kDingbatsWidths")):
         widths = widths_of(text["metrics.js"], font)
-        out += table(label, [widths.get(name, 0) for name in encodings[encoding]], f"{font}'s widths by code of its encoding.")
+        out += table(label, [widths.get(name, 0) for name in encodings[encoding]],
+                     f"{font}'s widths by code of its encoding.")
     OUTPUT.write_text("\n".join(out[:-1]) + "\n", encoding="utf-8", newline="\n")
     print(f"{len(names)} names, {at} bytes; {len(shown)} text widths")
 

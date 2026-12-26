@@ -36,7 +36,7 @@ StandardFont MetricsOf(const FontStyle& style);
 class SubstituteOutlines final : public text::GlyphSource {
 public:
     uint32_t SourceId() const override { return id_; }
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override;
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget = nullptr) const override;
     gfx::Matrix UnitsToEm(uint16_t glyph) const override;
 
 private:
@@ -70,7 +70,9 @@ public:
     size_t Bytes() const { return sizeof(*this) + stretches_.Bytes(); }
 
     uint32_t SourceId() const override { return id_; }
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override { return face_.GlyphPath(glyph, out); }
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget = nullptr) const override {
+        return face_.GlyphPath(glyph, out, budget);
+    }
     gfx::Matrix UnitsToEm(uint16_t glyph) const override;
 
 private:
@@ -89,9 +91,10 @@ struct Substitution {
     uint16_t glyphs[256] = {};
 
     // Finds letters for `names`, which are to be `widths` wide in thousandths of an em; a width below 0
-    // is not known, and becomes the letter's own. False when the system has no face of the style.
+    // is not known, and becomes the letter's own. One as wide as `usual`, in the font it stands for, is the
+    // system's letter as it is. False when the system has no face of the style.
     bool Find(const FontStyle& style, std::string_view name, const text::FontIndex* index, const CodeNames& names,
-              double (&widths)[256]);
+              const double (&usual)[256], double (&widths)[256]);
 };
 
 } // namespace rgui::pdf

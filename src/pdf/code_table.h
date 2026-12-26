@@ -34,7 +34,7 @@ public:
         return values_[pages_[page] * kPage + code % kPage];
     }
     bool Empty() const { return pages_.empty(); }
-    size_t Bytes() const { return pages_.size() * sizeof(uint16_t) + values_.size() * sizeof(T); }
+    size_t Bytes() const { return pages_.capacity() * sizeof(uint16_t) + values_.capacity() * sizeof(T); }
 
 private:
     static constexpr uint32_t kPage = 256;

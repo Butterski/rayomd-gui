@@ -553,7 +553,7 @@ void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, con
         return;
     }
     stats_.glyphOutlines++;
-    if (!source.GlyphPath(glyph, s_.glyphPath) || s_.glyphPath.Empty()) return;
+    if (!source.GlyphPath(glyph, s_.glyphPath, &work_) || s_.glyphPath.Empty()) return;
     const Matrix toUser = source.UnitsToEm(glyph).Multiply(fontToText).Multiply(tm_);
     if (fill) canvas_.FillPath(s_.glyphPath, toUser.Multiply(gs_.ctm), gfx::FillRule::NonZero, gs_.fill.Paint());
     if (stroke) {

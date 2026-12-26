@@ -505,9 +505,9 @@ struct CountingSource final : rgui::text::GlyphSource {
     mutable int paths = 0;
     explicit CountingSource(const rgui::text::GlyphSource& source) : inner(source) {}
     uint32_t SourceId() const override { return inner.SourceId(); }
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override {
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget = nullptr) const override {
         paths++;
-        return inner.GlyphPath(glyph, out);
+        return inner.GlyphPath(glyph, out, budget);
     }
     gfx::Matrix UnitsToEm(uint16_t glyph) const override { return inner.UnitsToEm(glyph); }
 };

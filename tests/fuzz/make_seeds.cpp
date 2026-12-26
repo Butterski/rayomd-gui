@@ -168,6 +168,9 @@ void PdfFonts() {
     Write("pdf_font", "truetype", embedded("/Subtype /TrueType " + differences, "FontFile2", trueType));
     Write("pdf_font", "truetype-codes", embedded("/Subtype /TrueType", "FontFile2", trueType));
     Write("pdf_font", "type1c", embedded("/Subtype /Type1 " + differences, "FontFile3", Type1C()));
+    const auto call = [](int subroutine, char op) { return Number(subroutine - 107) + op; };
+    Write("pdf_font", "subroutines", embedded("/Subtype /Type1", "FontFile3",
+          CffOfSubroutines({"\x0E", call(0, '\x1D'), call(0, '\x0A') + "\x0E"}, {Box(100, 700)}, {Number(9) + "\x07\x0B"})));
     Write("pdf_font", "opentype", embedded("/Subtype /Type1", "FontFile3", Sfnt("OTTO", {{"CFF ", Type1C()}})));
     Write("pdf_font", "type0", "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [3 0 R] >>\nendobj<< /Length " +
           std::to_string(trueType.size()) + " >>\nstream\n" + trueType + "\nendstream\nendobj<< /Type /Font /Subtype /CIDFontType2 " +

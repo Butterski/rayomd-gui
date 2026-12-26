@@ -96,6 +96,7 @@ RGUI_TEST("pdf.golden") {
     const std::vector<Document> documents = {
         {"tester", "external/rayomd/tester.md", none},
         {"ascii", "tests/corpus/ascii.md", none},
+        {"winansi", "tests/corpus/winansi.md", none},
         {"native_math", "external/rayomd/docs/development/native_math.md", none},
         {"svg", "tests/corpus/svg.md", none},
         {"photo", "tests/corpus/photo.md",

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The processor time of drawing pages again with warm caches, what scrolling and an edit elsewhere
-// cost: tester.md's pages, and those of the PDF files RGUI_PDF_BENCH names (separated by colons),
-// at 1,200 px, the best of RGUI_PDF_BENCH_ROUNDS (20), and a checksum of the pixels, by which two builds
-// are seen to draw the same. For instruction counts, one round under
+// cost: tester.md's pages, one of every WinAnsi character, and those of the PDF files RGUI_PDF_BENCH names
+// (separated by colons), at 1,200 px, the best of RGUI_PDF_BENCH_ROUNDS (20), and a checksum of the pixels,
+// by which two builds are seen to draw the same. For instruction counts, one round under
 //   valgrind --tool=callgrind --toggle-collect='*DrawWarmPage*' rayomd-gui-tests bench.pdf_pages
 #include "runner.h"
 
@@ -57,6 +57,11 @@ RGUI_TEST("bench.pdf_pages") {
     TinyPdf::PdfOptions options;
     options.sourcePath = TesterMarkdownPath();
     BenchPages("tester.md", BuildPreview(tester, options), rounds);
+    // Every character of the standard fonts, of which tester.md has a few.
+    options.sourcePath = std::string(rgui::test::SourceDir()) + "/tests/corpus/winansi.md";
+    std::string characters;
+    CHECK(RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(options.sourcePath), 1u << 24, characters));
+    BenchPages("winansi.md", BuildPreview(characters, options), rounds);
     const char* const list = std::getenv("RGUI_PDF_BENCH");
     std::string files = list ? list : "";
     while (!files.empty()) {

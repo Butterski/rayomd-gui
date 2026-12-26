@@ -4,6 +4,8 @@
 // standard 14 fonts. All of it is constant tables (glyph_names.inc, scripts/generate_glyph_names.py).
 #pragma once
 
+#include "pdf/pagework.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -16,6 +18,9 @@ struct GlyphName {
     uint16_t number = 0;
 };
 
+// The longest a PostScript name may be; what is longer names nothing.
+constexpr size_t kMaxName = 127;
+
 // The names of the 256 codes of a simple font.
 using CodeNames = GlyphName[256];
 
@@ -26,8 +31,7 @@ GlyphName NameIn(BaseEncoding encoding, uint8_t code);
 GlyphName FindName(std::string_view text);
 // Name `index` of the 258 that a TrueType 'post' table does not spell out; empty from there on.
 GlyphName MacGlyphName(uint16_t index);
-// The standard string `sid` of CFF fonts, of which there are 391; empty from there on.
-constexpr uint16_t kCffStandardStringCount = 391;
+// The standard string `sid` of CFF fonts; empty from text::kCffStandardStringCount on.
 GlyphName CffStandardString(uint16_t sid);
 
 // The code point a name stands for by the rules of the Adobe Glyph List: what comes before a period
@@ -41,8 +45,9 @@ void MacCodesOf(const CodeNames& names, uint8_t (&codes)[256]);
 // each is looked up among the names that codes still want.
 class NameMatcher {
 public:
-    // For the codes that have a name and no glyph yet; both stay the caller's.
-    NameMatcher(const CodeNames& names, uint16_t (&glyphs)[256]);
+    // For the codes that have a name and no glyph yet; both stay the caller's. Names compared are paid to
+    // `work`: once it is used up no code wants a glyph.
+    NameMatcher(const CodeNames& names, uint16_t (&glyphs)[256], PageWork& work);
 
     // Whether any code still wants a glyph.
     bool Wanting() const { return left_ > 0; }
@@ -54,6 +59,7 @@ private:
 
     const CodeNames& names_;
     uint16_t (&glyphs_)[256];
+    PageWork& work_;
     uint16_t first_[256];  // the first code of a slot, kEnd for none
     uint16_t next_[256];   // the next one of the same slot
     size_t left_ = 0;
