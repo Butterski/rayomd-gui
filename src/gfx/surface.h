@@ -32,11 +32,15 @@ inline void Fill(PixelVector& pixels, size_t count, uint32_t value) {
     std::fill(pixels.begin(), pixels.end(), value);
 }
 
-// The memory pixels take: from 512 KB on whole pages of 2 MB (LargeRoom), what a budget has to count.
+// The memory pixels take, what a budget has to count: on Linux whole pages of 2 MB from 512 KB on, as the engine's
+// LargeRoom gives them.
 inline size_t HeldBytes(const PixelVector& pixels) {
-    constexpr size_t kPage = size_t(2) << 20;
     const size_t bytes = pixels.capacity() * sizeof(uint32_t);
-    return bytes >= kPage / 4 ? (bytes + kPage - 1) / kPage * kPage : bytes;
+#ifdef __linux__
+    constexpr size_t kPage = size_t(2) << 20;
+    if (bytes >= kPage / 4) return (bytes + kPage - 1) / kPage * kPage;
+#endif
+    return bytes;
 }
 
 // An owned image, rows top to bottom, `width` pixels each (stride == width).

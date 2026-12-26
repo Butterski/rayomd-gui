@@ -181,10 +181,12 @@ bool PutPngRow(const PngHeader& header, const PngChunks& chunks, const uint8_t* 
             if (header.color == 3) {
                 if (value >= chunks.paletteSize) return false;
                 *out = chunks.palette[value];
-            } else if (!chunks.key || value != chunks.keys[0]) {
+            } else if (chunks.key && value == chunks.keys[0]) {
+                *out = 0;
+            } else {
                 const uint8_t grey = static_cast<uint8_t>(value * 255 / max);
                 *out = gfx::PackArgb(255, grey, grey, grey);
-            }   // else transparent, as the image was made
+            }
         }
         return true;
     }
@@ -202,7 +204,10 @@ bool PutPngRow(const PngHeader& header, const PngChunks& chunks, const uint8_t* 
                 const uint32_t value = depth == 8 ? row[c] : Be16(row + 2 * c);
                 same = same && value == chunks.keys[c];
             }
-            if (same) continue;
+            if (same) {
+                *out = 0;
+                continue;
+            }
         }
         const bool colour = channels >= 3;
         const uint8_t alpha = channels == 2 || channels == 4 ? row[(channels - 1) * bytes] : 255;
@@ -236,7 +241,7 @@ bool DecodePngHere(std::string_view bytes, const PngHeader& header, gfx::Image& 
     if (!reader.Start(Bytes(chunks.data), chunks.data.size(), total, rowBytes(width) + 1)) return false;
     image.width = static_cast<int>(width);
     image.height = static_cast<int>(height);
-    gfx::Fill(image.pixels, width * height, 0);
+    image.pixels.resize(width * height);   // PutPngRow writes each
     const size_t bpp = std::max<size_t>(1, header.Bits() / 8);
     std::vector<uint8_t> row(rowBytes(width)), up(rowBytes(width));
     for (size_t p = 0; p < passCount; p++) {
