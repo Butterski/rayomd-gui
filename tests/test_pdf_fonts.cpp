@@ -461,7 +461,7 @@ RGUI_TEST("pdf.font_cmaps") {
     // Not embedded: through /ToUnicode, else by the glyph numbers TrueType fonts share, where 36 is A.
     const Loaded mapped = LoadComposite("/Encoding /Identity-H /ToUnicode 8 0 R",
                                         "/BaseFont /Arial /Subtype /CIDFontType2 /W [5 [200]]", "",
-                                        "1 beginbfchar <0005> <0048> endbfchar");
+                                        "2 beginbfchar <0005> <0048> <FFFE> <0049> endbfchar");
     if (!mapped.font->Unsupported().empty()) {
         std::printf("skip pdf.font_cmaps: no face for Arial\n");
         return;
@@ -470,6 +470,7 @@ RGUI_TEST("pdf.font_cmaps") {
     const Loaded latin = LoadComposite("/Encoding /UniGB-UTF16-H",
                                        "/BaseFont /Arial /Subtype /CIDFontType0 /W [1 95 500]", "");
     CHECK(First(mapped, rgui::fonttest::Be16(5)).shown && !First(mapped, rgui::fonttest::Be16(6)).shown);
+    CHECK(First(mapped, rgui::fonttest::Be16(0xFFFE)).shown);
     CHECK(First(shared, rgui::fonttest::Be16(36)).shown && !First(shared, rgui::fonttest::Be16(300)).shown);
     CHECK_EQ(First(shared, rgui::fonttest::Be16(43)).glyph, First(mapped, rgui::fonttest::Be16(5)).glyph);   // H
     CHECK(First(latin, rgui::fonttest::Be16('H')).width == 500 && First(latin, rgui::fonttest::Be16(0x4E00)).width == 1000);
@@ -541,6 +542,7 @@ RGUI_TEST("pdf.font_far_eastern") {
     // /W2 is by CIDs too, 34 being A's.
     const Loaded down = load("/UniJIS-UTF16-V", "/BaseFont /Ryumin-Light /W2 [34 [-500 1 2] 65 [-600 3 4]]");
     CHECK(First(down, rgui::fonttest::Be16('A')).width == -500 && First(down, rgui::fonttest::Be16('B')).width == -1000);
+    CHECK_EQ(First(load("/90ms-RKSJ-V", "/BaseFont /Ryumin-Light /W2 [343 [-450 1 2]]"), "\xB1").width, -450.0);
     // The CIDs of Adobe-Japan1: 633 and 1125 begin JIS X 0208 and its kanji, 1126 follows.
     const Loaded cids = load("/Identity-H", "");
     CHECK(First(cids, rgui::fonttest::Be16(34)).glyph == 5 && First(cids, rgui::fonttest::Be16(264)).glyph == 5);
@@ -952,8 +954,17 @@ RGUI_TEST("pdf.font_work") {
     }
     CHECK(spent([&](PageWork& work) { Load("/Subtype /TrueType", entries, "", nullptr, &work); }) > 1000000);
     CHECK(spent([&](PageWork& work) {
-              LoadComposite("/Encoding /Identity-H", "/Subtype /CIDFontType2 " + entries, "", "", &work);
+              Load("/Subtype /TrueType /Encoding << " + entries + " >>", "", "", nullptr, &work);
           }) > 1000000);
+    const auto composite = [&](const std::string& of) {
+        return spent([&](PageWork& work) {
+            LoadComposite("/Encoding /Identity-H", "/Subtype /CIDFontType2 " + of, "", "", &work);
+        });
+    };
+    const uint64_t bare = composite("");
+    CHECK(composite(entries) > bare + 1000000);
+    CHECK(composite("/FontDescriptor << " + entries + " >>") > bare + 1000000);
+    CHECK(composite("/CIDSystemInfo << " + entries + " >>") > bare + 1000000);
     // The names of a 'post' table are found whatever the number of glyphs.
     const std::string names = rgui::fonttest::TrueType(2, {}, std::vector<std::string>(60000, "x"));
     CHECK(spent([&](PageWork& work) {
@@ -970,12 +981,12 @@ RGUI_TEST("pdf.font_work") {
     const auto file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100,
                                              {"<< /Type /Font /Subtype /TrueType /BaseFont /X " + longNames + "] >> >>",
                                                  "<< >>",
-                                              "<< >>", "/" + std::string(1 << 20, 'n')}),
+                                              "<< >>", "/" + std::string(1 << 24, 'n')}),
                                      nullptr);
     CHECK(MillisecondsOf([&] {
               PageWork work;
               LoadFont(*file, file->Object(5), &TestFontIndex(), work);
-          }) < 5);
+          }) < 60);
     // A name of a megabyte is not folded.
     const Loaded named = Load("/Subtype /Type1 /BaseFont /" + std::string(1 << 20, 'n'), "", "", &TestFontIndex());
     CHECK(named.milliseconds < 20);

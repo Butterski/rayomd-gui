@@ -424,8 +424,8 @@ void Type1Outlines::ReadClearText(std::string_view text) {
             cursor.pos = at + key.size();
             cursor.data = text.substr(0, cursor.pos + kArrayBytes);
             syntax::SkipSpace(cursor);
-            if (syntax::ParseValue(cursor, syntax::Mode::Content, 0, builder, value) &&
-                value.IsArray()) return value.Array();
+            const bool read = syntax::ParseValue(cursor, syntax::Mode::Content, 0, builder, value);
+            if (read && value.IsArray()) return value.Array();
         }
         return PdfSpan<PdfValue>();
     };

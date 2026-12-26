@@ -4,7 +4,10 @@
 // the bytes add from a running sum in which each step is worth C times less.
 #include "pdf/eexec.h"
 
+#include "gfx/kernels.h"
+
 #include <immintrin.h>
+#include <string_view>
 
 namespace rgui::pdf {
 namespace {
@@ -85,8 +88,8 @@ __attribute__((target("avx2"))) void UndoCipherAvx2(uint8_t* text, size_t n, uin
 }
 
 void UndoCipher(uint8_t* text, size_t n, uint16_t key) {
-    static const auto kBest = __builtin_cpu_supports("avx2") ? UndoCipherAvx2 : UndoCipherSse2;
-    kBest(text, n, key);
+    static const auto best = std::string_view(gfx::ActiveKernels().isa) == "avx2" ? UndoCipherAvx2 : UndoCipherSse2;
+    best(text, n, key);
 }
 
 } // namespace rgui::pdf
