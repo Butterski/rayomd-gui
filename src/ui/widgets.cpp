@@ -495,8 +495,12 @@ void Tooltip(Context& ctx, Id owner, RectF anchor, std::string_view textValue) {
     const float size = ctx.FontSize(t.font.bodySmall);
     const FontMetrics fm = ctx.Metrics(size);
     const float padX = static_cast<float>(t.spacing.md), padY = static_cast<float>(t.spacing.sm);
-    const float w = ctx.SnapToDevice(ctx.TextWidth(textValue, size) + 2 * padX + 2);
-    const float h = ctx.SnapToDevice(static_cast<float>(Ceil(fm.lineHeight)) + 2 * padY + 2);
+    const std::vector<std::string_view> lines = WrapText(ctx, textValue, size, std::max(0.0f, ctx.Width() - 2 * padX - 2));
+    float textWidth = 0;
+    for (const std::string_view line : lines) textWidth = std::max(textWidth, ctx.TextWidth(line, size));
+    const float count = static_cast<float>(lines.size());
+    const float w = ctx.SnapToDevice(textWidth + 2 * padX + 2);
+    const float h = ctx.SnapToDevice(count * static_cast<float>(Ceil(fm.lineHeight)) + 2 * padY + 2);
     const float gap = static_cast<float>(t.spacing.sm);
     float x = anchor.x + (anchor.w - w) / 2;
     x = Clampf(x, 0, std::max(0.0f, ctx.Width() - w));
@@ -507,7 +511,9 @@ void Tooltip(Context& ctx, Id owner, RectF anchor, std::string_view textValue) {
     const float radius = static_cast<float>(t.controlRadius);
     ctx.FillRoundRect(box, radius, t.tooltip.background);
     ctx.StrokeRoundRect(box, radius, static_cast<float>(std::max(1, t.tooltip.borderWidth)), t.tooltip.border);
-    ctx.DrawTextInRect(textValue, Inset(box, padX + 1, padY + 1), size, t.tooltip.text, Align::Center);
+    RectF rows = Inset(box, padX + 1, padY + 1);
+    const float rowHeight = rows.h / count;
+    for (const std::string_view line : lines) ctx.DrawTextInRect(line, CutTop(rows, rowHeight), size, t.tooltip.text, Align::Center);
     ctx.PopLayer();
 }
 

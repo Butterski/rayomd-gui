@@ -943,6 +943,27 @@ RGUI_TEST("ui.tooltip_delay") {
     }
 }
 
+// A tooltip wider than the window is read whole, on several lines.
+RGUI_TEST("ui.tooltip_wraps") {
+    if (!TestFonts()) {
+        std::printf("skip ui.tooltip_wraps: no font\n");
+        return;
+    }
+    Harness h;
+    std::string text = "Preview: 12 pages in 4.3 ms; 1 image failed";
+    while (text.size() < 300) text += ": a reason that takes some room";
+    auto build = [&] { IconButton(h.ctx, "save", Icon::Save, {12, 560, 28, 28}, text); };
+    h.Move(26, 574);
+    h.now = h.Frame(build, 100).nextDeadlineMs;
+    size_t lines = 0;
+    for (const Command& c : h.Frame(build).displayList->Commands()) {
+        if (c.type != CommandType::Glyphs) continue;
+        lines++;
+        CHECK(c.bounds.x0 >= 0 && c.bounds.x1 <= h.width && c.bounds.y1 <= 560);
+    }
+    CHECK(lines >= 3);
+}
+
 RGUI_TEST("ui.panel_frame_timing") {
     if (!TestFonts()) {
         std::printf("skip ui.panel_frame_timing: no font\n");

@@ -36,7 +36,7 @@ bool Segmented(Context& ctx, std::string_view id, int& selected, const char* con
 
 // A tooltip for widget `owner` once it has been hot for 400 ms: above `anchor`, centred, kept
 // inside the window (below it when there is no room above); tooltip tokens, a 1 px border,
-// body-small text, padding sm vertically and md horizontally.
+// body-small text, padding sm vertically and md horizontally. Text wider than the window wraps.
 void Tooltip(Context& ctx, Id owner, RectF anchor, std::string_view text);
 
 // ---- Button ----
