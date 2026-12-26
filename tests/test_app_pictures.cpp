@@ -12,6 +12,7 @@
 #include "gfx/png_write.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -59,7 +60,24 @@ std::string Photo() { return ReadFile(fs::path(rgui::test::SourceDir()) / "tests
 
 bool Contains(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
 
-// What a text shows, however it is written; how it stays bounded; and what a keystroke pays.
+double MsSince(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+// Back in the window, the files are looked at (every kFileCheckMs besides: app.notes.embed_staleness). Whether a preview was
+// asked for.
+bool FocusAsksForPreview(Harness& h) {
+    const int built = h.Window().RequestedGeneration();
+    for (const auto type : {rgui::InputEvent::Type::FocusOut, rgui::InputEvent::Type::FocusIn}) {
+        rgui::InputEvent focus;
+        focus.type = type;
+        h.app->OnInput(focus);
+        h.Frame();
+    }
+    return h.RunUntil([&] { return h.Window().RequestedGeneration() > built; }, 500);
+}
+
+// What a text shows, however it is written, and how it stays bounded.
 RGUI_TEST("app.shown_files.found") {
     const fs::path dir = TempDir("found");
     for (const char* name : {"a.png", "b c.png", "d.svg", "e.jpg", "f.png", "sub/g.png", "h.pdf", "out/../i.png"}) Put(dir / name, "x");
@@ -98,21 +116,82 @@ RGUI_TEST("app.shown_files.found") {
     for (size_t i = 0; i < ShownFiles::kMaxFiles + 20; i++) many += "![p](p" + std::to_string(i) + ".png)\n";
     CHECK_EQ(count(many), ShownFiles::kMaxFiles);
     using Clock = std::chrono::steady_clock;
-    const auto ms = [](Clock::time_point since) { return std::chrono::duration<double, std::milli>(Clock::now() - since).count(); };
-    for (const char* piece : {"![", "![a](", "<img ", "<img src=\"", "[a]:", "[", "![["}) {
+    double slowest = 0;
+    for (const char* piece : {"![", "![a](", "<img ", "<img src=\"", "[a]:", "[", "![[", "<"}) {
         std::string hostile;
         while (hostile.size() < 4000000) hostile += piece;
         const auto start = Clock::now();
         files.Update(hostile, options);
-        CHECK(ms(start) < 2000);
+        slowest = std::max(slowest, MsSince(start));
     }
-    std::string large = "![a](a.png)\n\n";
-    for (int i = 0; i < 40000; i++) large += "Some words of a paragraph, [linked](x.md), written to fill a page.\n\n";
-    CHECK_EQ(count(large), size_t(1));
+    // One budget for the text and the notes it embeds: a note each would take over a second.
+    std::string note, vault;
+    while (note.size() < 8192) note += "![a](";
+    for (int i = 0; i < 250; i++) {
+        const std::string name = "n" + std::to_string(i);
+        Put(dir / (name + ".md"), note);
+        vault += "![[" + name + "]]\n";
+    }
     const auto start = Clock::now();
-    constexpr int kRounds = 50;
-    for (int i = 0; i < kRounds; i++) files.Update(large, options);
-    std::printf("app.shown_files.found: %zu bytes, a picture: %.3f ms an update\n", large.size(), ms(start) / kRounds);
+    files.Update(vault, options);
+    const double embedded = MsSince(start);
+    std::printf("app.shown_files.found: made to be slow, a text %.0f ms, a vault %.0f ms\n", slowest, embedded);
+    CHECK(slowest < 500);
+    CHECK(embedded < 250);
+
+    // One that was given up is no answer for the next.
+    std::atomic<bool> cancel{true};
+    options.cancel = &cancel;
+    CHECK(count("![[note]]\n") < size_t(2));
+    cancel = false;
+    CHECK_EQ(count("![[note]]\n"), size_t(2));
+}
+
+// An edit that makes a text show another file, wherever it is made; and one beside a picture, which asks for none.
+RGUI_TEST("app.shown_files.edits") {
+    const fs::path dir = TempDir("edits");
+    for (const char* name : {"a.png", "b.png", "c.png", "note.md"}) Put(dir / name, "x");
+    TinyPdf::PdfOptions options;
+    options.sourcePath = (dir / "doc.md").u8string();
+    options.dialect = TinyPdf::MarkdownDialect::Obsidian;
+    const std::string label(70, 'l');
+    const struct {
+        std::string before, after;
+        const char* shown;   // after it
+    } edits[] = {
+        {"text ![[note]]\n", "text \n![[note]]\n", "note.md"},
+        {" ![[note]]\n", "![[note]]\n", "note.md"},
+        {"![a long caption\nof two lines](a.png)\n", "![a long caption\nof two lines](b.png)\n", "b.png"},
+        {"![x][y]\n\n[^" + label + "]: b.png\n", "![x][y]\n\n[" + label + "]: b.png\n", "b.png"},
+        {"![x](a.png)\n", "![x](b.png)\n", "b.png"},
+    };
+    int written = 0;
+    for (const auto& edit : edits) {
+        ShownFiles files, fresh;
+        files.Update(edit.before, options);
+        files.Update(edit.after, options);
+        fresh.Update(edit.after, options);
+        CHECK_EQ(files.Count(), fresh.Count());
+        CHECK(!files.Changed());
+        Put(dir / edit.shown, std::string(static_cast<size_t>(++written) + 1, 'x'));
+        CHECK(files.Changed());
+        CHECK(!files.Changed());
+    }
+
+    // The note shows one more picture now, which only a new search of the files would see.
+    ShownFiles files;
+    std::string text = "Before ![a](a.png) after\n![[note]]\n";
+    files.Update(text, options);
+    CHECK_EQ(files.Count(), size_t(2));
+    Put(dir / "note.md", "![c](c.png)\n");
+    for (const char* place : {"Before", "after"}) {
+        text.insert(text.find(place), "x");
+        files.Update(text, options);
+        CHECK_EQ(files.Count(), size_t(2));
+    }
+    CHECK(files.Changed());
+    files.Update(text, options);
+    CHECK_EQ(files.Count(), size_t(3));
 }
 
 // A plot drawn again by a script, one that comes and one that goes: the preview follows, once a change.
@@ -133,19 +212,8 @@ RGUI_TEST("app.shown_files.preview_follows") {
             }
             return false;
         };
-        // Back in the window, the files are looked at (every kFileCheckMs besides: app.notes.embed_staleness).
-        const auto look = [&] {
-            const int built = w.RequestedGeneration();
-            for (const auto type : {rgui::InputEvent::Type::FocusOut, rgui::InputEvent::Type::FocusIn}) {
-                rgui::InputEvent focus;
-                focus.type = type;
-                h.app->OnInput(focus);
-                h.Frame();
-            }
-            return h.RunUntil([&] { return w.RequestedGeneration() > built; }, 500);
-        };
         const auto follows = [&](uint32_t color) {
-            CHECK(look());
+            CHECK(FocusAsksForPreview(h));
             CHECK(h.Settle());
             h.Frame();
             CHECK(shows(color));
@@ -158,8 +226,37 @@ RGUI_TEST("app.shown_files.preview_follows") {
         PutPicture(h.dir / "plots" / "later.png", 0xFF20A040u);
         follows(0xFF20A040u);
         CHECK(!Contains(w.ShownStatus(), "failed"));
-        CHECK(!look());   // nothing changed
+        CHECK(!FocusAsksForPreview(h));   // nothing changed
     }
+}
+
+// The same of PDF files: one written again with more pages, one that comes, one that goes.
+RGUI_TEST("app.shown_files.preview_follows_pdf") {
+    if (!rgui::test::HaveFonts()) return;
+    Harness h("follows-pdf", "test-app-pictures");
+    const fs::path report = h.dir / "report.pdf", md = h.dir / "doc.md";
+    Put(report, PdfOf(2));
+    Put(md, "![report](report.pdf#pages=1-)\n\n![later](later.pdf)\n");
+    h.Start("ui.theme=tokyo-night\n", md.u8string());
+    CHECK(h.Settle());
+    rgui::MainWindow& w = h.Window();
+    const auto follows = [&](int pages, bool failed) {
+        CHECK(h.Settle());
+        CHECK_EQ(w.Preview().PageCount(), pages);   // each as wide as the text: one below the other
+        CHECK_EQ(Contains(w.ShownStatus(), "; 1 image failed"), failed);
+    };
+    follows(2, true);   // the text in place of the file that is not there has room below the last
+    Put(report, PdfOf(4));
+    CHECK(FocusAsksForPreview(h));
+    follows(4, true);
+    Put(h.dir / "later.pdf", PdfOf(1));
+    CHECK(FocusAsksForPreview(h));
+    follows(5, false);
+    std::error_code error;
+    fs::remove(h.dir / "later.pdf", error);
+    CHECK(FocusAsksForPreview(h));
+    follows(4, true);
+    CHECK(!FocusAsksForPreview(h));
 }
 
 // Why pages of PDF files are not shown.

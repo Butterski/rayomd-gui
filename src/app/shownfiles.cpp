@@ -9,6 +9,7 @@
 #include "core/vault.h"
 
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <utility>
@@ -25,6 +26,12 @@ std::string_view Trim(std::string_view text) {
     while (!text.empty() && IsBlank(text.front())) text.remove_prefix(1);
     while (!text.empty() && IsBlank(text.back())) text.remove_suffix(1);
     return text;
+}
+
+bool IsRemote(std::string_view source) { return Engine::IsHttpUrl(source) || source.compare(0, 5, "data:") == 0; }
+
+bool Cancelled(const TinyPdf::PdfOptions& options) {
+    return options.cancel && options.cancel->load(std::memory_order_relaxed);
 }
 
 // The source of the Markdown image that `text` begins with, as the engine reads it; empty for none.
@@ -64,6 +71,7 @@ std::string DefinedPicture(std::string_view text, size_t at) {
     if (text[start] != '[' || text[start + 1] == '^' || text.substr(start, at - start).find(']') != kNone) return {};
     std::string_view target = text.substr(at + 2, ShownFiles::kMaxPlaceBytes);
     target = Trim(target.substr(0, target.find('\n')));
+    if (IsRemote(target.substr(target.compare(0, 1, "<") == 0))) return {};   // as most are
     std::string source = ImageSourceOf("![](" + std::string(target) + ")");
     return Engine::IsNoteTarget(std::string_view(source).substr(0, source.find('#'))) ? std::string() : source;
 }
@@ -71,33 +79,33 @@ std::string DefinedPicture(std::string_view text, size_t at) {
 // The ways to write a picture, by what they begin with: `![`, `<img`, and the `]:` of a definition.
 enum class Way : char { Mark, Tag, Definition };
 
-// Calls place(way, at) for each place in `text` that may show a picture or note, a way after the other, each forward.
+// Calls place(way, at) for each place in `text` that may show a picture or note, `left` at most, a way after the other,
+// each forward.
 template <typename Place>
-void ForEachPlace(std::string_view text, Place&& place) {
-    size_t left = ShownFiles::kMaxPlaces;
+void ForEachPlace(std::string_view text, size_t& left, Place&& place) {
     bool references = false;   // `![alt][label]`, `![label]`: only they need the definitions
     for (size_t at = text.find("!["); at != kNone && left > 0; at = text.find("![", at + 2), left--) {
         const std::string_view rest = text.substr(at, ShownFiles::kMaxPlaceBytes);
         const size_t close = rest.find(']');
-        references = references || close == kNone || rest.substr(close + 1, 1) != "(";
-        place(Way::Mark, at);
+        const bool inlined = close != kNone && rest.substr(close + 1, 1) == "(";
+        references = references || !inlined;
+        if (!inlined || !IsRemote(rest.substr(close + 2))) place(Way::Mark, at);   // badges are neither read nor kept
     }
-    left = ShownFiles::kMaxPlaces;
     for (size_t at = text.find('<'); at != kNone && left > 0; at = text.find('<', at + 1)) {
+        if (at + 3 >= text.size() || (text[at + 1] | 0x20) != 'i') continue;
         if (Engine::Html::LookupTag(text.substr(at + 1, 3)) != Engine::Html::Tag::Img) continue;
         left--;
         place(Way::Tag, at);
     }
     if (!references) return;
-    left = ShownFiles::kMaxPlaces;
     for (size_t at = text.find("]:"); at != kNone && left > 0; at = text.find("]:", at + 2), left--) place(Way::Definition, at);
 }
 
 // Calls note(name) for each note `text` embeds and picture(source) for each picture it shows.
 template <typename Note, typename Picture>
-void ForEachShown(std::string_view text, bool obsidian, Note&& note, Picture&& picture) {
+void ForEachShown(std::string_view text, bool obsidian, size_t& left, Note&& note, Picture&& picture) {
     Engine::Html::QuoteCache quotes;
-    ForEachPlace(text, [&](Way way, size_t at) {
+    ForEachPlace(text, left, [&](Way way, size_t at) {
         std::string source;
         if (way == Way::Tag) {
             Engine::Html::TagToken token;
@@ -112,26 +120,6 @@ void ForEachShown(std::string_view text, bool obsidian, Note&& note, Picture&& p
         if (!source.empty()) picture(source);
     });
 }
-
-// The parts of `text` that decide what ForEachShown finds, the rest of their lines or tags with them: what a build that
-// changed none of it compares, without reading them.
-void AppendPlaces(std::string_view text, std::string& out) {
-    Way last = Way::Mark;
-    size_t covered = 0;
-    ForEachPlace(text, [&](Way way, size_t at) {
-        if (way != last) covered = 0;
-        last = way;
-        if (at < covered) return;
-        // From a definition's label on.
-        const size_t from = way == Way::Definition ? at - std::min(at - covered, size_t(64)) : at;
-        const std::string_view rest = text.substr(at, ShownFiles::kMaxPlaceBytes);
-        covered = at + std::min(rest.find(way == Way::Tag ? '>' : '\n'), rest.size());
-        out.append(text, from, covered - from);
-        out += '\0';
-    });
-}
-
-bool IsRemote(std::string_view source) { return Engine::IsHttpUrl(source) || source.compare(0, 5, "data:") == 0; }
 
 bool WatchesNotes(const TinyPdf::PdfOptions& options) {
     return options.dialect == TinyPdf::MarkdownDialect::Obsidian && !options.embedsAsLinks;
@@ -152,7 +140,7 @@ public:
 
     void Find(std::string_view text) {
         Visit(text, options_.sourcePath, 0);
-        while (!notes_.empty() && !Full()) {
+        while (!notes_.empty() && !Full() && left_ > 0 && !Cancelled(options_)) {
             const Note note = std::move(notes_.front());
             notes_.pop_front();
             policy_.SetChapter(note.path);
@@ -173,26 +161,28 @@ private:
         const std::string folder(RayoMd::File::ParentOf(std::string_view(path)));
         const std::string resolved =
             vault_ && vault_->Valid() ? Engine::ResolvedPath(folder.empty() ? std::string_view(".") : std::string_view(folder)) : std::string();
-        ForEachShown(text, options_.dialect == TinyPdf::MarkdownDialect::Obsidian,
+        ForEachShown(text, options_.dialect == TinyPdf::MarkdownDialect::Obsidian, left_,
                      [&](std::string_view name) { if (!resolved.empty()) AddNote(name, resolved, depth); },
                      [&](std::string_view source) { AddPicture(source, folder); });
     }
 
-    // Whether `path` is new here. A file watched before keeps the stamp it was last seen with.
-    bool Watch(const RayoMd::File::Path& path, bool note) {
+    // Whether `path`, whose stamp is `now`, is new here. A file watched before keeps the stamp it was last seen with.
+    bool Watch(const RayoMd::File::Path& path, const RayoMd::File::Stamp& now, bool note) {
         if (Full()) return false;
         const auto same = [&](const File& file) { return file.path == path; };
         if (std::any_of(shown_.files_.begin(), shown_.files_.end(), same)) return false;
         const auto known = std::find_if(before_.begin(), before_.end(), same);
-        shown_.files_.push_back({path, known != before_.end() ? known->stamp : RayoMd::File::StampOf(path), note});
+        shown_.files_.push_back({path, known != before_.end() ? known->stamp : now, note});
         return true;
     }
 
     void AddNote(std::string_view name, const std::string& folder, int depth) {
         if (depth >= Engine::EmbedSet::kMaxDepth || Full()) return;
         std::string path = vault_->Find(folder, name, true);
+        if (path.empty()) return;
         // Stamped before it is read: a change after this shows as one.
-        if (path.empty() || !Watch(RayoMd::File::PathFromUtf8(path), true) || budget_ == 0) return;
+        const RayoMd::File::Path file = RayoMd::File::PathFromUtf8(path);
+        if (!Watch(file, RayoMd::File::StampOf(file), true) || budget_ == 0) return;
         RayoMd::File::FileIdentity identity;
         std::shared_ptr<const std::string> text = vault_->Read(path, budget_, identity);
         if (!text) return;
@@ -207,10 +197,15 @@ private:
         const std::string source(pages ? written.substr(0, range.pathLength) : written);
         std::string key, path;
         RayoMd::File::Stamp stamp;
-        if (!policy_.Resolve(source, key, path, 0, stamp)) path.clear();
-        const RayoMd::File::Path file = path.empty() ? Awaited(source, folder) : RayoMd::File::PathFromUtf8(path);
-        if (file.empty()) return;
-        Watch(file, false);
+        RayoMd::File::Path file;
+        if (policy_.Resolve(source, key, path, 0, stamp)) {
+            file = RayoMd::File::PathFromUtf8(path);
+        } else {
+            file = Awaited(source, folder);
+            if (file.empty()) return;
+            stamp = RayoMd::File::StampOf(file);
+        }
+        Watch(file, stamp, false);
         if ((pages || IsPdfName(source)) && shown_.pdfs_.size() < kMaxFiles) shown_.pdfs_.push_back({std::string(written), file});
     }
 
@@ -236,6 +231,7 @@ private:
     std::unique_ptr<Engine::Vault> vault_;
     std::deque<Note> notes_;
     size_t budget_ = Engine::EmbedSet::kMaxBytes;
+    size_t left_ = kMaxPlaces;   // places, of all the texts
 };
 
 void ShownFiles::Clear() {
@@ -265,7 +261,13 @@ void ShownFiles::Update(std::string_view text, const TinyPdf::PdfOptions& option
         return;
     }
     std::string named;
-    AppendPlaces(text, named);
+    const auto add = [&named](std::string_view name) { named.append(name) += '\0'; };
+    const auto addNote = [&](std::string_view name) {
+        named += '[';   // a note is found another way than a picture
+        add(name);
+    };
+    size_t left = kMaxPlaces;
+    ForEachShown(text, options.dialect == TinyPdf::MarkdownDialect::Obsidian, left, addNote, add);
     if (named.empty()) {
         Clear();
         return;
@@ -278,6 +280,7 @@ void ShownFiles::Update(std::string_view text, const TinyPdf::PdfOptions& option
     key_ = std::move(named);
     faultKnown_ = false;
     Finder(*this, options).Find(text);
+    if (Cancelled(options)) key_.clear();
 }
 
 const std::string& ShownFiles::PdfFault(const TinyPdf::PdfOptions& options, bool slides) {
@@ -286,7 +289,7 @@ const std::string& ShownFiles::PdfFault(const TinyPdf::PdfOptions& options, bool
         fault_ = PdfPictureFault(pdfs_, rule, slides, options.cancel);
         faultRule_ = rule;
         faultSlides_ = slides;
-        faultKnown_ = !(options.cancel && options.cancel->load(std::memory_order_relaxed));
+        faultKnown_ = !Cancelled(options);
     }
     return fault_;
 }

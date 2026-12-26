@@ -1313,7 +1313,7 @@ RGUI_TEST("app.notes.embed_watch") {
     for (int i = 0; i < kRounds; i++) watch.Update(large, options);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     std::printf("app.notes.embed_watch: %zu bytes, 3 notes: %.3f ms an update\n", large.size(), ms / kRounds);
-    // Many embed lines: kMaxWatched notes at most.
+    // Many embed lines: kMaxFiles notes at most.
     std::string many;
     for (size_t i = 0; i < rgui::ShownFiles::kMaxFiles + 10; i++) {
         const std::string name = "n" + std::to_string(i);

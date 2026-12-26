@@ -22,13 +22,14 @@ class ShownFiles {
 public:
     // Files watched at most, a stat each a look; past them the rest go unwatched.
     static constexpr size_t kMaxFiles = 256;
-    // Places looked at in a text at most, for each way to write a picture, and the bytes read at each: an update scans
-    // the text for them and reads no more than 12 MB, whatever the text is.
+    // Places that may show one looked at in an update at most, in the text and the notes it embeds together, and the bytes
+    // read at each: beside the search for them an update reads no more than 4 MB, whatever the texts are.
     static constexpr size_t kMaxPlaces = 1024;
     static constexpr size_t kMaxPlaceBytes = 4096;
 
-    // Before a preview build of `text` with `options`. The files are looked up only when what the text names, its path or
-    // the vault changed, or an embedded note did; else nothing is opened and no file asked for.
+    // Before a preview build of `text` with `options`. The files are looked up only when a name in the text, its path or
+    // the vault changed, or an embedded note did; else nothing is opened and no file asked for. Ends early once
+    // options.cancel is set: the next one looks again.
     void Update(std::string_view text, const TinyPdf::PdfOptions& options);
     // Whether a file changed, came or went (RayoMd::File::Stamp) since the last look or, new here, since the Update that
     // found it. Each change is told once.
