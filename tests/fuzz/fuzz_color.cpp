@@ -28,7 +28,7 @@ int FuzzColor(const uint8_t* data, size_t size) {
     constexpr size_t kLimit = size_t(1) << 20;
     pdf::PageWork work = fresh();
     pdf::DecodedStream stream;
-    if (pdf::DecodeStream(*file, object, kLimit, work, stream, nullptr) && stream.data.owner && stream.data.bytes.size() > kLimit) {
+    if (pdf::DecodeStream(*file, object, kLimit, work, stream, nullptr) && stream.data.bytes.size() > kLimit) {
         Fail("DecodeStream passed its limit");
     }
 

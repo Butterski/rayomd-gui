@@ -59,12 +59,6 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return map_.size();
     }
-    void Clear() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        map_.clear();
-        lru_.clear();
-        bytes_ = 0;
-    }
 
 private:
     struct Entry {

@@ -4,6 +4,7 @@
 // (separated by colons), at 1,200 px, the best of RGUI_PDF_BENCH_ROUNDS (20), and a checksum of the pixels,
 // by which two builds are seen to draw the same. For instruction counts, one round under
 //   valgrind --tool=callgrind --toggle-collect='*DrawWarmPage*' rayomd-gui-tests bench.pdf_pages
+// less those of memset (`rep stosb`, counted by the byte): the white of the pages, more than half of them all.
 #include "runner.h"
 
 #include "pdf_testing.h"

@@ -50,7 +50,8 @@ struct RenderStats {
     uint64_t geometry = 0;       // flattened segments and stroke outline points
     uint64_t pixels = 0;         // pixels swept or written
     uint64_t dashes = 0;
-    uint64_t decoded = 0;        // units of decoding: streams, fonts and images not in a cache
+    uint64_t decoded = 0;        // units of PageWork::Pay: streams, fonts and images not in a cache,
+                                 // the bytes of forms at every use, colours by functions
     uint64_t maskBytes = 0;      // the most bytes of clip masks held at once
     uint64_t glyphCacheBytes = 0;  // the rendering thread's glyph cache after the page
     bool cancelled = false;      // RenderEnvironment::cancel was set: the render was abandoned
@@ -71,7 +72,8 @@ struct RenderEnvironment {
     FontCache* fonts = nullptr;
     // Set to true by another thread to abandon renders that use this environment: they stop
     // within about a millisecond (the flag is polled every 64 operators, every glyph, dash and
-    // band of 16 rows, every 4096 segments) and return false. nullptr: never.
+    // band of 16 rows, every 4096 segments, before each form, between large pieces of decoding)
+    // and return false. nullptr: never.
     const std::atomic<bool>* cancel = nullptr;
     // Decoded operators of forms; nullptr decodes them on every use.
     StreamCache* streams = nullptr;

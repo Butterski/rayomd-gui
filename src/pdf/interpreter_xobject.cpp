@@ -166,13 +166,7 @@ void Interpreter::DrawForm(const PdfValue& form, const PdfValue& entry, const Pd
     ignoredSaves_ = 0;
     const Matrix tm = tm_, tlm = tlm_;
     double m[6] = {1, 0, 0, 1, 0, 0};
-    const auto& matrix = file_.Get(form, "Matrix").Array();
-    if (matrix.size() == 6) {
-        double read[6];
-        bool ok = true;
-        for (size_t i = 0; i < 6; i++) ok = ok && file_.Number(matrix[i], read[i]) && Finite(read[i]);
-        if (ok) std::copy(read, read + 6, m);
-    }
+    file_.Numbers(file_.Get(form, "Matrix"), m, 6);
     gs_.ctm = Matrix{m[0], m[1], m[2], m[3], m[4], m[5]}.Multiply(gs_.ctm);
     PdfRect box;
     if (file_.Rect(file_.Get(form, "BBox"), box)) {

@@ -122,6 +122,7 @@ bool UndoAll(const PdfFile& file, const PdfValue& filters, const PdfValue& parms
         }
         out.data = {*decoded, decoded};
     }
+    if (count == 0) out.data.bytes = out.data.bytes.substr(0, limit);
     return true;
 }
 
@@ -175,8 +176,15 @@ bool UndoTiffRow(uint8_t* row, size_t size, int colors, int bits) {
     return true;
 }
 
-bool StreamCache::Load(const PdfFile& file, const PdfValue& entry, PageWork& work, PdfData& out, std::string* reason) {
+bool DecodeContent(const PdfFile& file, const PdfValue& stream, PageWork& work, PdfData& out, std::string* reason) {
     DecodedStream decoded;
+    if (!DecodeStream(file, stream, kMaxContentBytes, work, decoded, reason)) return false;
+    if (decoded.codec != ImageCodec::None) return Fail(reason, "filter:image");
+    out = std::move(decoded.data);
+    return true;
+}
+
+bool StreamCache::Load(const PdfFile& file, const PdfValue& entry, PageWork& work, PdfData& out, std::string* reason) {
     const PdfValue& stream = file.Resolve(entry);
     const bool filtered = stream.IsStream() && !file.Get(stream, "Filter").IsNull();
     PdfHash key;
@@ -187,9 +195,7 @@ bool StreamCache::Load(const PdfFile& file, const PdfValue& entry, PageWork& wor
             return true;
         }
     }
-    if (!DecodeStream(file, stream, kMaxContentBytes, work, decoded, reason)) return false;
-    if (decoded.codec != ImageCodec::None) return Fail(reason, "filter:image");
-    out = std::move(decoded.data);
+    if (!DecodeContent(file, stream, work, out, reason)) return false;
     if (filtered && out.owner) {
         out.owner = cache_.Insert(key, out.owner, out.owner->capacity());
         out.bytes = *out.owner;

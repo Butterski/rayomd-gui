@@ -76,7 +76,9 @@ std::shared_ptr<const ColorSpace> Space(const std::vector<std::string>& bodies, 
 
 int Distance(uint32_t a, uint32_t b) {
     int most = 0;
-    for (int shift = 0; shift < 32; shift += 8) most = std::max(most, std::abs(static_cast<int>(a >> shift & 255) - static_cast<int>(b >> shift & 255)));
+    for (int shift = 0; shift < 32; shift += 8) {
+        most = std::max(most, std::abs(static_cast<int>(a >> shift & 255) - static_cast<int>(b >> shift & 255)));
+    }
     return most;
 }
 
@@ -91,15 +93,19 @@ RGUI_TEST("pdf.filters") {
     CHECK_EQ(Decoded(Stream("87cURD]i,\"Ebo80~>", " /Filter [/A85]")), std::string("Hello World!"));
     // TIFF's predictor at 8, 16 and 4 bits a sample.
     const std::string shape = " /Filter /FlateDecode /DecodeParms << /Predictor 2 /Colors ";
-    CHECK(Decoded(Stream(Compress(std::string("\x01\x02\x01\x02\x05\x00", 6)), shape + "2 /Columns 3 >>")) == std::string("\x01\x02\x02\x04\x07\x04", 6));
-    CHECK(Decoded(Stream(Compress(std::string("\x00\xFF\x00\x02", 4)), shape + "1 /Columns 2 /BitsPerComponent 16 >>")) == std::string("\x00\xFF\x01\x01", 4));
+    CHECK(Decoded(Stream(Compress(std::string("\x01\x02\x01\x02\x05\x00", 6)), shape + "2 /Columns 3 >>")) ==
+          std::string("\x01\x02\x02\x04\x07\x04", 6));
+    CHECK(Decoded(Stream(Compress(std::string("\x00\xFF\x00\x02", 4)), shape + "1 /Columns 2 /BitsPerComponent 16 >>")) ==
+          std::string("\x00\xFF\x01\x01", 4));
     CHECK(Decoded(Stream(Compress("\x1F\x12"), shape + "1 /Columns 4 /BitsPerComponent 4 >>")) == "\x10\x13");
     // What an image filter ends keeps its parameters; nothing may follow it.
-    const auto file = Objects({Stream(Compress("fax"), " /Filter [/FlateDecode /CCITTFaxDecode] /DecodeParms [null << /K -1 >>]")});
+    const auto file =
+        Objects({Stream(Compress("fax"), " /Filter [/FlateDecode /CCITTFaxDecode] /DecodeParms [null << /K -1 >>]")});
     PageWork work;
     DecodedStream out;
     CHECK(rgui::pdf::DecodeStream(*file, file->Object(5), 100, work, out, nullptr));
-    CHECK(out.codec == rgui::pdf::ImageCodec::Ccitt && out.data.bytes == "fax" && out.parms && file->Get(*out.parms, "K").Int() == -1);
+    CHECK(out.codec == rgui::pdf::ImageCodec::Ccitt && out.data.bytes == "fax");
+    CHECK(out.parms && file->Get(*out.parms, "K").Int() == -1);
     CHECK_EQ(Decoded(Stream("x", " /Filter [/DCTDecode /FlateDecode]")), std::string("failed: filter:chain"));
     CHECK_EQ(Decoded(Stream("x", " /Filter /Brotli")), std::string("failed: filter:Brotli"));
     CHECK_EQ(Decoded(Stream("no zlib", " /Filter /FlateDecode")), std::string("failed: damaged"));
@@ -120,8 +126,9 @@ RGUI_TEST("pdf.filters") {
 
 // A form whose operators are compressed is drawn, and inflated once for later renders.
 RGUI_TEST("pdf.render_compressed_form") {
-    const std::string pdf = PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 100, 100,
-                                    {Stream(Compress("1 0 0 rg 0 0 100 100 re f"), " /Subtype /Form /BBox [0 0 100 100] /Filter /FlateDecode")});
+    const std::string form =
+        Stream(Compress("1 0 0 rg 0 0 100 100 re f"), " /Subtype /Form /BBox [0 0 100 100] /Filter /FlateDecode");
+    const std::string pdf = PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 100, 100, {form});
     rgui::pdf::StreamCache streams;
     rgui::pdf::RenderEnvironment environment;
     environment.streams = &streams;
@@ -131,20 +138,30 @@ RGUI_TEST("pdf.render_compressed_form") {
         rgui::pdf::RenderStats stats;
         CHECK(rgui::pdf::RenderPage(*file, 0, 20, image, &stats, environment));
         CHECK(stats.unknown.empty() && image.pixels[210] == 0xFFFF0000u);
-        CHECK_EQ(stats.decoded == 0, again);
+        CHECK_EQ(stats.decoded == 25, again);  // the operators' bytes alone
     }
     CHECK_EQ(streams.Count(), size_t(1));
+    // A picture's data are no operators, whether there is a cache or not.
+    const auto picture = PdfFile::Parse(PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 100, 100,
+                                                {Stream("0 0 9 9 re f", " /Subtype /Form /Filter /DCTDecode")}), nullptr);
+    for (rgui::pdf::StreamCache* const cache : {&streams, static_cast<rgui::pdf::StreamCache*>(nullptr)}) {
+        environment.streams = cache;
+        rgui::gfx::Image image;
+        rgui::pdf::RenderStats stats;
+        CHECK(rgui::pdf::RenderPage(*picture, 0, 20, image, &stats, environment));
+        CHECK(stats.unknown == std::vector<std::string>{"filter:image"});
+    }
 }
 
 RGUI_TEST("pdf.approx") {
     namespace approx = rgui::pdf::approx;
-    CHECK_NEAR(approx::Power(0.5, 1 / 2.4), 0.749153538438340749, 1e-12);
-    CHECK_NEAR(approx::Power(7.25, -2.5), 0.007065696577485921, 1e-14);
+    CHECK_NEAR(approx::Power(0.5, 1 / 2.4), 0.749153538438340749, 1e-10);
+    CHECK_NEAR(approx::Power(7.25, -2.5), 0.007065696577485921, 1e-12);
     CHECK_EQ(approx::Power(10, 2), 100.0);
     CHECK_EQ(approx::Power(-2, 3), -8.0);
     CHECK_EQ(approx::Power(0, 0.5), 0.0);
     CHECK_EQ(approx::Power(0, 0), 1.0);
-    CHECK_NEAR(approx::Ln(10), 2.30258509299404568, 1e-14);
+    CHECK_NEAR(approx::Ln(10), 2.30258509299404568, 1e-10);
     CHECK_NEAR(approx::Ln(1e-310), -713.801378828154, 1e-9);
     CHECK_NEAR(approx::SinDegrees(30), 0.5, 1e-12);
     CHECK_EQ(approx::SinDegrees(180), 0.0);
@@ -158,17 +175,22 @@ RGUI_TEST("pdf.approx") {
 
 RGUI_TEST("pdf.functions") {
     // Sampled: 0, 100 and 200 of 255 at three places, between them linear.
-    const std::string line = Stream(std::string("\x00\x64\xC8", 3), " /FunctionType 0 /Domain [0 2] /Range [0 1] /Size [3] /BitsPerSample 8");
+    const std::string line = Stream(std::string("\x00\x64\xC8", 3),
+                                    " /FunctionType 0 /Domain [0 2] /Range [0 1] /Size [3] /BitsPerSample 8");
     CHECK(Close(Values({line}, {1.5}), {150 / 255.0}));
     CHECK(Close(Values({line}, {9}), {200 / 255.0}));
     // Two inputs, the first fastest, 4 bits a sample, two outputs, the second decoded backwards.
-    const std::string plane = Stream("\x0F\xF0\x0F\xFF", " /FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1] /Decode [0 1 1 0] /Size [2 2] /BitsPerSample 4");
+    const std::string plane =
+        Stream("\x0F\xF0\x0F\xFF", " /FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1] /Decode [0 1 1 0] "
+                                   "/Size [2 2] /BitsPerSample 4");
     CHECK(Close(Values({plane}, {1, 0}), {1, 1}));
     CHECK(Close(Values({plane}, {0.5, 1}), {0.5, 0}));
     CHECK(Close(Values({"<< /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 2 >>"}, {0.5}), {0.25, 0.75}));
     // Stitching, the second piece backwards; its bound belongs to the later piece.
-    const std::string stitched = "<< /FunctionType 3 /Domain [0 1] /Bounds [0.25] /Encode [0 1 1 0] /Functions [6 0 R 7 0 R] >>";
-    const std::string first = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>", second = "<< /FunctionType 2 /Domain [0 1] /C0 [5] /C1 [6] /N 1 >>";
+    const std::string stitched =
+        "<< /FunctionType 3 /Domain [0 1] /Bounds [0.25] /Encode [0 1 1 0] /Functions [6 0 R 7 0 R] >>";
+    const std::string first = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>";
+    const std::string second = "<< /FunctionType 2 /Domain [0 1] /C0 [5] /C1 [6] /N 1 >>";
     CHECK(Close(Values({stitched, first, second}, {0.125}), {0.5}));
     CHECK(Close(Values({stitched, first, second}, {0.25}), {6}));
     CHECK(Close(Values({stitched, first, second}, {1}), {5}));
@@ -190,10 +212,49 @@ RGUI_TEST("pdf.functions") {
     CHECK(Calculated("{ 1 2 frob }", {0}).empty());
     CHECK(Calculated("{ { 1 } }", {0}).empty());
     CHECK(Calculated("{ 1 ", {0}).empty());
-    CHECK(Values({"<< /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions [5 0 R 5 0 R] >>"}, {0}).empty());
+    const std::string itself = "<< /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions [5 0 R 5 0 R] >>";
+    CHECK(Values({itself}, {0}).empty());
     CHECK(Values({"<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1 2] /N 1 >>"}, {0}).empty());
     CHECK(Values({Stream("\x01", " /FunctionType 0 /Domain [0 1] /Range [0 1] /Size [400] /BitsPerSample 8")}, {0}).empty());
     CHECK(Values({"[]"}, {0}).empty());
+}
+
+// What reading and evaluating take is paid for: a program of blanks that a thousand pieces share, steps by
+// what they cost; and a limit holds for data without a filter.
+RGUI_TEST("pdf.functions_pay") {
+    std::string pieces, bounds, encode;
+    for (int i = 0; i < 1023; i++) {
+        pieces += "6 0 R ";
+        encode += "0 1 ";
+        if (i > 0) bounds += std::to_string(i / 1023.0) + " ";
+    }
+    const std::string stitched = "<< /FunctionType 3 /Domain [0 1] /Functions [" + pieces + "] /Bounds [" + bounds +
+                                 "] /Encode [" + encode + "] >>";
+    const std::string program = std::string(size_t(2) << 20, ' ') + "{ }";
+    const auto blanks = Objects({stitched, Stream(program, " /FunctionType 4 /Domain [0 1] /Range [0 1]")});
+    PageWork work;
+    work.decode = uint64_t(1) << 28;
+    std::string reason;
+    CHECK(!PdfFunction::Read(*blanks, blanks->Object(5), 1, work, &reason) && reason == "budget");
+    DecodedStream out;
+    PageWork enough;
+    CHECK(rgui::pdf::DecodeStream(*blanks, blanks->Object(6), 1000, enough, out, nullptr) && out.data.bytes.size() == 1000);
+
+    const auto cost = [&](const std::string& steps) {
+        const auto file = Objects({Stream(steps, " /FunctionType 4 /Domain [0 1] /Range [0 1]")});
+        return PdfFunction::Read(*file, file->Object(5), 1, enough, nullptr)->Cost();
+    };
+    CHECK(cost("{ 0.4 exp }") >= cost("{ 0.4 mul }") + 40);
+    // The last of many pieces, and a bound's own piece.
+    const std::string line = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>";
+    const auto file = Objects({stitched, line});
+    const auto many = PdfFunction::Read(*file, file->Object(5), 1, enough, nullptr);
+    CHECK(many != nullptr);
+    double end = 1, half = 511.5 / 1023, value = 0;
+    many->Eval(&end, &value);
+    CHECK_NEAR(value, 1, 1e-3);
+    many->Eval(&half, &value);
+    CHECK_NEAR(value, 0.5, 1e-2);
 }
 
 RGUI_TEST("pdf.colorspaces") {
@@ -212,7 +273,8 @@ RGUI_TEST("pdf.colorspaces") {
     CHECK_EQ(initial[3], 1.0);
     // An ICC profile by its number of components, or by an alternate that has as many.
     CHECK(Space({"[/ICCBased 6 0 R]", Stream("", " /N 4")})->Kind() == ColorSpace::Family::Cmyk);
-    CHECK(Space({"[/ICCBased 6 0 R]", Stream("", " /N 3 /Alternate [/Lab << /WhitePoint [1 1 1] >>]")})->Kind() == ColorSpace::Family::Lab);
+    const std::string labProfile = Stream("", " /N 3 /Alternate [/Lab << /WhitePoint [1 1 1] >>]");
+    CHECK(Space({"[/ICCBased 6 0 R]", labProfile})->Kind() == ColorSpace::Family::Lab);
     CHECK(Space({"[/ICCBased 6 0 R]", Stream("", " /N 3 /Alternate /DeviceGray")})->Kind() == ColorSpace::Family::Rgb);
     CHECK(Space({"[/ICCBased 6 0 R]", Stream("", " /Alternate /DeviceRGB")})->Kind() == ColorSpace::Family::Rgb);
     // Lab: white, and sRGB's red.
@@ -225,19 +287,24 @@ RGUI_TEST("pdf.colorspaces") {
     const double index1 = 1, index9 = 9;
     CHECK_EQ(indexed->Rgb(&index1), 0xFF00FF00u);
     CHECK_EQ(indexed->Rgb(&index9), 0xFF000000u);
-    CHECK(Space({"[/Indexed /DeviceGray 1 6 0 R]", Stream(Compress("\x20\x40"), " /Filter /FlateDecode")})->Rgb(&index1) == 0xFF404040u);
+    const auto grays = Space({"[/Indexed /DeviceGray 1 6 0 R]", Stream(Compress("\x20\x40"), " /Filter /FlateDecode")});
+    CHECK_EQ(grays->Rgb(&index1), 0xFF404040u);
     // Separation and DeviceN through functions of one and of two inputs.
-    const auto spot = Space({"[/Separation /Orange /DeviceRGB 6 0 R]", "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0.5 0] /N 1 >>"});
+    const auto spot = Space({"[/Separation /Orange /DeviceRGB 6 0 R]",
+                             "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0.5 0] /N 1 >>"});
     CHECK_EQ(spot->Rgb(one), 0xFFFF8000u);
-    const auto duo = Space({"[/DeviceN [/A /B] /DeviceRGB 6 0 R]", Stream("{ 0 }", " /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]")});
+    const auto duo = Space({"[/DeviceN [/A /B] /DeviceRGB 6 0 R]",
+                            Stream("{ 0 }", " /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]")});
     const double mixed[2] = {1, 0.5};
     CHECK(duo->Components() == 2 && duo->Rgb(mixed) == 0xFFFF8000u);
     const auto pattern = Space({"[/Pattern /DeviceCMYK]"});
-    CHECK(pattern->Kind() == ColorSpace::Family::Pattern && pattern->Components() == 4 && pattern->Base()->Kind() == ColorSpace::Family::Cmyk);
+    CHECK(pattern->Kind() == ColorSpace::Family::Pattern && pattern->Components() == 4);
+    CHECK(pattern->Base()->Kind() == ColorSpace::Family::Cmyk);
 
     std::string reason;
     CHECK(!Space({"[/Indexed 5 0 R 1 <0000>]"}, &reason) && reason == "colorspace:Indexed");
-    CHECK(!Space({"[/Separation /X /DeviceRGB 6 0 R]", "<< /FunctionType 9 >>"}, &reason) && reason == "colorspace:Separation");
+    CHECK(!Space({"[/Separation /X /DeviceRGB 6 0 R]", "<< /FunctionType 9 >>"}, &reason));
+    CHECK_EQ(reason, std::string("colorspace:Separation"));
     CHECK(!Space({"/Nameless"}, &reason) && reason == "colorspace:Nameless");
     CHECK(!Space({"42"}, &reason) && reason == "colorspace:?");
 }

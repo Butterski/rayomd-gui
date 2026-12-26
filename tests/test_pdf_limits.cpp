@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -414,7 +415,8 @@ RGUI_TEST("pdf.limits_clip_stack") {
     // Word clips every run of its text to the page, whose edges fall between pixels: rectangles
     // make no masks and cost no pixels.
     std::string runs;
-    for (int i = 0; i < 3000; i++) runs += "q 0.37 0.41 99.1 98.3 re W n q 0.37 0.41 99.1 98.3 re W n 0 0 1 rg 50 50 1 1 re f Q Q\n";
+    const std::string twice = "q 0.37 0.41 99.1 98.3 re W n q 0.37 0.41 99.1 98.3 re W n ";
+    for (int i = 0; i < 3000; i++) runs += twice + "0 0 1 rg 50 50 1 1 re f Q Q\n";
     RenderStats boxed;
     Render(PagePdf(runs), 1200, boxed, ms);
     Print("6000 rectangle clips", boxed, ms);
@@ -429,6 +431,60 @@ RGUI_TEST("pdf.limits_clip_stack") {
     CHECK((both.pixels[50 * 100 + 10] & 0xFFFFFF) == 0xFFFFFF);
     CHECK((both.pixels[50 * 100 + 40] & 0xFFFFFF) == 0x0000FF);
     CHECK((both.pixels[50 * 100 + 60] & 0xFFFFFF) == 0xFFFFFF);
+}
+
+// ---- what is read or computed again ------------------------------------------------------
+
+// Small files whose work is all in what one page repeats: each stops at its budget in about its second.
+RGUI_TEST("pdf.limits_repeated_work") {
+    const auto times = [](int count, const std::string& what) {
+        std::string out;
+        for (int i = 0; i < count; i++) out += what;
+        return out;
+    };
+    const auto stops = [](const char* what, const std::string& pdf) {
+        rgui::pdf::StreamCache streams;
+        rgui::pdf::RenderEnvironment cached = TestEnvironment();
+        cached.streams = &streams;
+        RenderStats stats;
+        double ms = 0;
+        const std::clock_t start = std::clock();
+        Render(pdf, 100, stats, ms, cached);
+        ms = 1000.0 * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;  // whatever else the machine does
+        Print(what, stats, ms);
+        CHECK(Has(stats, "budget"));
+        CHECK(ms < 1500 * kSlow);
+    };
+    // A form of blanks: it has no operators to count.
+    const std::string blank =
+        Stream(Compress(std::string(size_t(12) << 20, ' ')), " /Subtype /Form /BBox [0 0 9 9] /Filter /FlateDecode");
+    stops("a form of 12 MiB of blanks, drawn again and again",
+          PagePdf(times(1000, "/F Do "), "<< /XObject << /F 5 0 R >> >>", 100, 100, {blank}));
+    // Colours through long programs.
+    const std::string space = "<< /ColorSpace << /S [/Separation /Spot /DeviceGray 5 0 R] >> >>";
+    for (const char* const step : {"0.9 exp ", "90 7 roll ", "7 atan ", "dup pop "}) {
+        const std::string fill = step[0] == '9' ? times(90, "0 ") : "";
+        const std::string program =
+            Stream("{ " + fill + times(1300, step) + "}", " /FunctionType 4 /Domain [0 1] /Range [0 1]");
+        stops(step, PagePdf("/S cs " + times(1 << 18, "1 sc "), space, 100, 100, {program}));
+    }
+    // Resources by the name of the last of many, and one with many entries.
+    std::string names;
+    for (int i = 0; i < 100000; i++) names += "/G" + std::to_string(i) + " 5 0 R ";
+    const std::string states = times(1 << 16, "/Z gs ");
+    stops("the last of 100,000 names",
+          PagePdf(states, "<< /ExtGState << " + names + " /Z 5 0 R >> >>", 100, 100, {"<< /ca 1 >>"}));
+    stops("a state of 100,000 entries",
+          PagePdf(states, "<< /ExtGState << /Z 5 0 R >> >>", 100, 100, {"<< " + names + " >>"}));
+    // TIFF's predictor over single bits.
+    std::vector<std::string> bits;
+    for (int i = 0; i < 3; i++) {
+        bits.push_back(Stream(Compress(std::string(size_t(16) << 20, static_cast<char>(i))),
+                              " /Subtype /Form /BBox [0 0 9 9] /Filter /FlateDecode "
+                              "/DecodeParms << /Predictor 2 /BitsPerComponent 1 /Columns 80000 >>"));
+    }
+    stops("single bits through a predictor",
+          PagePdf("/A Do /B Do /C Do", "<< /XObject << /A 5 0 R /B 6 0 R /C 7 0 R >> >>", 100, 100, bits));
 }
 
 // ---- images ------------------------------------------------------------------------------

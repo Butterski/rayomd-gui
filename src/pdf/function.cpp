@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "pdf/function.h"
+#include "pdf/function_parts.h"
 
-#include "pdf/approx.h"
 #include "pdf/filters.h"
 #include "pdf/numeric.h"
 #include "pdf/syntax.h"
@@ -13,76 +12,32 @@
 namespace rgui::pdf {
 namespace {
 
-using RayoMd::ExactMath::Floor;
-
-constexpr size_t kMaxSampledInputs = 4;
-// PostScript calculator functions: the stack Adobe's limits ask for, and braces within braces.
-constexpr int kStack = 100;
+// Braces within braces of a calculator function.
 constexpr int kMaxBraces = 32;
-constexpr double kHuge = 1e300;
 
-double Truncate(double v) {
-    return v < 0 ? -Floor(-v) : Floor(v);
-}
-
-int32_t ToInt(double v) {
-    return static_cast<int32_t>(Within(v, -2147483648.0, 2147483647.0));
-}
-
-enum class Op : uint8_t {
-    Push, PushTruth, Jump, JumpUnless,
-    Abs, Add, Atan, Ceiling, Cos, Cvi, Cvr, Div, Exp, Floor, Idiv, Ln, Log, Mod, Mul, Neg, Round, Sin, Sqrt, Sub, Truncate,
-    And, Bitshift, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, Xor,
-    Copy, Dup, Exch, Index, Pop, Roll,
-};
+using Op = PdfFunction::Step::Op;
 
 struct OpName {
     std::string_view name;
     Op op;
-    uint8_t operands;  // it needs on the stack
+    uint8_t operands;   // it needs on the stack
+    uint8_t units = 5;  // of PageWork::Pay that it takes at most
 };
 
 constexpr OpName kOps[] = {
-    {"abs", Op::Abs, 1},     {"add", Op::Add, 2},     {"atan", Op::Atan, 2},         {"ceiling", Op::Ceiling, 1},
-    {"cos", Op::Cos, 1},     {"cvi", Op::Cvi, 1},     {"cvr", Op::Cvr, 1},           {"div", Op::Div, 2},
-    {"exp", Op::Exp, 2},     {"floor", Op::Floor, 1}, {"idiv", Op::Idiv, 2},         {"ln", Op::Ln, 1},
-    {"log", Op::Log, 1},     {"mod", Op::Mod, 2},     {"mul", Op::Mul, 2},           {"neg", Op::Neg, 1},
-    {"round", Op::Round, 1}, {"sin", Op::Sin, 1},     {"sqrt", Op::Sqrt, 1},         {"sub", Op::Sub, 2},
-    {"and", Op::And, 2},     {"eq", Op::Eq, 2},       {"truncate", Op::Truncate, 1}, {"bitshift", Op::Bitshift, 2},
-    {"ge", Op::Ge, 2},       {"gt", Op::Gt, 2},       {"le", Op::Le, 2},             {"lt", Op::Lt, 2},
-    {"ne", Op::Ne, 2},       {"not", Op::Not, 1},     {"or", Op::Or, 2},             {"xor", Op::Xor, 2},
-    {"copy", Op::Copy, 1},   {"dup", Op::Dup, 1},     {"exch", Op::Exch, 2},         {"index", Op::Index, 1},
-    {"pop", Op::Pop, 1},     {"roll", Op::Roll, 2},
+    {"abs", Op::Abs, 1},        {"add", Op::Add, 2},        {"atan", Op::Atan, 2, 35},        {"ceiling", Op::Ceiling, 1, 9},
+    {"cos", Op::Cos, 1, 32},    {"cvi", Op::Cvi, 1, 9},     {"cvr", Op::Cvr, 1},              {"div", Op::Div, 2},
+    {"exp", Op::Exp, 2, 60},    {"floor", Op::Floor, 1, 9}, {"idiv", Op::Idiv, 2, 18},        {"ln", Op::Ln, 1, 20},
+    {"log", Op::Log, 1, 20},    {"mod", Op::Mod, 2, 8},     {"mul", Op::Mul, 2},              {"neg", Op::Neg, 1},
+    {"round", Op::Round, 1, 9}, {"sin", Op::Sin, 1, 32},    {"sqrt", Op::Sqrt, 1, 9},         {"sub", Op::Sub, 2},
+    {"and", Op::And, 2},        {"eq", Op::Eq, 2},          {"truncate", Op::Truncate, 1, 9}, {"bitshift", Op::Bitshift, 2},
+    {"ge", Op::Ge, 2},          {"gt", Op::Gt, 2},          {"le", Op::Le, 2},                {"lt", Op::Lt, 2},
+    {"ne", Op::Ne, 2},          {"not", Op::Not, 1},        {"or", Op::Or, 2},                {"xor", Op::Xor, 2},
+    {"copy", Op::Copy, 1, 80},  {"dup", Op::Dup, 1},        {"exch", Op::Exch, 2},            {"index", Op::Index, 1},
+    {"pop", Op::Pop, 1},        {"roll", Op::Roll, 2, 200},
 };
 
 } // namespace
-
-struct PdfFunction::Step {
-    Op op;
-    uint8_t operands;
-    uint32_t target;  // of a jump
-    double value;     // pushed
-};
-
-struct PdfFunction::Part {
-    int type = 0;
-    size_t inputs = 0;
-    size_t outputs = 0;
-    std::vector<double> domain;  // a pair an input
-    std::vector<double> range;   // a pair an output, or empty
-    std::vector<double> encode;  // sampled: a pair an input; stitching: a pair a piece
-    // Sampled: samples along each input, and the values, the first input's running fastest.
-    size_t size[kMaxSampledInputs] = {};
-    std::vector<float> samples;
-    // Exponential.
-    std::vector<double> c0, c1;
-    double exponent = 1;
-    // Stitching: where pieces start and end, one more than them, and their parts.
-    std::vector<double> bounds;
-    std::vector<uint32_t> pieces;
-    std::vector<Step> steps;
-    uint32_t cost = 0;
-};
 
 PdfFunction::PdfFunction() = default;
 PdfFunction::~PdfFunction() = default;
@@ -119,10 +74,8 @@ private:
         const auto items = file_.Get(dict, key).Array();
         if (items.size() > most) return false;
         out.resize(items.size());
-        for (size_t i = 0; i < items.size(); i++) {
-            if (!file_.Number(items[i], out[i])) return false;
-            out[i] = Within(out[i], -kHuge, kHuge);
-        }
+        if (!file_.Numbers(file_.Get(dict, key), out.data(), out.size())) return items.empty();
+        for (double& v : out) v = Within(v, -kHugeValue, kHugeValue);
         return true;
     }
     // Pairs of a lower and an upper bound; none when absent.
@@ -140,8 +93,9 @@ private:
 
     bool Sampled(const PdfValue& dict, Part& part) {
         std::vector<double> sizes, decode;
-        if (part.outputs == 0 || part.inputs > kMaxSampledInputs || !Numbers(dict, "Size", kMaxSampledInputs, sizes) ||
-            sizes.size() != part.inputs || !Numbers(dict, "Encode", 2 * kMaxSampledInputs, part.encode) ||
+        constexpr size_t kMost = Part::kMaxSampledInputs;
+        if (part.outputs == 0 || part.inputs > kMost || !Numbers(dict, "Size", kMost, sizes) ||
+            sizes.size() != part.inputs || !Numbers(dict, "Encode", 2 * kMost, part.encode) ||
             !Numbers(dict, "Decode", 2 * kMaxValues, decode)) {
             return false;
         }
@@ -183,7 +137,7 @@ private:
             const double* const pair = &decode[2 * (i % part.outputs)];
             part.samples[i] = static_cast<float>(Within(pair[0] + sample * (pair[1] - pair[0]) / most, -1e30, 1e30));
         }
-        part.cost = static_cast<uint32_t>(10 + (part.outputs << part.inputs) * 2);
+        part.cost = static_cast<uint32_t>(20 + 20 * part.inputs + ((10 + part.outputs + part.outputs / 2) << part.inputs));
         return true;
     }
 
@@ -197,7 +151,7 @@ private:
         if (part.c0.size() != outputs || part.c1.size() != outputs) return false;
         part.outputs = outputs;
         file_.Number(file_.Get(dict, "N"), part.exponent);
-        part.cost = static_cast<uint32_t>((part.exponent == 1 ? 5 : 60) + 2 * outputs);
+        part.cost = static_cast<uint32_t>((part.exponent == 1 ? 25 : 80) + 3 * outputs);
         return true;
     }
 
@@ -220,24 +174,27 @@ private:
             part.cost = std::max(part.cost, own.cost);
             part.pieces.push_back(static_cast<uint32_t>(index));
         }
-        part.cost += 10;
+        part.cost += 60;
         return true;
     }
 
     bool Calculator(const PdfValue& dict, Part& part) {
         DecodedStream data;
         if (part.outputs == 0 || !Data(dict, data)) return false;
+        if (!work_.Pay(data.data.bytes.size())) return false;
+        units_ = 0;
         syntax::Cursor cursor{data.data.bytes, 0};
         syntax::SkipSpace(cursor);
         if (cursor.Peek() != '{') return false;
         cursor.pos++;
         if (!Braces(cursor, part.steps, 0)) return false;
-        part.cost = static_cast<uint32_t>(20 + 4 * part.steps.size());
+        part.cost = 20 + units_;
         return true;
     }
 
-    bool AddStep(std::vector<Step>& steps, const Step& step) {
+    bool AddStep(std::vector<Step>& steps, const Step& step, uint32_t units = 4) {
         steps.push_back(step);
+        units_ += units;
         return ++steps_ <= kMaxSteps;
     }
 
@@ -261,10 +218,11 @@ private:
             if (token == "true" || token == "false") {
                 if (!AddStep(steps, {Op::PushTruth, 0, 0, token == "true" ? 1.0 : 0.0})) return false;
             } else if (syntax::ParseNumber(token, number)) {
-                if (!AddStep(steps, {Op::Push, 0, 0, Within(number.Number(), -kHuge, kHuge)})) return false;
+                if (!AddStep(steps, {Op::Push, 0, 0, Within(number.Number(), -kHugeValue, kHugeValue)})) return false;
             } else {
-                const auto op = std::find_if(std::begin(kOps), std::end(kOps), [&](const OpName& o) { return o.name == token; });
-                if (op == std::end(kOps) || !AddStep(steps, {op->op, op->operands, 0, 0})) return false;
+                const auto named = [&](const OpName& o) { return o.name == token; };
+                const auto op = std::find_if(std::begin(kOps), std::end(kOps), named);
+                if (op == std::end(kOps) || !AddStep(steps, {op->op, op->operands, 0, 0}, op->units)) return false;
             }
         }
     }
@@ -295,6 +253,7 @@ private:
     size_t read_ = 0;
     size_t samples_ = 0;
     size_t steps_ = 0;
+    uint32_t units_ = 0;  // of the program being read: each of its steps runs once at most
 };
 
 std::shared_ptr<const PdfFunction> PdfFunction::Read(const PdfFile& file, const PdfValue& value, int inputs, PageWork& work,
@@ -319,198 +278,7 @@ std::shared_ptr<const PdfFunction> PdfFunction::Read(const PdfFile& file, const 
         out->cost_ += part.cost;
         out->roots_.push_back(static_cast<uint32_t>(root));
     }
-    out->inputs_ = inputs;
     return out;
-}
-
-void PdfFunction::Eval(const double* in, double* out) const {
-    for (const uint32_t root : roots_) {
-        const Part& part = parts_[root];
-        Eval(part, in, out);
-        out += part.outputs;
-    }
-}
-
-void PdfFunction::Eval(const Part& part, const double* in, double* out) const {
-    double x[kMaxValues];
-    for (size_t i = 0; i < part.inputs; i++) x[i] = Within(in[i], part.domain[2 * i], part.domain[2 * i + 1]);
-    if (part.type == 0) {
-        Sample(part, x, out);
-    } else if (part.type == 2) {
-        const double t = part.exponent == 1 ? x[0] : approx::Power(x[0], part.exponent);
-        for (size_t j = 0; j < part.outputs; j++) out[j] = part.c0[j] + t * (part.c1[j] - part.c0[j]);
-    } else if (part.type == 3) {
-        size_t piece = 0;
-        while (piece + 1 < part.pieces.size() && x[0] >= part.bounds[piece + 1]) piece++;
-        const double from = part.bounds[piece], span = part.bounds[piece + 1] - from;
-        const double e0 = part.encode[2 * piece], e1 = part.encode[2 * piece + 1];
-        const double encoded = span > 0 ? e0 + (x[0] - from) * (e1 - e0) / span : e0;
-        Eval(parts_[part.pieces[piece]], &encoded, out);
-    } else {
-        Calculate(part, x, out);
-    }
-    const bool ranged = !part.range.empty();
-    for (size_t j = 0; j < part.outputs; j++) {
-        out[j] = ranged ? Within(out[j], part.range[2 * j], part.range[2 * j + 1]) : Within(out[j], -kHuge, kHuge);
-    }
-}
-
-// Linear between the samples around the point, in every input.
-void PdfFunction::Sample(const Part& part, const double* in, double* out) {
-    size_t base = 0, stride = part.outputs;
-    size_t steps[kMaxSampledInputs];
-    double weights[kMaxSampledInputs];
-    for (size_t i = 0; i < part.inputs; i++) {
-        const double lo = part.domain[2 * i], span = part.domain[2 * i + 1] - lo;
-        const double e0 = part.encode[2 * i], e1 = part.encode[2 * i + 1];
-        const double last = static_cast<double>(part.size[i] - 1);
-        const double at = Within(span > 0 ? e0 + (in[i] - lo) * (e1 - e0) / span : e0, 0, last);
-        const double whole = std::min(Floor(at), std::max(last - 1, 0.0));
-        base += static_cast<size_t>(whole) * stride;
-        steps[i] = part.size[i] > 1 ? stride : 0;
-        weights[i] = at - whole;
-        stride *= part.size[i];
-    }
-    std::fill(out, out + part.outputs, 0.0);
-    for (size_t corner = 0; corner < size_t(1) << part.inputs; corner++) {
-        size_t index = base;
-        double weight = 1;
-        for (size_t i = 0; i < part.inputs; i++) {
-            const bool upper = (corner >> i & 1) != 0;
-            index += upper ? steps[i] : 0;
-            weight *= upper ? weights[i] : 1 - weights[i];
-        }
-        if (weight == 0) continue;
-        for (size_t j = 0; j < part.outputs; j++) out[j] += weight * static_cast<double>(part.samples[index + j]);
-    }
-}
-
-void PdfFunction::Calculate(const Part& part, const double* in, double* out) {
-    double stack[kStack + 1];  // stack[0] stays unused, so that an empty stack has a top
-    bool truth[kStack + 1] = {};
-    int top = 0;
-    for (size_t i = 0; i < part.inputs; i++) stack[++top] = in[i];
-    for (size_t at = 0; at < part.steps.size(); at++) {
-        const Step& step = part.steps[at];
-        // A program that takes what is not there, or puts too much: its results are what it has.
-        if (top < step.operands || top >= kStack) break;
-        double& a = stack[top];
-        double& b = stack[std::max(top - 1, 0)];  // the one below, of two operands the first
-        const auto two = [&](double value) {      // both replaced by `value`
-            b = Within(value, -kHuge, kHuge);
-            top--;
-        };
-        const auto decide = [&](bool value) {
-            two(value ? 1 : 0);
-            truth[top] = true;
-        };
-        const auto bits = [&](int32_t value) {
-            const bool both = truth[top] && truth[top - 1];
-            two(value);
-            truth[top] = both;
-        };
-        bool number = true;  // the result on top is no truth value
-        switch (step.op) {
-            case Op::Push: stack[++top] = step.value; break;
-            case Op::PushTruth: stack[++top] = step.value; truth[top] = true; number = false; break;
-            case Op::Jump: at = step.target - size_t(1); number = false; break;
-            case Op::JumpUnless:
-                if (a == 0) at = step.target - size_t(1);
-                top--;
-                number = false;
-                break;
-            case Op::Abs: a = a < 0 ? -a : a; break;
-            case Op::Add: two(b + a); break;
-            case Op::Atan: two(approx::AtanDegrees(b, a)); break;
-            case Op::Ceiling: a = -Floor(-a); break;
-            case Op::Cos: a = approx::CosDegrees(a); break;
-            case Op::Cvi: case Op::Truncate: a = Truncate(a); break;
-            case Op::Cvr: break;
-            case Op::Div: two(a != 0 ? b / a : 0); break;
-            case Op::Exp: two(approx::Power(b, a)); break;
-            case Op::Floor: a = Floor(a); break;
-            case Op::Idiv: two(ToInt(a) != 0 ? Truncate(static_cast<double>(ToInt(b)) / ToInt(a)) : 0); break;
-            case Op::Ln: a = approx::Ln(a); break;
-            case Op::Log: a = approx::Ln(a) / 2.30258509299404568; break;
-            case Op::Mod: two(ToInt(a) != 0 ? static_cast<double>(int64_t(ToInt(b)) % ToInt(a)) : 0); break;
-            case Op::Mul: two(b * a); break;
-            case Op::Neg: a = -a; break;
-            case Op::Round: a = Floor(a + 0.5); break;
-            case Op::Sin: a = approx::SinDegrees(a); break;
-            case Op::Sqrt: a = a > 0 ? RayoMd::ExactMath::Sqrt(a) : 0; break;
-            case Op::Sub: two(b - a); break;
-            case Op::And: bits(ToInt(b) & ToInt(a)); number = false; break;
-            case Op::Or: bits(ToInt(b) | ToInt(a)); number = false; break;
-            case Op::Xor: bits(ToInt(b) ^ ToInt(a)); number = false; break;
-            case Op::Bitshift: {
-                const int32_t by = ToInt(a);
-                const uint32_t value = static_cast<uint32_t>(ToInt(b));
-                two(by <= -32 || by >= 32 ? 0 : static_cast<int32_t>(by < 0 ? value >> -by : value << by));
-                break;
-            }
-            case Op::Eq: decide(b == a); number = false; break;
-            case Op::Ge: decide(b >= a); number = false; break;
-            case Op::Gt: decide(b > a); number = false; break;
-            case Op::Le: decide(b <= a); number = false; break;
-            case Op::Lt: decide(b < a); number = false; break;
-            case Op::Ne: decide(b != a); number = false; break;
-            case Op::Not: a = truth[top] ? (a == 0 ? 1 : 0) : ~ToInt(a); number = false; break;
-            case Op::Copy: {
-                const int n = ToInt(a);
-                top--;
-                number = false;
-                if (n < 0 || n > top || top + n > kStack) return Finish(part, stack, top, out);
-                for (int i = 0; i < n; i++, top++) {
-                    stack[top + 1] = stack[top + 1 - n];
-                    truth[top + 1] = truth[top + 1 - n];
-                }
-                break;
-            }
-            case Op::Dup:
-                stack[top + 1] = a;
-                truth[top + 1] = truth[top];
-                top++;
-                number = false;
-                break;
-            case Op::Exch:
-                std::swap(a, b);
-                std::swap(truth[top], truth[top - 1]);
-                number = false;
-                break;
-            case Op::Index: {
-                const int n = ToInt(a);
-                number = false;
-                if (n < 0 || n >= top - 1) return Finish(part, stack, top - 1, out);
-                truth[top] = truth[top - 1 - n];
-                a = stack[top - 1 - n];
-                break;
-            }
-            case Op::Pop: top--; number = false; break;
-            case Op::Roll: {
-                const int by = ToInt(a), n = ToInt(b);
-                top -= 2;
-                number = false;
-                if (n < 0 || n > top) return Finish(part, stack, top, out);
-                if (n == 0) break;
-                const int turn = ((by % n) + n) % n;
-                double* const first = stack + top - n + 1;
-                bool* const firstTruth = truth + top - n + 1;
-                std::rotate(first, first + (n - turn), first + n);
-                std::rotate(firstTruth, firstTruth + (n - turn), firstTruth + n);
-                break;
-            }
-        }
-        if (number) truth[top] = false;
-    }
-    Finish(part, stack, top, out);
-}
-
-// The results: what lies on top of the stack, zeros for what is not there.
-void PdfFunction::Finish(const Part& part, const double* stack, int top, double* out) {
-    for (size_t j = 0; j < part.outputs; j++) {
-        const int at = top - static_cast<int>(part.outputs - 1 - j);
-        out[j] = at > 0 ? stack[at] : 0;
-    }
 }
 
 } // namespace rgui::pdf

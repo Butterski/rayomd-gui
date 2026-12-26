@@ -4,6 +4,7 @@
 #include "common/exact_math.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -20,28 +21,35 @@ double Bounded(double v) {
     return v > -kHuge ? (v < kHuge ? v : kHuge) : -kHuge;  // NaN becomes -kHuge
 }
 
+// terms[0] q^(N - 1) + ... + terms[N - 1].
+template <size_t N>
+double Series(const double (&terms)[N], double q) {
+    double sum = terms[0];
+    for (size_t i = 1; i < N; i++) sum = sum * q + terms[i];
+    return sum;
+}
+
 // e^x: 2^n e^r with |r| <= ln 2 / 2, e^r by its series.
 double Exp(double x) {
     if (!(x > -700)) return 0;
     if (x > 690) return kHuge;
-    const double n = Floor(x / kLn2 + 0.5), r = x - n * kLn2;
-    double sum = 1;
-    for (int k = 11; k > 0; k--) sum = 1 + sum * r / k;
-    const uint64_t bits = static_cast<uint64_t>(static_cast<int64_t>(n) + 1023) << 52;
+    const int64_t n = static_cast<int64_t>(x * (1 / kLn2) + (x < 0 ? -0.5 : 0.5));
+    constexpr double kTerms[] = {1.0 / 362880, 1.0 / 40320, 1.0 / 5040, 1.0 / 720, 1.0 / 120, 1.0 / 24, 1.0 / 6, 0.5, 1, 1};
+    const uint64_t bits = static_cast<uint64_t>(n + 1023) << 52;
     double scale;
     std::memcpy(&scale, &bits, sizeof scale);
-    return sum * scale;
+    return Series(kTerms, x - static_cast<double>(n) * kLn2) * scale;
 }
 
 // The sine of r radians, |r| <= pi / 4.
 double SinSmall(double r) {
-    const double s = r * r;
-    return r * (1 - s / 6 * (1 - s / 20 * (1 - s / 42 * (1 - s / 72 * (1 - s / 110)))));
+    constexpr double kTerms[] = {-1.0 / 39916800, 1.0 / 362880, -1.0 / 5040, 1.0 / 120, -1.0 / 6, 1};
+    return r * Series(kTerms, r * r);
 }
 
 double CosSmall(double r) {
-    const double s = r * r;
-    return 1 - s / 2 * (1 - s / 12 * (1 - s / 30 * (1 - s / 56 * (1 - s / 90 * (1 - s / 132)))));
+    constexpr double kTerms[] = {1.0 / 479001600, -1.0 / 3628800, 1.0 / 40320, -1.0 / 720, 1.0 / 24, -0.5, 1};
+    return Series(kTerms, r * r);
 }
 
 } // namespace
@@ -66,9 +74,8 @@ double Ln(double x) {
     }
     // ln m = 2 (s + s^3 / 3 + s^5 / 5 + ...), |s| < 0.172.
     const double s = (m - 1) / (m + 1), q = s * s;
-    double sum = 0;
-    for (int k = 13; k > 0; k -= 2) sum = sum * q + 1.0 / k;
-    return exponent * kLn2 + 2 * s * sum;
+    constexpr double kTerms[] = {1.0 / 11, 1.0 / 9, 1.0 / 7, 1.0 / 5, 1.0 / 3, 1};
+    return exponent * kLn2 + 2 * s * Series(kTerms, q);
 }
 
 double Power(double x, double y) {
@@ -109,10 +116,9 @@ double AtanDegrees(double y, double x) {
     double t = ax > ay ? ay / ax : ax / ay;
     const bool upper = t > 0.4142135623730950;
     if (upper) t = (t - 1) / (t + 1);
-    const double q = t * t;
-    double sum = 0;
-    for (int k = 23; k > 0; k -= 2) sum = 1.0 / k - sum * q;
-    double angle = t * sum * (180 / kPi) + (upper ? 45 : 0);
+    constexpr double kTerms[] = {-1.0 / 23, 1.0 / 21, -1.0 / 19, 1.0 / 17, -1.0 / 15, 1.0 / 13,
+                                 -1.0 / 11, 1.0 / 9,  -1.0 / 7,  1.0 / 5,  -1.0 / 3,  1};
+    double angle = t * Series(kTerms, t * t) * (180 / kPi) + (upper ? 45 : 0);
     if (ay >= ax) angle = 90 - angle;
     if (x < 0) angle = 180 - angle;
     if (y < 0) angle = 360 - angle;

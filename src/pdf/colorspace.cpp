@@ -57,7 +57,7 @@ public:
         Shared space;
         if (depth <= kMaxDepth && !work_.Stopped()) {
             if (items.size() > 1) {
-                space = Family(family, items, depth);
+                space = Array(family, items, depth);
             } else {
                 space = Named(family, depth);
             }
@@ -80,26 +80,24 @@ private:
         return named.IsNull() ? nullptr : Read(named, depth + 1);
     }
 
-    Shared Family(std::string_view family, PdfSpan<PdfValue> items, int depth) {
+    Shared Array(std::string_view family, PdfSpan<PdfValue> items, int depth) {
         if (family == "ICCBased") return Profiled(items, depth);
         if (family == "Indexed" || family == "I") return Indexed(items, depth);
         if (family == "Separation" || family == "DeviceN") return Tinted(family == "DeviceN", items, depth);
         if (family == "Lab") {
             ColorSpace lab;
-            lab.family_ = ColorSpace::Family::Lab;
+            lab.family_ = Family::Lab;
             lab.components_ = 3;
-            const auto range = file_.Get(items[1], "Range").Array();
-            double read[4];
-            bool ok = range.size() == 4;
-            for (size_t i = 0; i < 4 && ok; i++) ok = file_.Number(range[i], read[i]);
-            if (ok && read[0] <= read[1] && read[2] <= read[3]) std::copy(read, read + 4, lab.range_);
+            double range[4];
+            const bool read = file_.Numbers(file_.Get(file_.Resolve(items[1]), "Range"), range, 4);
+            if (read && range[0] <= range[1] && range[2] <= range[3]) std::copy(range, range + 4, lab.range_);
             return Make(std::move(lab));
         }
         if (family == "Pattern") {
             ColorSpace pattern;
-            pattern.family_ = ColorSpace::Family::Pattern;
+            pattern.family_ = Family::Pattern;
             pattern.base_ = Read(items[1], depth + 1);
-            if (!pattern.base_ || pattern.base_->family_ == ColorSpace::Family::Pattern) return nullptr;
+            if (!pattern.base_ || pattern.base_->family_ == Family::Pattern) return nullptr;
             pattern.components_ = pattern.base_->components_;
             return Make(std::move(pattern));
         }
@@ -113,7 +111,7 @@ private:
         if (!alternate.IsNull()) {
             Shared space = Read(alternate, depth + 1);
             // Some files leave /N out, which they must not.
-            if (space && (space->components_ == n || n == 0) && space->family_ <= ColorSpace::Family::Lab) return space;
+            if (space && (space->components_ == n || n == 0) && space->family_ <= Family::Lab) return space;
             failed_ = {};
         }
         return n == 1 || n == 3 || n == 4 ? Device(static_cast<int>(n)) : nullptr;
@@ -122,11 +120,11 @@ private:
     Shared Indexed(PdfSpan<PdfValue> items, int depth) {
         if (items.size() < 4) return nullptr;
         ColorSpace indexed;
-        indexed.family_ = ColorSpace::Family::Indexed;
+        indexed.family_ = Family::Indexed;
         indexed.base_ = Read(items[1], depth + 1);
         const int64_t last = file_.Resolve(items[2]).Int(-1);
-        if (!indexed.base_ || indexed.base_->family_ == ColorSpace::Family::Indexed ||
-            indexed.base_->family_ == ColorSpace::Family::Pattern || last < 0) {
+        if (!indexed.base_ || indexed.base_->family_ == Family::Indexed || indexed.base_->family_ == Family::Pattern ||
+            last < 0) {
             return nullptr;
         }
         const PdfValue& table = file_.Resolve(items[3]);
@@ -157,12 +155,12 @@ private:
     Shared Tinted(bool several, PdfSpan<PdfValue> items, int depth) {
         if (items.size() < 4) return nullptr;
         ColorSpace tint;
-        tint.family_ = ColorSpace::Family::Tint;
+        tint.family_ = Family::Tint;
         const size_t names = several ? file_.Resolve(items[1]).Array().size() : 1;
         if (names == 0 || names > static_cast<size_t>(kMaxComponents)) return nullptr;
         tint.components_ = static_cast<int>(names);
         tint.base_ = Read(items[2], depth + 1);
-        if (!tint.base_ || tint.base_->family_ > ColorSpace::Family::Lab) return nullptr;
+        if (!tint.base_ || tint.base_->family_ > Family::Lab) return nullptr;
         tint.tint_ = PdfFunction::Read(file_, items[3], tint.components_, work_, nullptr);
         if (!tint.tint_ || tint.tint_->Outputs() != tint.base_->components_) return nullptr;
         return Make(std::move(tint));
@@ -189,9 +187,9 @@ const std::shared_ptr<const ColorSpace>& ColorSpace::Device(int components) {
         space->components_ = count;
         return std::shared_ptr<const ColorSpace>(std::move(space));
     };
-    static const std::shared_ptr<const ColorSpace> gray = make(Family::Gray, 1), rgb = make(Family::Rgb, 3), cmyk = make(Family::Cmyk, 4),
-                                                   pattern = make(Family::Pattern, 0);
-    return components == 1 ? gray : components == 3 ? rgb : components == 4 ? cmyk : pattern;
+    static const std::shared_ptr<const ColorSpace> spaces[] = {make(Family::Pattern, 0), make(Family::Gray, 1),
+                                                               make(Family::Rgb, 3), make(Family::Cmyk, 4)};
+    return spaces[components == 1 ? 1 : components == 3 ? 2 : components == 4 ? 3 : 0];
 }
 
 void ColorSpace::Initial(double* c) const {
@@ -211,8 +209,10 @@ uint32_t ColorSpace::Rgb(const double* c) const {
         case Family::Cmyk: return CmykToRgb(c);
         case Family::Lab:
             return LabToRgb(Within(c[0], 0, 100), Within(c[1], range_[0], range_[1]), Within(c[2], range_[2], range_[3]));
-        case Family::Indexed:
-            return palette_[static_cast<size_t>(Within(RayoMd::ExactMath::Floor(c[0] + 0.5), 0, static_cast<double>(palette_.size() - 1)))];
+        case Family::Indexed: {
+            const double last = static_cast<double>(palette_.size() - 1);
+            return palette_[static_cast<size_t>(Within(RayoMd::ExactMath::Floor(c[0] + 0.5), 0, last))];
+        }
         case Family::Tint: {
             double alternate[kMaxComponents];
             tint_->Eval(c, alternate);
@@ -237,10 +237,10 @@ void ColorSpace::DefaultDecode(int bits, double* pairs) const {
 
 uint32_t ColorSpace::Cost() const {
     switch (family_) {
-        case Family::Cmyk: return 30;
+        case Family::Cmyk: return 45;
         case Family::Lab: return 200;
         case Family::Tint: return tint_->Cost() + base_->Cost();
-        default: return 4;
+        default: return 12;
     }
 }
 

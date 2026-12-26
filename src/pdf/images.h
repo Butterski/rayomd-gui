@@ -96,10 +96,6 @@ public:
 
     size_t Bytes() const { return cache_.Bytes(); }
     size_t Count() const { return cache_.Count(); }
-    void Clear() {
-        cache_.Clear();
-        globals_.Clear();
-    }
 
 private:
     struct Key {

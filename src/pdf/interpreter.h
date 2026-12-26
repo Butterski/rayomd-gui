@@ -130,7 +130,7 @@ private:
     // ---- operands and resources
     static bool Numbers(const Operands& ops, size_t n, double* out);
     const PdfValue& Resource(const PdfValue& resources, std::string_view category, std::string_view name,
-                             const PdfValue** entry = nullptr) const;
+                             const PdfValue** entry = nullptr);
     const ColorSpace* SpaceOf(const PdfValue& value, const PdfValue& resources);
     const PdfFont* FontOf(const PdfValue& resources, std::string_view name);
     bool Content(const PdfValue& entry, PdfData& out);
@@ -152,6 +152,7 @@ private:
     void Mix(Ink& ink, const double* c);
 
     // ---- paths
+    float DrawnWidth() const;
     void Stroke(const gfx::Path& path);
     void Paint(bool close, bool fill, gfx::FillRule rule, bool stroke);
     void PathOperator(char op, const Operands& ops);
@@ -159,16 +160,25 @@ private:
 
     // ---- text
     static bool Upright(const Matrix& m);
-    bool GlyphVisible(const Matrix& trm) const;
     bool BandText(const Matrix& fontToText, bool fill, bool stroke, bool source);
     bool CountGlyph();
-    void DrawGlyph(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText, bool fill, bool stroke);
+    // What the glyphs of a string share: their matrix (ems to device) but for where each lies, whether
+    // they come from the glyph cache, and what they may touch from their origins on.
+    struct GlyphRun {
+        Matrix trm;
+        bool cached;
+        double x0, y0, x1, y1;
+    };
+    GlyphRun RunOf(const Matrix& fontToText, bool fill, bool stroke) const;
+    void DrawGlyph(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText, GlyphRun& run, bool fill,
+                   bool stroke);
     void ShowText(std::string_view bytes);
-    void ShowDownwards(const PdfFont& font, std::string_view bytes, const Matrix& fontToText, bool fill, bool stroke);
     void SkipText(const PdfFont& font, std::string_view bytes);
-    void Advance(const PdfFont& font, const PdfGlyph& glyph);
+    void Advance(const PdfGlyph& glyph, bool down);
+    void ShowDownwards(const PdfFont& font, std::string_view bytes, const Matrix& fontToText, GlyphRun& run, bool fill,
+                       bool stroke);
     void MoveLine(double tx, double ty);
-    void TextOperator(std::string_view op, const Operands& ops, const PdfValue& resources);
+    bool TextOperator(std::string_view op, const Operands& ops, const PdfValue& resources);
 
     // ---- XObjects and shadings (interpreter_xobject.cpp)
     void Do(std::string_view name, const PdfValue& resources, int depth);

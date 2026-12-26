@@ -16,6 +16,9 @@ namespace rgui::pdf {
 
 class PdfFunction {
 public:
+    struct Step;
+    struct Part;
+
     ~PdfFunction();
 
     // Inputs and outputs of a function at most, functions within a function, the samples and the
@@ -32,17 +35,14 @@ public:
     static std::shared_ptr<const PdfFunction> Read(const PdfFile& file, const PdfValue& value, int inputs, PageWork& work,
                                                    std::string* reason);
 
-    int Inputs() const { return inputs_; }
     int Outputs() const { return outputs_; }
-    // Outputs() values for Inputs() values, clamped to /Domain and /Range; never a NaN.
+    // Outputs() values for as many values as Read was told, clamped to /Domain and /Range; never a NaN.
     void Eval(const double* in, double* out) const;
     // What an Eval takes in units of PageWork::Pay, for those who call it in a loop.
     uint32_t Cost() const { return cost_; }
 
 private:
     class Reader;
-    struct Step;
-    struct Part;
 
     void Eval(const Part& part, const double* in, double* out) const;
     static void Sample(const Part& part, const double* in, double* out);
@@ -53,7 +53,6 @@ private:
 
     std::vector<Part> parts_;       // a stitching's parts before it
     std::vector<uint32_t> roots_;   // the function, or those of an array
-    int inputs_ = 0;
     int outputs_ = 0;
     uint32_t cost_ = 0;
 };

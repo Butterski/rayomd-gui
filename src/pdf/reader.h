@@ -102,6 +102,8 @@ public:
     const PdfValue& Get(const PdfValue& dict, std::string_view key) const;
     // A number, resolved. False for anything else.
     bool Number(const PdfValue& value, double& out) const;
+    // An array of exactly `n` finite numbers (each resolved); false, with `out` as it was, for anything else.
+    bool Numbers(const PdfValue& array, double* out, size_t n) const;
     // An array of four numbers (each resolved), normalized. False for anything else or a
     // non-finite number.
     bool Rect(const PdfValue& value, PdfRect& out) const;

@@ -54,6 +54,10 @@ bool UndoTiffRow(uint8_t* row, size_t size, int colors, int bits);
 // What that costs a byte, in units of PageWork::Pay: samples below a byte are undone one by one.
 constexpr uint64_t TiffUnits(int bits) { return bits < 8 ? 32 / static_cast<uint64_t>(bits) : 2; }
 
+// The operators of `stream`, up to kMaxContentBytes: false too for data that an image filter ends
+// ("filter:image").
+bool DecodeContent(const PdfFile& file, const PdfValue& stream, PageWork& work, PdfData& out, std::string* reason);
+
 // The decoded operators of forms, glyphs and patterns by PdfFile::ValueHash of their entries, so that
 // a page drawn again, in another build too, inflates nothing. Streams without a filter, as the
 // engine writes a preview's own, never come here.
@@ -63,8 +67,7 @@ public:
 
     explicit StreamCache(size_t budgetBytes = kDefaultBudget) : cache_(budgetBytes) {}
 
-    // The data of `entry`, a stream or a reference to one, as DecodeStream gives it up to
-    // kMaxContentBytes; false with its reason, and for a stream with an image filter.
+    // DecodeContent of `entry`, a stream or a reference to one.
     bool Load(const PdfFile& file, const PdfValue& entry, PageWork& work, PdfData& out, std::string* reason);
 
     size_t Bytes() const { return cache_.Bytes(); }

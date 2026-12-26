@@ -96,7 +96,6 @@ public:
 
     size_t Bytes() const { return cache_.Bytes(); }
     size_t Count() const { return cache_.Count(); }
-    void Clear() { cache_.Clear(); }
 
     // The program of a font read before, by its stream's ValueHash, while any font has it: files name one in
     // several fonts.
