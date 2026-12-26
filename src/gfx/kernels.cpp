@@ -298,11 +298,11 @@ void rgui_shade_circles_scalar(uint32_t* dst, const uint32_t* steps, float last,
     }
 }
 
-void rgui_shade_channels_scalar(uint32_t* dst, const float* from, const float* by, size_t n) {
+void rgui_shade_channels_scalar(uint32_t* dst, const float* from, const float* by, int x, size_t n) {
     for (size_t i = 0; i < n; i++) {
-        const float at = static_cast<float>(i);
+        const float at = static_cast<float>(x + static_cast<int>(i));
         const auto channel = [&](int c) { return static_cast<uint8_t>(StepAt(from[c] + by[c] * at, 255)); };
-        dst[i] = rgui::gfx::PackArgb(255, channel(2), channel(1), channel(0));
+        dst[i] = rgui::gfx::PackArgb(channel(3), channel(2), channel(1), channel(0));
     }
 }
 

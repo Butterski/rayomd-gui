@@ -160,7 +160,8 @@ private:
         const PdfSpan<PdfValue> inks = several ? ink.Array() : PdfSpan<PdfValue>(&ink, 1);
         if (inks.empty() || inks.size() > static_cast<size_t>(kMaxComponents)) return nullptr;
         tint.components_ = static_cast<int>(inks.size());
-        tint.marks_ = std::any_of(inks.begin(), inks.end(), [&](const PdfValue& name) { return !file_.Resolve(name).IsName("None"); });
+        tint.marks_ = std::any_of(inks.begin(), inks.end(),
+                                  [&](const PdfValue& name) { return !file_.Resolve(name).IsName("None"); });
         tint.base_ = Read(items[2], depth + 1);
         if (!tint.base_ || tint.base_->family_ > Family::Lab) return nullptr;
         tint.tint_ = PdfFunction::Read(file_, items[3], tint.components_, work_, nullptr);

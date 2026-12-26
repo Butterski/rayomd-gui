@@ -39,15 +39,15 @@
 //   cmy = hi(m, cy) and the numbers of a channel's InkCurve:
 //     p = paper + hi(.y, y1) + hi(.m, m1) + hi(.my, my) + hi(.c, c1) + hi(.cy, cy) + hi(.cm, cm) + hi(.cmy, cmy),
 //     dark = hi(hi(hi(65535 - c, 65535 - m), 65535 - y), k), keep = 65535 - hi(k, 58982),
-//   and the channel is (hi(4 p, keep) + hi(dark, .black) + 118) >> 8, every sum within 16 bits.
+//   and the channel is (hi(4 p, keep) + hi(dark, .black) + 118) >> 8, every sum within 16 bits. dst may be src.
 // mul_row: out[i] = mul255(a[i], b[i]); mul_row_by: out[i] = mul255(a[i], k); mul_row_by_alpha: out[i] =
 //   mul255(a[i], the alpha of p[i]). out may be a.
 // shade_line, shade_circles: dst[i] = steps[v cut to [0, last], its fraction dropped; 0 for a NaN], `last`
 //   a whole number, v in floats, each operation rounded, with X = x + i:
 //   shade_line: v = from + by X (SSE2 alone: most of it is the look into the steps)
 //   shade_circles: v = (w + dw X) + sign sqrt((u + du X)^2 + (v + dv X)^2), the numbers of the CirclesRow.
-// shade_channels: the opaque pixel whose blue, green and red are from[c] + by[c] i in floats, cut to
-//   [0, 255], fractions dropped.
+// shade_channels: the pixel whose four bytes, the lowest first, are from[c] + by[c] X in floats, cut to
+//   [0, 255], fractions dropped, with X = x + i.
 #pragma once
 
 #include "gfx/kernels_image.h"
@@ -89,7 +89,7 @@ void rgui_mul_row_by_alpha_scalar(uint8_t* out, const uint8_t* a, const uint32_t
 void rgui_shade_line_scalar(uint32_t* dst, const uint32_t* steps, float last, float from, float by, int x, size_t n);
 void rgui_shade_circles_scalar(uint32_t* dst, const uint32_t* steps, float last, const rgui::gfx::CirclesRow* row, int x,
                                size_t n);
-void rgui_shade_channels_scalar(uint32_t* dst, const float* from, const float* by, size_t n);
+void rgui_shade_channels_scalar(uint32_t* dst, const float* from, const float* by, int x, size_t n);
 
 // The x86-64 assembly (gfx/x86_64/*.S): same signatures and results, any n including 0, any
 // pointer alignment. The avx2 variants need a CPU with AVX2.
@@ -138,8 +138,8 @@ void rgui_shade_circles_sse2(uint32_t* dst, const uint32_t* steps, float last, c
                              size_t n);
 void rgui_shade_circles_avx2(uint32_t* dst, const uint32_t* steps, float last, const rgui::gfx::CirclesRow* row, int x,
                              size_t n);
-void rgui_shade_channels_sse2(uint32_t* dst, const float* from, const float* by, size_t n);
-void rgui_shade_channels_avx2(uint32_t* dst, const float* from, const float* by, size_t n);
+void rgui_shade_channels_sse2(uint32_t* dst, const float* from, const float* by, int x, size_t n);
+void rgui_shade_channels_avx2(uint32_t* dst, const float* from, const float* by, int x, size_t n);
 
 } // extern "C"
 
@@ -191,7 +191,7 @@ struct Kernels {
     void (*mulRowByAlpha)(uint8_t* out, const uint8_t* a, const uint32_t* p, size_t n);
     void (*shadeLine)(uint32_t* dst, const uint32_t* steps, float last, float from, float by, int x, size_t n);
     void (*shadeCircles)(uint32_t* dst, const uint32_t* steps, float last, const CirclesRow* row, int x, size_t n);
-    void (*shadeChannels)(uint32_t* dst, const float* from, const float* by, size_t n);
+    void (*shadeChannels)(uint32_t* dst, const float* from, const float* by, int x, size_t n);
     ImageKernels image;         // gfx/kernels_image.h
     const char* isa;            // "scalar", "sse2" or "avx2"
 };

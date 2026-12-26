@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -108,7 +109,7 @@ RGUI_TEST("pdf.shading_radial") {
     const double sets[][6] = {{50, 50, 0, 50, 50, 40},   {50, 50, 30, 50, 50, 5},  {40, 55, 5, 50, 50, 45},
                               {50, 50, 45, 60, 40, 8},   {35, 50, 0, 50, 50, 40},  {20, 50, 10, 75, 50, 20},
                               {20, 20, 15, 80, 70, 15},  {30, 50, 5, 60, 50, 35},  {30, 50, 5, 59.9, 50, 35},
-                              {70, 30, 25, 30, 60, 0}};
+                              {70, 30, 25, 30, 60, 0},   {30.3, 50, 10.1, 60.6, 50, 40.4}};
     for (const auto& c : sets) {
         for (int extend = 0; extend < 4; extend++) {
             std::string shading = "<< /ShadingType 3 /Coords [";
@@ -137,6 +138,24 @@ RGUI_TEST("pdf.shading_radial") {
             CHECK_EQ(off, 0);
         }
     }
+}
+
+// The ends of an axis, of its domain and of what it extends to; a background is a pattern's alone.
+RGUI_TEST("pdf.shading_axial") {
+    const std::string axis = "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [20 0 80 0] /Background [0.5] /Domain [1 3] "
+                             "/Function << /FunctionType 2 /Domain [1 3] /C0 [0.2] /C1 [0.4] /N 1 >> /Extend ";
+    const Image before = Shaded(axis + "[true false] >>"), past = Shaded(axis + "[false true] >>");
+    CHECK(Near(At(before, 5, 50), Gray(0.4), 1) && Near(At(past, 95, 50), Gray(0.8), 1));
+    CHECK(At(before, 95, 50) == 0xFFFFFF && At(past, 5, 50) == 0xFFFFFF);
+    for (const int x : {21, 50, 78}) CHECK(Near(At(before, x, 50), Gray(0.4 + 0.4 * (x + 0.5 - 20) / 60), 1));
+    // The same shading by itself and as a pattern, whose background is its own.
+    RenderStats stats;
+    const std::string shading = axis + "[false false] >>";
+    const Image both = Render(PagePdf("/S sh /Pattern cs /P scn 0 0 100 50 re f 0 50 100 10 re W n /S sh",
+                                      "<< /Shading << /S 5 0 R >> /Pattern << /P << /PatternType 2 /Shading 5 0 R >> >> >>",
+                                      100, 100, {shading}), 100, stats);
+    CHECK(At(both, 5, 90) == 0xFFFFFF && At(both, 5, 55) == 0xFFFFFF);
+    CHECK(Near(At(both, 5, 20), Gray(0.5), 1));
 }
 
 RGUI_TEST("pdf.shading_function") {
@@ -181,6 +200,136 @@ RGUI_TEST("pdf.shading_triangles") {
     for (const int x : {0, 30, 99}) CHECK(Near(At(gray, x, 3 * x / 4 + 5), Gray(1 - (x + 0.5) / 100)));
 }
 
+// A vertex or a patch that is not all there is not drawn: files leave an end of line behind their data.
+RGUI_TEST("pdf.shading_data_ends") {
+    Mesh triangle, patch;
+    triangle.Byte(0).Point(30, 30).Byte(255).Byte(0).Byte(0).Byte(0).Point(90, 40).Byte(0).Byte(255).Byte(0);
+    triangle.Byte(0).Point(50, 90).Byte(0).Byte(0).Byte(255);
+    patch.Byte(0).Point(40, 40).Point(40, 50).Point(40, 60).Point(40, 70).Point(50, 70).Point(60, 70).Point(70, 70);
+    patch.Point(70, 60).Point(70, 50).Point(70, 40).Point(60, 40).Point(50, 40);
+    for (int i = 0; i < 12; i++) patch.Byte(20 * i);
+    const std::pair<const Mesh&, int> meshes[] = {{triangle, 4}, {patch, 6}};
+    for (const auto& [mesh, type] : meshes) {
+        const Image whole = Shaded("5 0 R", {mesh.Object(type, kRgb)});
+        CHECK(At(whole, 55, 50) != 0xFFFFFF && At(whole, 10, 10) == 0xFFFFFF);
+        for (const char* const rest : {"\n", "\r\n", "\1\2\3\4\5"}) {
+            Mesh longer = mesh;
+            longer.data += rest;
+            CHECK(Shaded("5 0 R", {longer.Object(type, kRgb)}).pixels == whole.pixels);
+        }
+    }
+}
+
+// Between the corners of a mesh colours are those of its space, as along an axis whose function gives them.
+RGUI_TEST("pdf.shading_mesh_spaces") {
+    const std::string spot = " /ColorSpace [/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] "
+                             "/C1 [0 1 1 0] /N 3 >>]";
+    const std::string inks = Stream("{ 2 copy mul 3 1 roll dup mul exch dup dup mul mul 0 }",
+                                    " /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]");
+    const struct {
+        std::string space, decode, function;
+        std::vector<int> left, right;
+    } sets[] = {{" /ColorSpace /DeviceCMYK", "0 1 0 1 0 1 0 1", "/C0 [1 0 0 0] /C1 [0 0 1 0.2]",
+                 {255, 0, 0, 0}, {0, 0, 255, 51}},
+                {" /ColorSpace [/Lab << /WhitePoint [0.95 1 1.09] /Range [-100 100 -100 100] >>]",
+                 "0 100 -100 100 -100 100", "/C0 [40 60 -80] /C1 [80 -60 60]", {102, 204, 26}, {204, 51, 204}},
+                {" /ColorSpace [/DeviceN [/A /B] /DeviceCMYK 6 0 R]", "0 1 0 1", "/C0 [1 0] /C1 [0 1]", {255, 0}, {0, 255}},
+                {spot, "0 1", "/C0 [0] /C1 [1]", {0}, {255}},
+                {" /ColorSpace /DeviceRGB", "0 1 0 1 0 1", "/C0 [1 0 0.2] /C1 [0 0.6 1]", {255, 0, 51}, {0, 153, 255}}};
+    for (const auto& set : sets) {
+        const std::string axial = "<< /ShadingType 2 /Coords [0 0 100 0]" + set.space +
+                                  " /Function << /FunctionType 2 /Domain [0 1] " + set.function + " /N 1 >> >>";
+        const Image axis = Shaded(axial, {"null", inks});
+        const auto colored = [](Mesh& mesh, const std::vector<int>& numbers) {
+            for (const int number : numbers) mesh.Byte(number);
+        };
+        Mesh lattice, patch;
+        for (const double y : {0.0, 100.0}) {
+            colored(lattice.Point(0, y), set.left);
+            colored(lattice.Point(100, y), set.right);
+        }
+        const double k = 100.0 / 3;
+        patch.Byte(0).Point(0, 0).Point(0, k).Point(0, 2 * k).Point(0, 100).Point(k, 100).Point(2 * k, 100).Point(100, 100);
+        patch.Point(100, 2 * k).Point(100, k).Point(100, 0).Point(2 * k, 0).Point(k, 0);
+        for (const auto* const numbers : {&set.left, &set.left, &set.right, &set.right}) colored(patch, *numbers);
+        const Image drawn[] = {Shaded("5 0 R", {lattice.Object(5, set.space + " /VerticesPerRow 2", set.decode), inks}),
+                               Shaded("5 0 R", {patch.Object(6, set.space, set.decode), inks})};
+        for (const Image& image : drawn) {
+            for (int x = 0; x < 100; x++) CHECK(Near(At(image, x, 37), At(axis, x, 37), 3));
+        }
+    }
+}
+
+// The corners of a mesh in many colours, whose triangles are cut differently, leave no gap between them.
+RGUI_TEST("pdf.shading_mesh_cuts") {
+    uint32_t seed = 5;
+    const auto next = [&seed](int most) {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<int>((seed >> 16) % static_cast<uint32_t>(most));
+    };
+    for (int round = 0; round < 20; round++) {
+        Mesh mesh;
+        for (int y = 0; y < 5; y++) {
+            for (int x = 0; x < 5; x++) {
+                const auto place = [&](int i) { return i == 0 || i == 4 ? 25.0 * i : 25.0 * i + next(1600) / 100.0 - 8; };
+                mesh.Point(place(x), place(y)).Byte(next(256)).Byte(next(256)).Byte(255);  // blue, never white
+            }
+        }
+        const std::string three = " /VerticesPerRow 5 /ColorSpace [/DeviceN [/A /B /C] /DeviceRGB 6 0 R]";
+        const Image image = Shaded("5 0 R", {mesh.Object(5, three),
+                                             Stream("{ dup mul exch dup mul exch 3 2 roll dup mul 3 1 roll pop 0.2 }",
+                                                    " /FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1]")});
+        CHECK_EQ(std::count(image.pixels.begin(), image.pixels.end(), 0xFFFFFFFFu), std::ptrdiff_t(0));
+    }
+}
+
+// What a shading takes is paid, its colours are as many as can be told apart, and a pixel it covers less than
+// wholly at its far side is there.
+RGUI_TEST("pdf.shading_steps") {
+    RenderStats stats;
+    const std::string ramp = std::string("<< /ShadingType 2 /Coords [0 0 100 0]") + kRamp + ">>";
+    const Image wide = Render(PagePdf("/S sh", "<< /Shading << /S " + ramp + " >> >>"), 1000, stats);
+    int colors = 1;
+    for (size_t x = 1; x < 1000; x++) colors += wide.pixels[x] != wide.pixels[x - 1];
+    CHECK_EQ(colors, 256);
+    CHECK(stats.decoded > 1024 * 10);
+    std::string points;
+    for (int y = 0; y < 2; y++) {
+        for (int x = 0; x < 1000; x++) points += {static_cast<char>(x * 255 / 999), static_cast<char>(255 * y), '\0'};
+    }
+    const std::string lattice = Stream(points, " /ShadingType 5 /VerticesPerRow 1000 /BitsPerCoordinate 8 /BitsPerComponent 8 "
+                                               "/Decode [0 99.6 0 99.6 0 1] /ColorSpace /DeviceGray");
+    const Image dark = Render(PagePdf("/S sh", "<< /Shading << /S 5 0 R >> >>", 100, 100, {lattice}), 100, stats);
+    CHECK(At(dark, 99, 0) == 0 && At(dark, 0, 98) == 0 && At(dark, 99, 98) == 0);
+    CHECK(stats.decoded > 2000 * 60 && stats.geometry >= 1998);
+}
+
+// Numbers of any width, and vertices that end within a byte.
+RGUI_TEST("pdf.shading_bits") {
+    std::string bits;
+    const auto put = [&bits](uint32_t value, int width) {
+        for (int i = width - 1; i >= 0; i--) bits += static_cast<char>('0' + (value >> i & 1));
+    };
+    for (const int coordinate : {12, 24, 32}) {
+        bits.clear();
+        const double most = static_cast<double>((uint64_t(1) << coordinate) - 1);
+        const int points[][3] = {{0, 0, 0}, {100, 0, 1}, {0, 100, 2}, {100, 100, 3}};  // the last beside the side b c
+        for (const auto& point : points) {
+            put(point[2] == 3 ? 1 : 0, 2);
+            for (int i = 0; i < 2; i++) put(static_cast<uint32_t>(point[i] / 100.0 * most + 0.5), coordinate);
+            for (int i = 0; i < 3; i++) put(point[2] == i || point[2] == 3 ? 15 : 0, 4);
+            while (bits.size() % 8 != 0) bits += '1';
+        }
+        std::string data;
+        for (size_t i = 0; i < bits.size(); i += 8) data += static_cast<char>(std::stoi(bits.substr(i, 8), nullptr, 2));
+        const std::string entries = " /ShadingType 4 /BitsPerCoordinate " + std::to_string(coordinate) +
+                                    " /BitsPerComponent 4 /BitsPerFlag 2 /Decode [0 100 0 100 0 1 0 1 0 1]" + kRgb;
+        const Image image = Shaded("5 0 R", {Stream(data, entries)});
+        CHECK(Near(At(image, 0, 0), 0xFC0101) && Near(At(image, 98, 0), 0x03FB01) && Near(At(image, 0, 98), 0x0301FB));
+        CHECK(Near(At(image, 99, 99), 0xFDFEFE) && Near(At(image, 99, 50), 0x80FF80));
+    }
+}
+
 RGUI_TEST("pdf.shading_patches") {
     // A square whose sides are straight: colours are those of its corners, mixed.
     const auto square = [](Mesh& mesh, double x0, double y0, double side, double bulge) {
@@ -215,26 +364,66 @@ RGUI_TEST("pdf.shading_patches") {
     CHECK(Near(At(two, 54, 45), Gray(15.5 / 30)));
     CHECK_EQ(At(two, 70, 45), 0xFFFFFFu);
 
-    // Patches of different sizes and bends along one curve leave no gap, whichever way each goes round.
+    // A patch at a side of the last one is the patch that repeats the points and colours of that side.
+    const double first[12][2] = {{35, 35}, {30, 45}, {40, 55}, {35, 65}, {45, 60}, {55, 70},
+                                 {65, 65}, {70, 55}, {60, 45}, {65, 35}, {55, 40}, {45, 30}};
+    const double rest[8][2] = {{52, 80}, {60, 95}, {85, 90}, {97, 85}, {90, 60}, {95, 30}, {85, 10}, {60, 20}};
+    const int levels[4] = {0, 80, 160, 220};
+    for (int side = 1; side <= 3; side++) {
+        Mesh joined, repeated;
+        for (Mesh* mesh : {&joined, &repeated}) {
+            mesh->Byte(0);
+            for (const auto& point : first) mesh->Point(point[0], point[1]);
+            for (const int level : levels) mesh->Byte(level);
+            mesh->Byte(mesh == &joined ? side : 0);
+            for (int i = 0; i < 4 && mesh == &repeated; i++) {
+                const double(&point)[2] = first[(3 * side + i) % 12];
+                mesh->Point(point[0], point[1]);
+            }
+            for (const auto& point : rest) mesh->Point(point[0], point[1]);
+            for (int i = 0; i < 2 && mesh == &repeated; i++) mesh->Byte(levels[(side + i) % 4]);
+            mesh->Byte(100).Byte(30);
+        }
+        const auto drawn = [](const Mesh& mesh) {
+            return Shaded("5 0 R", {mesh.Object(6, " /ColorSpace /DeviceGray", "0 1")});
+        };
+        CHECK(drawn(joined).pixels == drawn(repeated).pixels);
+    }
+
+    // A patch folded over itself: the part of the greater v is on top (section 8.7.4.5.7).
+    Mesh fold;
+    fold.Byte(0).Point(0, 0).Point(0, 100).Point(0, 100).Point(0, 25).Point(33, 25).Point(66, 25).Point(100, 25);
+    fold.Point(100, 100).Point(100, 100).Point(100, 0).Point(66, 0).Point(33, 0).Byte(0).Byte(255).Byte(255).Byte(0);
+    const Image folded = Shaded("5 0 R", {fold.Object(6, " /ColorSpace /DeviceGray", "0 1")});
+    CHECK((At(folded, 50, 50) & 255) > 180 && (At(folded, 50, 10) & 255) < 20);
+
+    // A bent side is its curve at any size.
+    Mesh bent;
+    bent.Byte(0).Point(0, 0).Point(0, 33).Point(0, 67).Point(0, 100).Point(33, 100).Point(67, 100).Point(100, 100);
+    bent.Point(100, 67).Point(100, 33).Point(100, 0).Point(100, 80).Point(0, 80).Byte(0).Byte(0).Byte(0).Byte(0);
+    RenderStats stats;
+    const Image curve = Render(PagePdf("/S sh", "<< /Shading << /S 5 0 R >> >>", 100, 100,
+                                       {bent.Object(6, " /ColorSpace /DeviceGray", "0 1")}), 1000, stats);
+    for (int i = 20; i <= 80; i++) {
+        const double t = i / 100.0, s = 1 - t;
+        const int x = static_cast<int>(1000 * (3 * s * t * t + t * t * t));
+        const auto below = [&](double by) {
+            const int row = 999 - static_cast<int>(2400 * s * t + by);
+            return curve.pixels[static_cast<size_t>(row) * 1000 + static_cast<size_t>(x)];
+        };
+        CHECK(below(1.8) == 0xFF000000u && below(-1.8) == 0xFFFFFFFFu);
+    }
+
+    // Patches whose sides bend more and less leave no gap where they meet, whatever each is divided into.
     for (int round = 0; round < 24; round++) {
         Mesh wall;
-        const double bulge = 0.3 * round, cells[] = {0, 25, 50, 75};
-        for (const double y : cells) {
-            for (const double x : cells) {
-                square(wall, x, y, 25, x == 0 || x == 75 ? 0 : bulge);
-                for (int i = 0; i < 4; i++) wall.Byte(0);
-            }
-        }
-        // The outermost columns' inner sides have to follow: they are drawn anew with the bend on one side.
-        for (const double y : cells) {
-            for (const double x : {0.0, 75.0}) {
-                const double left = x == 0 ? 0 : bulge, right = x == 0 ? bulge : 0, t = 25.0 / 3;
-                wall.Byte(0).Point(x, y).Point(x + left, y + t).Point(x - left, y + 2 * t).Point(x, y + 25);
-                wall.Point(x + t, y + 25).Point(x + 2 * t, y + 25).Point(x + 25, y + 25);
-                wall.Point(x + 25 - right, y + 2 * t).Point(x + 25 + right, y + t);
-                wall.Point(x + 25, y).Point(x + 2 * t, y).Point(x + t, y);
-                for (int i = 0; i < 4; i++) wall.Byte(0);
-            }
+        const double bends[] = {0, 0.1 * round, 0.5 * round, 0.02 * round, 0}, t = 25.0 / 3;
+        for (int cell = 0; cell < 16; cell++) {
+            const double x = 25 * (cell % 4), y = 25 * (cell / 4), left = bends[cell % 4], right = bends[cell % 4 + 1];
+            wall.Byte(0).Point(x, y).Point(x + left, y + t).Point(x - left, y + 2 * t).Point(x, y + 25);
+            wall.Point(x + t, y + 25).Point(x + 2 * t, y + 25).Point(x + 25, y + 25);
+            wall.Point(x + 25 - right, y + 2 * t).Point(x + 25 + right, y + t);
+            wall.Point(x + 25, y).Point(x + 2 * t, y).Point(x + t, y).Byte(0).Byte(0).Byte(0).Byte(0);
         }
         const Image filled = Shaded("5 0 R", {wall.Object(6, " /ColorSpace /DeviceGray", "0 1")});
         CHECK_EQ(std::count(filled.pixels.begin(), filled.pixels.end(), 0xFF000000u), std::ptrdiff_t(100 * 100));
@@ -254,7 +443,8 @@ RGUI_TEST("pdf.shading_patterns") {
     RenderStats stats;
     const Image image = Render(PagePdf("/Pattern cs /P scn q 0.1 0 0 0.1 0 0 cm 0 900 1000 100 re f Q "
                                        "/Pattern CS /P SCN 10 w 0 75 m 100 75 l S  /G scn 0 50 100 10 re f  "
-                                       "/H gs /P scn 0 30 100 10 re f  q 1 0 0 1 0 0 cm /F Do Q  0 0 1 rg 90 0 10 10 re f",
+                                       "/H gs /P scn 0 30 100 10 re f  q 1 0 0 1 0 0 cm /F Do Q  "
+                                       "/P scn 0 15 100 4 re f  0 0 1 rg 90 0 10 10 re f",
                                        resources, 100, 100, {form}),
                                100, stats);
     CHECK(stats.unknown.empty());
@@ -262,7 +452,7 @@ RGUI_TEST("pdf.shading_patterns") {
         const double t = (x + 0.5) / 100;
         CHECK(Near(At(image, x, 95), Gray(t)));
         CHECK(Near(At(image, x, 75), Gray(t)));
-        CHECK(Near(At(image, x, 35), Gray(0.5 + t / 2)));
+        CHECK(Near(At(image, x, 35), Gray(0.5 + t / 2)) && Near(At(image, x, 17), Gray(0.5 + t / 2)));
         CHECK(Near(At(image, x, 55), x == 50 ? Gray(0.61) : Gray(0.4)));
     }
     CHECK_EQ(At(image, 5, 5), 0xFFFFFFu);
@@ -389,6 +579,12 @@ RGUI_TEST("pdf.shading_limits") {
     costs("a mesh as thousands of patterns",
           PagePdf(uses, "<< /XObject << /F 6 0 R >> >>", 100, 100, {one.Object(4, " /ColorSpace /DeviceGray", "0 1"), form}),
           true);
+    // Strips a pixel wide are little but rows.
+    std::string strips;
+    for (int i = 0; i < 1000; i++) strips += std::to_string(i / 10) + "." + std::to_string(i % 10) + " 0 0.1 100 re f ";
+    costs("a gradient in narrow strips",
+          PagePdf("/Pattern cs /P scn " + times(90, strips),
+                  "<< /Pattern << /P << /PatternType 2 /Shading " + nested + " >> >> >>", 100, 100), true);
     std::string spots;
     for (int i = 0; i < 20000; i++) {
         spots += "q 1 0 0 1 " + std::to_string(i % 90) + " " + std::to_string(i % 77) + " cm 0 0 3 3 re W n /S sh Q ";

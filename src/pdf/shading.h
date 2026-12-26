@@ -24,7 +24,7 @@
 
 namespace rgui::pdf {
 
-// The colours along a gradient or of a mesh: components in a space, or what a function of one input gives.
+// The colours along a gradient or of a mesh: those of a space, by its components or by a function of one input.
 class ShadingColors {
 public:
     static constexpr size_t kMinSteps = 128, kMaxSteps = 1024;
@@ -33,29 +33,32 @@ public:
     // before it and past it: a place of [0, 1] in the domain is index 1 + floor(place * count).
     struct Steps {
         std::vector<uint32_t> colors;
-        bool before, past;  // what they were asked for
-        uint32_t nothing;
+        uint32_t nothing;  // it was asked for with
         size_t Count() const { return colors.size() - 2; }
         float Last() const { return static_cast<float>(colors.size() - 1); }
         bool Opaque() const { return colors.front() >> 24 == 255 && colors.back() >> 24 == 255; }  // those between are
     };
 
-    ShadingColors(const ColorSpace& space, std::shared_ptr<const PdfFunction> function, double from, double to)
-        : space_(space), function_(std::move(function)), from_(from), to_(to) {}
+    // The domain is [from, to]; `before` and `past`: whether the end colours go on there.
+    ShadingColors(const ColorSpace& space, std::shared_ptr<const PdfFunction> function, double from, double to, bool before,
+                  bool past)
+        : space_(space), function_(std::move(function)), from_(from), to_(to), before_(before), past_(past) {}
 
     const ColorSpace& Space() const { return space_; }
-    bool HasFunction() const { return function_ != nullptr; }
+    // Whether one number says a colour, that is, steps hold them: with a function, or in a space of one ink.
+    bool Stepped() const { return function_ || (space_.Kind() == ColorSpace::Family::Tint && space_.Components() == 1); }
     // The place of `input` in the domain, [0, 1].
     double PlaceOf(double input) const;
-    // Of kMinSteps to kMaxSteps steps, two for each of `pixels`. `before` and `past`: whether the end colours go
-    // on there, else `nothing`. nullptr once `work` is stopped. The last ones are kept, for a gradient drawn
-    // in many places: one thread at a time.
-    std::shared_ptr<const Steps> StepsOver(double pixels, bool before, bool past, uint32_t nothing, PageWork& work) const;
+    // Of kMinSteps to kMaxSteps steps, two for each of `pixels`; `nothing`: where the end colours do not go on.
+    // nullptr once `work` is stopped. The last ones are kept, for a gradient drawn in many places: one thread
+    // at a time.
+    std::shared_ptr<const Steps> StepsOver(double pixels, uint32_t nothing, PageWork& work) const;
 
 private:
     const ColorSpace& space_;
     std::shared_ptr<const PdfFunction> function_;
     double from_, to_;
+    bool before_, past_;
     mutable std::shared_ptr<const Steps> last_;
 };
 

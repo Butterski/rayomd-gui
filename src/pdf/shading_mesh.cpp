@@ -24,14 +24,19 @@ using gfx::RectI;
 constexpr uint64_t kVertexUnits = 60, kPatchUnits = 400;
 // The squares of a patch along one side at most, a power of two.
 constexpr int kMaxSquares = 64;
+// How often the sides of a triangle are halved to follow the colours of its space, and by how many levels
+// they may be off from those between the ends.
+constexpr int kMaxHalvings = 5;
+constexpr int kMostOff = 2;
 constexpr double kInfinity = std::numeric_limits<double>::infinity();
 
-// Numbers of up to 32 bits, most significant bit first; zeros past the end.
+// Numbers of up to 32 bits, most significant bit first; zeros past the end, which PastEnd tells of.
 class BitReader {
 public:
     explicit BitReader(std::string_view data) : data_(data) {}
 
     bool AtEnd() const { return at_ >= data_.size(); }
+    bool PastEnd() const { return at_ > data_.size(); }
     uint32_t Bits(int n) {
         while (have_ < n) {
             held_ = held_ << 8 | (at_ < data_.size() ? static_cast<uint8_t>(data_[at_]) : 0u);
@@ -92,8 +97,10 @@ class MeshReader {
 public:
     MeshReader(std::string_view data, const Format& format, const ShadingColors& colors, const ShadingColors::Steps* steps,
                const Matrix& toDevice, const RectI& area, uint32_t* pixels, PageWork& work)
-        : bits_(data), format_(format), colors_(colors), steps_(steps), toDevice_(toDevice), area_(area), work_(work),
-          painter_(pixels, area, steps ? steps->colors.data() : nullptr, steps ? steps->Last() : 0, work) {}
+        : bits_(data), format_(format), colors_(colors), steps_(steps),
+          inks_(!steps && colors.Space().Kind() == ColorSpace::Family::Cmyk), partScale_(PartScale(steps, colors.Space())),
+          toDevice_(toDevice), area_(area), work_(work),
+          painter_(pixels, area, steps ? steps->colors.data() : nullptr, steps ? steps->Last() : 0, work, inks_) {}
 
     void Draw() {
         if (format_.type == 4) {
@@ -117,25 +124,96 @@ private:
         const double u = Value(format_.coordinateBits, 0), v = Value(format_.coordinateBits, 1);
         toDevice_.Apply(u, v, x, y);
     }
-    void ReadColor(float (&out)[3]) {
+    void ReadColor(float (&out)[4]) {
         double c[ColorSpace::kMaxComponents];
         for (int i = 0; i < format_.components; i++) c[i] = Value(format_.componentBits, 2 + i);
         if (steps_) {
             out[0] = static_cast<float>(1 + colors_.PlaceOf(c[0]) * static_cast<double>(steps_->Count()));
             return;
         }
-        const uint32_t color = colors_.Space().Rgb(c);
+        if (inks_) {
+            for (int i = 0; i < 4; i++) out[i] = static_cast<float>(Within(c[i], 0, 1) * 255);
+            return;
+        }
+        if (partScale_ > 0) {
+            for (int i = 0; i < format_.components; i++) out[i] = ToFloat(c[i] * partScale_);
+            return;
+        }
+        Levels(colors_.Space().Rgb(c), out);
+    }
+    static void Levels(uint32_t color, float (&out)[4]) {
         for (int i = 0; i < 3; i++) out[i] = static_cast<float>(color >> 8 * i & 255);
+    }
+
+    // For a space whose colours do not lie on straight lines between two of them, Lab and those of several
+    // inks: what its components are times in MeshPoint::c, to be about levels. Else 0, and so for more inks
+    // than MeshPoint holds, whose colours are mixed as they are seen.
+    static double PartScale(const ShadingColors::Steps* steps, const ColorSpace& space) {
+        if (steps || space.Components() > 4) return 0;
+        return space.Kind() == ColorSpace::Family::Lab ? 1 : space.Kind() == ColorSpace::Family::Tint ? 255 : 0;
+    }
+
+    // Draws a triangle of the points read.
+    void Triangle(const MeshPoint& a, const MeshPoint& b, const MeshPoint& c) {
+        if (partScale_ > 0) {
+            Bent({a, Seen(a)}, {b, Seen(b)}, {c, Seen(c)}, 0);
+        } else {
+            painter_.Triangle(a, b, c);
+        }
+    }
+
+    // A corner by its components and by the colour they are.
+    struct Corner {
+        MeshPoint parts, seen;
+    };
+    MeshPoint Seen(const MeshPoint& parts) {
+        MeshPoint seen = parts;
+        if (!work_.Pay(ColorUnits())) return seen;
+        double c[ColorSpace::kMaxComponents];
+        for (int i = 0; i < format_.components; i++) c[i] = static_cast<double>(parts.c[i]) / partScale_;
+        Levels(colors_.Space().Rgb(c), seen.c);
+        return seen;
+    }
+    // The middle of a side; false where the colour there is about the mean of those at its ends. It depends on
+    // the side alone, so that both triangles at it are cut there or neither is.
+    bool Cut(const Corner& a, const Corner& b, Corner& middle) {
+        MeshPoint& parts = middle.parts;
+        parts.x = (a.parts.x + b.parts.x) / 2;
+        parts.y = (a.parts.y + b.parts.y) / 2;
+        for (int i = 0; i < 4; i++) parts.c[i] = (a.parts.c[i] + b.parts.c[i]) / 2;
+        middle.seen = Seen(parts);
+        for (int i = 0; i < 3; i++) {
+            if (std::abs(middle.seen.c[i] - (a.seen.c[i] + b.seen.c[i]) / 2) > static_cast<float>(kMostOff)) return true;
+        }
+        return false;
+    }
+    // Cut where a side's colours bend, then drawn with straight ones.
+    void Bent(const Corner& a, const Corner& b, const Corner& c, int halvings) {
+        if (work_.Stopped()) return;
+        const Corner* const corners[3] = {&a, &b, &c};
+        Corner middles[3];
+        const Corner* around[6];  // the corners and the cuts between them, the first cut first
+        int count = 0, first = -1;
+        for (int i = 0; i < 3 && halvings < kMaxHalvings; i++) {
+            around[count++] = corners[i];
+            if (!Cut(*corners[i], *corners[(i + 1) % 3], middles[i])) continue;
+            if (first < 0) first = count;
+            around[count++] = &middles[i];
+        }
+        if (first < 0) return painter_.Triangle(a.seen, b.seen, c.seen);
+        std::rotate(around, around + first, around + count);
+        for (int i = 2; i < count; i++) Bent(*around[0], *around[i - 1], *around[i], halvings + 1);
     }
     uint64_t ColorUnits() const {
         return steps_ ? 10 : colors_.Space().Cost() + 8 * static_cast<uint64_t>(format_.components);
     }
+    // False once the work or the data are at an end; of a vertex cut short nothing is drawn.
     bool ReadVertex(MeshPoint& out) {
         if (!work_.Pay(kVertexUnits + ColorUnits())) return false;
         ReadPlace(out.x, out.y);
         ReadColor(out.c);
         bits_.Align();
-        return true;
+        return !bits_.PastEnd();
     }
 
     void Triangles() {
@@ -152,7 +230,7 @@ private:
                 b = c;
             }
             if (!ReadVertex(c)) return;
-            painter_.Triangle(a, b, c);
+            Triangle(a, b, c);
         }
     }
 
@@ -167,8 +245,8 @@ private:
             }
             if (row.size() < n) return;
             for (size_t i = 1; i < above.size(); i++) {
-                painter_.Triangle(above[i - 1], above[i], row[i - 1]);
-                painter_.Triangle(above[i], row[i - 1], row[i]);
+                Triangle(above[i - 1], above[i], row[i - 1]);
+                Triangle(above[i], row[i - 1], row[i]);
             }
             std::swap(above, row);
         }
@@ -181,7 +259,7 @@ private:
     };
     struct Patch {
         Place at[16];
-        float colors[4][3];
+        float colors[4][4];
     };
 
     void Patches() {
@@ -195,12 +273,13 @@ private:
                 const Patch last = patch;
                 for (; point < 4; point++) patch.at[point] = last.at[(3 * flag + static_cast<uint32_t>(point)) % 12];
                 for (; color < 2; color++) {
-                    std::copy_n(last.colors[(flag + static_cast<uint32_t>(color)) % 4], 3, patch.colors[color]);
+                    std::copy_n(last.colors[(flag + static_cast<uint32_t>(color)) % 4], 4, patch.colors[color]);
                 }
             }
             for (; point < points; point++) ReadPlace(patch.at[point].x, patch.at[point].y);
             for (; color < 4; color++) ReadColor(patch.colors[color]);
             bits_.Align();
+            if (bits_.PastEnd()) return;
             DrawPatch(patch);
         }
     }
@@ -243,7 +322,7 @@ private:
     }
 
     // Whether the points, which hold their surface, are finite and touch the area; `pixels`: of their box.
-    bool Seen(const Net& p, double& pixels) const {
+    bool Touches(const Net& p, double& pixels) const {
         double x0 = kInfinity, y0 = kInfinity, x1 = -kInfinity, y1 = -kInfinity, sum = 0;
         for (const auto& row : p) {
             for (const Place& at : row) {
@@ -289,7 +368,7 @@ private:
         Net p;
         NetOf(patch, p);
         double pixels = 0;
-        if (!Seen(p, pixels)) return;
+        if (!Touches(p, pixels)) return;
         int alongU[4], alongV[4];
         for (int i = 0; i < 4; i++) {
             alongU[i] = Pieces(p[0][i], p[1][i], p[2][i], p[3][i]);
@@ -300,7 +379,7 @@ private:
         // step, with squares enough, but none smaller than a pixel.
         const auto& c = patch.colors;
         float twist = 0;
-        for (int i = 0; i < 3; i++) twist = std::max(twist, std::abs(c[0][i] - c[1][i] + c[2][i] - c[3][i]));
+        for (int i = 0; i < 4; i++) twist = std::max(twist, std::abs(c[0][i] - c[1][i] + c[2][i] - c[3][i]));
         while (static_cast<float>(4 * nu * nv) < twist && nu * nv < pixels && std::min(nu, nv) < kMaxSquares) {
             (nu < nv ? nu : nv) *= 2;
         }
@@ -319,7 +398,7 @@ private:
                 at->x = place.x;
                 at->y = place.y;
                 const float u = static_cast<float>(i) / static_cast<float>(nu);
-                for (int k = 0; k < 3; k++) {
+                for (int k = 0; k < 4; k++) {
                     const float from = c[0][k] + v * (c[1][k] - c[0][k]), to = c[3][k] + v * (c[2][k] - c[3][k]);
                     at->c[k] = from + u * (to - from);
                 }
@@ -333,8 +412,8 @@ private:
         Straighten(first + nu, stride, nv, alongV[3]);
         for (const MeshPoint* row = first; row < last && !work_.Stopped(); row += stride) {
             for (int i = 0; i < nu; i++) {
-                painter_.Triangle(row[i], row[i + 1], row[stride + static_cast<size_t>(i)]);
-                painter_.Triangle(row[i + 1], row[stride + static_cast<size_t>(i)], row[stride + static_cast<size_t>(i) + 1]);
+                Triangle(row[i], row[i + 1], row[stride + static_cast<size_t>(i)]);
+                Triangle(row[i + 1], row[stride + static_cast<size_t>(i)], row[stride + static_cast<size_t>(i) + 1]);
             }
         }
     }
@@ -343,6 +422,8 @@ private:
     const Format& format_;
     const ShadingColors& colors_;
     const ShadingColors::Steps* steps_;
+    const bool inks_;         // colours are mixed as inks, pixel by pixel
+    const double partScale_;  // over 0: MeshPoint::c are components times this
     const Matrix toDevice_;
     const RectI area_;
     PageWork& work_;
@@ -375,8 +456,8 @@ public:
         if (part.Empty()) return nothing != 0 ? std::make_unique<MeshShader>(RectI{}, nothing) : nullptr;
         const uint64_t pixels = static_cast<uint64_t>(part.Width()) * static_cast<uint64_t>(part.Height());
         std::shared_ptr<const ShadingColors::Steps> steps;
-        if (colors_.HasFunction()) steps = colors_.StepsOver(x1 - x0 + y1 - y0, true, true, 0, work);
-        if ((colors_.HasFunction() && !steps) || !work.Take(work.pixels, pixels, PageWork::Stop::Pixels)) return nullptr;
+        if (colors_.Stepped()) steps = colors_.StepsOver(x1 - x0 + y1 - y0, 0, work);
+        if ((colors_.Stepped() && !steps) || !work.Take(work.pixels, pixels, PageWork::Stop::Pixels)) return nullptr;
         auto shader = std::make_unique<MeshShader>(part, nothing);
         MeshReader(data_.bytes, format_, colors_, steps.get(), toDevice, part, shader->Pixels(), work).Draw();
         return shader;
@@ -405,8 +486,8 @@ std::unique_ptr<Shading> ReadMesh(const PdfFile& file, const PdfValue& dict, int
         !file.Numbers(file.Get(dict, "Decode"), format.decode, static_cast<size_t>(4 + 2 * format.components))) {
         return nullptr;
     }
-    // The function's inputs are the numbers of the vertices, as /Decode has them.
-    ShadingColors colors(space, std::move(function), format.decode[4], format.decode[5]);
+    // What steps are taken of is the numbers of the vertices, as /Decode has them.
+    ShadingColors colors(space, std::move(function), format.decode[4], format.decode[5], true, true);
     return std::make_unique<MeshShading>(format, std::move(data), std::move(colors));
 }
 

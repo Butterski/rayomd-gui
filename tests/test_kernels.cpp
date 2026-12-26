@@ -967,7 +967,7 @@ RGUI_TEST("kernels.shade") {
     using rgui::gfx::CirclesRow;
     using LineFn = void (*)(uint32_t*, const uint32_t*, float, float, float, int, size_t);
     using CirclesFn = void (*)(uint32_t*, const uint32_t*, float, const CirclesRow*, int, size_t);
-    using ChannelsFn = void (*)(uint32_t*, const float*, const float*, size_t);
+    using ChannelsFn = void (*)(uint32_t*, const float*, const float*, int, size_t);
     const auto lines = Variants<LineFn>("kernels.shade", rgui_shade_line_sse2, rgui_shade_line_sse2);  // for both
     const auto circles = Variants<CirclesFn>("kernels.shade", rgui_shade_circles_sse2, rgui_shade_circles_avx2);
     const auto channels = Variants<ChannelsFn>("kernels.shade", rgui_shade_channels_sse2, rgui_shade_channels_avx2);
@@ -990,9 +990,9 @@ RGUI_TEST("kernels.shade") {
             rgui_shade_circles_scalar(pixels(want), steps.data(), last, &row, x, n);
             circles[v].fn(pixels(got), steps.data(), last, &row, x, n);
             const bool circle = SameBytes(got, want);
-            const float from[3] = {row.u, row.v, row.w}, by[3] = {row.du, row.dv, row.dw};
-            rgui_shade_channels_scalar(pixels(want), from, by, n);
-            channels[v].fn(pixels(got), from, by, n);
+            const float from[4] = {row.u, row.v, row.w, row.du * 9}, by[4] = {row.du, row.dv, row.dw, row.u / 9};
+            rgui_shade_channels_scalar(pixels(want), from, by, x & 63, n);
+            channels[v].fn(pixels(got), from, by, x & 63, n);
             if (!line || !circle || !SameBytes(got, want)) {
                 Report(lines[v].isa, testCase, !line ? "line" : !circle ? "circles" : "channels");
                 break;

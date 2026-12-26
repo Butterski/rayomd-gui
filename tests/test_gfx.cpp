@@ -582,6 +582,35 @@ RGUI_TEST("gfx.mesh") {
         }
         CHECK(std::all_of(times.begin(), times.end(), [](int n) { return n == 1; }));
     }
+    // A pixel is the same whatever area is drawn of a triangle: in colours, inks and steps.
+    std::vector<uint32_t> ramp(256);
+    for (uint32_t i = 0; i < 256; ++i) ramp[i] = 0xFF000000u | i * 0x010203u;
+    for (int kind = 0; kind < 3; ++kind) {
+        const bool inks = kind == 1;
+        const uint32_t* const look = kind == 2 ? ramp.data() : nullptr;
+        for (int round = 0; round < 200; ++round) {
+            MeshPoint corners[3];
+            for (MeshPoint& corner : corners) {
+                corner.x = next() / 65536.0 * 90 - 15;
+                corner.y = next() / 65536.0 * 90 - 15;
+                for (float& level : corner.c) level = static_cast<float>(next() & 255);
+            }
+            rgui::gfx::WorkBudget budget;
+            const rgui::gfx::RectI part{static_cast<int>(next() % 30), static_cast<int>(next() % 30), 45, 50};
+            std::vector<uint32_t> all(kSide * kSide, 0);
+            std::vector<uint32_t> some(static_cast<size_t>(part.Width()) * static_cast<size_t>(part.Height()), 0);
+            MeshPainter whole(all.data(), {0, 0, kSide, kSide}, look, 255, budget, inks);
+            MeshPainter cut(some.data(), part, look, 255, budget, inks);
+            whole.Triangle(corners[0], corners[1], corners[2]);
+            cut.Triangle(corners[0], corners[1], corners[2]);
+            bool same = true;
+            for (int y = part.y0; y < part.y1; ++y) {
+                const auto row = some.begin() + static_cast<std::ptrdiff_t>(y - part.y0) * part.Width();
+                same = same && std::equal(row, row + part.Width(), all.begin() + y * kSide + part.x0);
+            }
+            CHECK(same);
+        }
+    }
     // Colours from corner to corner, and places among steps.
     std::vector<uint32_t> pixels(100, 0);
     rgui::gfx::WorkBudget budget;
@@ -1409,8 +1438,6 @@ RGUI_TEST("gfx.stroke_cull") {
     CHECK(WorkBudget::kUnlimited - budget.geometry < 20000);
 }
 
-// A clip set again in place multiplies into the top clip's own mask; the result is the
-// pushed one's.
 // A path clip set again as it was costs nothing and gives the same; under another clip it is made anew.
 RGUI_TEST("gfx.canvas_clip_again") {
     rgui::gfx::WorkBudget budget;
@@ -1444,6 +1471,33 @@ RGUI_TEST("gfx.canvas_clip_again") {
     CHECK(draw({&other, &round}, boxed) > 0);
     CHECK_EQ(draw({&round}, again), uint64_t(0));  // others between them do not matter
     CHECK(first == again);
+    // Another matrix, rule, clip rectangle, box or mask around it makes another mask; the boxes and the masks
+    // here have the same bounds.
+    Path crossed = round, wider;
+    wider.AddRect(10.25f, 0, 30.5f, 40);
+    crossed.AddRoundRect(12, 9, 20, 15, 4);
+    const auto under = [&](int kind) {
+        std::fill(px.data.begin(), px.data.end(), 0xFFFFFFFFu);
+        const uint64_t before = budget.pixels;
+        if (kind == 3) canvas.PushClipRect({0, 0, 60, 20});
+        const Path* const paths[] = {&box, &wider, &round, &other};
+        if (kind > 3) canvas.PushClipPath(*paths[kind - 4], {}, FillRule::NonZero);
+        const uint64_t around = before - budget.pixels;
+        canvas.PushClipPath(crossed, kind == 1 ? Matrix::Translate(3, 2) : Matrix(),
+                            kind == 2 ? FillRule::EvenOdd : FillRule::NonZero);
+        const bool made = before - budget.pixels > around;
+        canvas.FillRect({0, 0, 60, 40}, 0xFF000000u);
+        canvas.PopClip();
+        if (kind > 2) canvas.PopClip();
+        return std::make_pair(made, px.data);
+    };
+    const auto plain = under(0);
+    CHECK(plain.first && !under(0).first);
+    for (int kind = 1; kind <= 7; ++kind) {
+        const auto changed = under(kind);
+        CHECK(changed.first && changed.second != plain.second);
+        CHECK(under(0).second == plain.second);
+    }
     // One that the budget cut off is not kept.
     budget.pixels = 1500;
     other.AddRect(1, 1, 3, 3);
@@ -1458,6 +1512,8 @@ RGUI_TEST("gfx.canvas_clip_again") {
     CHECK_EQ(canvas.MaskBytes(), size_t(0));
 }
 
+// A clip set again in place multiplies into the top clip's own mask; the result is the
+// pushed one's.
 RGUI_TEST("gfx.canvas_clip_in_place") {
     const Path a = MaskRect(4.5f, 2.25f, 20, 20), b = MaskRect(10.25f, 6.5f, 18, 20);
     Path square;

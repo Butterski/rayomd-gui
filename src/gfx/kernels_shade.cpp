@@ -52,14 +52,13 @@ RGUI_AVX2 inline __m256 Circles256(const CirclesRow& row, __m256 x) {
     return _mm256_add_ps(Line256(row.w, row.dw, x), _mm256_mul_ps(_mm256_set1_ps(row.sign), root));
 }
 
-// The channels of pixel i as dwords, `from` and `by` with an opaque fourth; and those of i and i + 4, which
-// the packs leave in their lanes.
-inline __m128i Channels(__m128 from, __m128 by, size_t i) {
-    const __m128 v = _mm_add_ps(from, _mm_mul_ps(by, _mm_set1_ps(static_cast<float>(i))));
+// The channels of pixel x as dwords; and those of x and x + 4, which the packs leave in their lanes.
+inline __m128i Channels(__m128 from, __m128 by, int x) {
+    const __m128 v = _mm_add_ps(from, _mm_mul_ps(by, _mm_set1_ps(static_cast<float>(x))));
     return _mm_cvttps_epi32(_mm_min_ps(_mm_max_ps(v, _mm_setzero_ps()), _mm_set1_ps(255)));
 }
-RGUI_AVX2 inline __m256i Channels256(__m256 from, __m256 by, size_t i) {
-    const __m128 first = _mm_set1_ps(static_cast<float>(i)), second = _mm_set1_ps(static_cast<float>(i + 4));
+RGUI_AVX2 inline __m256i Channels256(__m256 from, __m256 by, int x) {
+    const __m128 first = _mm_set1_ps(static_cast<float>(x)), second = _mm_set1_ps(static_cast<float>(x + 4));
     const __m256 v = _mm256_add_ps(from, _mm256_mul_ps(by, _mm256_set_m128(second, first)));
     return _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(v, _mm256_setzero_ps()), _mm256_set1_ps(255)));
 }
@@ -87,32 +86,32 @@ RGUI_AVX2 void rgui_shade_circles_avx2(uint32_t* dst, const uint32_t* steps, flo
     rgui_shade_circles_sse2(dst + i, steps, last, row, x + static_cast<int>(i), n - i);
 }
 
-void rgui_shade_channels_sse2(uint32_t* dst, const float* from, const float* by, size_t n) {
-    const __m128 f = _mm_setr_ps(from[0], from[1], from[2], 255), b = _mm_setr_ps(by[0], by[1], by[2], 0);
+void rgui_shade_channels_sse2(uint32_t* dst, const float* from, const float* by, int x, size_t n) {
+    const __m128 f = _mm_loadu_ps(from), b = _mm_loadu_ps(by);
     size_t i = 0;
-    for (; i + 4 <= n; i += 4) {
-        const __m128i lo = _mm_packs_epi32(Channels(f, b, i), Channels(f, b, i + 1));
-        const __m128i hi = _mm_packs_epi32(Channels(f, b, i + 2), Channels(f, b, i + 3));
+    for (; i + 4 <= n; i += 4, x += 4) {
+        const __m128i lo = _mm_packs_epi32(Channels(f, b, x), Channels(f, b, x + 1));
+        const __m128i hi = _mm_packs_epi32(Channels(f, b, x + 2), Channels(f, b, x + 3));
         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_packus_epi16(lo, hi));
     }
-    for (; i < n; i++) {
-        const __m128i words = _mm_packs_epi32(Channels(f, b, i), _mm_setzero_si128());
+    for (; i < n; i++, x++) {
+        const __m128i words = _mm_packs_epi32(Channels(f, b, x), _mm_setzero_si128());
         dst[i] = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(words, words)));
     }
 }
 
-RGUI_AVX2 void rgui_shade_channels_avx2(uint32_t* dst, const float* from, const float* by, size_t n) {
-    if (n < 8) return rgui_shade_channels_sse2(dst, from, by, n);
-    const __m256 f = _mm256_setr_ps(from[0], from[1], from[2], 255, from[0], from[1], from[2], 255);
-    const __m256 b = _mm256_setr_ps(by[0], by[1], by[2], 0, by[0], by[1], by[2], 0);
+RGUI_AVX2 void rgui_shade_channels_avx2(uint32_t* dst, const float* from, const float* by, int x, size_t n) {
+    if (n < 8) return rgui_shade_channels_sse2(dst, from, by, x, n);
+    const __m128 from4 = _mm_loadu_ps(from), by4 = _mm_loadu_ps(by);
+    const __m256 f = _mm256_set_m128(from4, from4), b = _mm256_set_m128(by4, by4);
     size_t i = 0;
-    for (; i + 8 <= n; i += 8) {
-        const __m256i lo = _mm256_packs_epi32(Channels256(f, b, i), Channels256(f, b, i + 1));
-        const __m256i hi = _mm256_packs_epi32(Channels256(f, b, i + 2), Channels256(f, b, i + 3));
+    for (; i + 8 <= n; i += 8, x += 8) {
+        const __m256i lo = _mm256_packs_epi32(Channels256(f, b, x), Channels256(f, b, x + 1));
+        const __m256i hi = _mm256_packs_epi32(Channels256(f, b, x + 2), Channels256(f, b, x + 3));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_packus_epi16(lo, hi));
     }
-    for (; i < n; i++) {
-        const __m128i words = _mm_packs_epi32(_mm256_castsi256_si128(Channels256(f, b, i)), _mm_setzero_si128());
+    for (; i < n; i++, x++) {
+        const __m128i words = _mm_packs_epi32(_mm256_castsi256_si128(Channels256(f, b, x)), _mm_setzero_si128());
         dst[i] = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(words, words)));
     }
 }

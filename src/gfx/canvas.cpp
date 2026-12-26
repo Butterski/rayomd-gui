@@ -356,9 +356,13 @@ struct Canvas::Impl {
         if (w > start) k.blendSpan(dst + start, s + start, c + start, static_cast<size_t>(w - start));
     }
 
+    // What a row of a shader takes beside its pixels, in pixels: narrow shapes are little but rows.
+    static constexpr uint64_t kShaderRow = 32;
+
     // One row of `paint` under coverage c[0..w), which may be `cov`.
     void PaintRow(int y, int x0, int w, const uint8_t* c, const Paint& paint) {
         if (!paint.shader) return SolidRow(y, x0, w, c, paint.color);
+        if (!Spend(kShaderRow)) return;
         if (paint.alpha != 255) {
             k.mulRowBy(cov.data(), c, paint.alpha, static_cast<size_t>(w));
             c = cov.data();

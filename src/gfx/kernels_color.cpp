@@ -4,7 +4,6 @@
 #include "gfx/kernels.h"
 #include "gfx/simd.h"
 
-#include "gfx/simd.h"
 
 #include <cstring>
 

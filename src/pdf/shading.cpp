@@ -51,8 +51,8 @@ public:
     AxialShader(Steps steps, const Plane& at) : steps_(std::move(steps)), at_(at) {}
 
     void Row(int y, int x0, int n, uint32_t* out) const override {
-        kernels_.shadeLine(out, steps_->colors.data(), steps_->Last(), static_cast<float>(at_.At(0, y)),
-                           static_cast<float>(at_.a), x0, static_cast<size_t>(n));
+        kernels_.shadeLine(out, steps_->colors.data(), steps_->Last(), ToFloat(at_.At(0, y)), ToFloat(at_.a), x0,
+                           static_cast<size_t>(n));
     }
     bool Opaque() const override { return steps_->Opaque(); }
 
@@ -64,9 +64,8 @@ private:
 
 class AxialShading final : public Shading {
 public:
-    AxialShading(ShadingColors colors, const double (&coords)[4], const bool (&extend)[2]) : colors_(std::move(colors)) {
+    AxialShading(ShadingColors colors, const double (&coords)[4]) : colors_(std::move(colors)) {
         std::copy(coords, coords + 4, coords_);
-        std::copy(extend, extend + 2, extend_);
     }
 
     std::unique_ptr<Shader> Draw(const Matrix& toDevice, const RectI&, uint32_t nothing, PageWork& work) const override {
@@ -75,7 +74,7 @@ public:
         if (!(square > 0) || !FromDevice(toDevice, x, y)) return nullptr;
         // The place of the pixel's foot on the axis.
         const Plane t = x.Plus(-coords_[0]).Times(dx / square) + y.Plus(-coords_[1]).Times(dy / square);
-        Steps steps = colors_.StepsOver(1 / Sqrt(t.a * t.a + t.b * t.b), extend_[0], extend_[1], nothing, work);
+        Steps steps = colors_.StepsOver(1 / Sqrt(t.a * t.a + t.b * t.b), nothing, work);
         if (!steps) return nullptr;
         const Plane at = t.Times(static_cast<double>(steps->Count())).Plus(1);
         return std::make_unique<AxialShader>(std::move(steps), at);
@@ -84,7 +83,6 @@ public:
 private:
     ShadingColors colors_;
     double coords_[4];
-    bool extend_[2];
 };
 
 // ---- radial --------------------------------------------------------------------------
@@ -97,8 +95,8 @@ public:
         : steps_(std::move(steps)), u_(u), v_(v), w_(w), sign_(sign) {}
 
     void Row(int y, int x0, int n, uint32_t* out) const override {
-        const auto first = [y](const Plane& p) { return static_cast<float>(p.At(0, y)); };
-        const auto step = [](const Plane& p) { return static_cast<float>(p.a); };
+        const auto first = [y](const Plane& p) { return ToFloat(p.At(0, y)); };
+        const auto step = [](const Plane& p) { return ToFloat(p.a); };
         const gfx::CirclesRow row{first(u_), step(u_), first(v_), step(v_), first(w_), step(w_), sign_};
         kernels_.shadeCircles(out, steps_->colors.data(), steps_->Last(), &row, x0, static_cast<size_t>(n));
     }
@@ -128,6 +126,9 @@ public:
           work_(work) {
         std::copy(extend, extend + 2, extend_);
         a_ = c_.dx * c_.dx + c_.dy * c_.dy - c_.dr * c_.dr;
+        // Of circles that touch it is 0 but for rounding, which would give them a second root far off.
+        const double none = 1e-9 * c_.dr * c_.dr;
+        if (a_ < none && a_ > -none) a_ = 0;
     }
 
     void Row(int y, int x0, int n, uint32_t* out) const override {
@@ -181,7 +182,7 @@ public:
         const double area = toDevice.a * toDevice.d - toDevice.b * toDevice.c;
         if (!(distance + dr > 0)) return nullptr;
         const double pixels = (distance + dr) * Sqrt(area < 0 ? -area : area);
-        Steps steps = colors_.StepsOver(pixels, extend_[0], extend_[1], nothing, work);
+        Steps steps = colors_.StepsOver(pixels, nothing, work);
         if (!steps) return nullptr;
         // Nearly touching circles want more digits than a float has.
         if (distance > 0.99 * dr) return std::make_unique<ConeShader>(std::move(steps), c_, extend_, x, y, nothing, work);
@@ -261,10 +262,12 @@ public:
         : inner_(std::move(inner)), box_(box), x_(x), y_(y) {}
 
     void Row(int y, int x0, int n, uint32_t* out) const override {
-        double from = 0, to = n;
-        Cut(x_.At(x0, y), x_.a, box_.x0, box_.x1, from, to);
-        Cut(y_.At(x0, y), y_.a, box_.y0, box_.y1, from, to);
-        const int first = static_cast<int>(-Floor(-Within(from, 0, n))), end = static_cast<int>(-Floor(-Within(to, first, n)));
+        // In columns of the device, so that its edges are the same from wherever a row begins.
+        double from = x0, to = x0 + n;
+        Cut(x_.At(0, y), x_.a, box_.x0, box_.x1, from, to);
+        Cut(y_.At(0, y), y_.a, box_.y0, box_.y1, from, to);
+        from = Within(from, x0, x0 + n);
+        const int first = static_cast<int>(-Floor(-from)) - x0, end = static_cast<int>(-Floor(-Within(to, from, x0 + n))) - x0;
         std::fill(out, out + first, 0u);
         if (first < end) inner_->Row(y, x0 + first, end - first, out + first);
         std::fill(out + end, out + n, 0u);
@@ -272,7 +275,7 @@ public:
     size_t Bytes() const override { return inner_->Bytes(); }
 
 private:
-    // Cuts [from, to) to the i of which at + by i lies within [low, high).
+    // Cuts [from, to) to the x of which at + by x lies within [low, high).
     static void Cut(double at, double by, double low, double high, double& from, double& to) {
         if (by == 0) {
             if (!(at >= low && at < high)) to = from;
@@ -296,26 +299,24 @@ double ShadingColors::PlaceOf(double input) const {
     return Within((input - from_) / (to_ - from_), 0, 1);
 }
 
-std::shared_ptr<const ShadingColors::Steps> ShadingColors::StepsOver(double pixels, bool before, bool past, uint32_t nothing,
-                                                                     PageWork& work) const {
+std::shared_ptr<const ShadingColors::Steps> ShadingColors::StepsOver(double pixels, uint32_t nothing, PageWork& work) const {
     size_t count = kMinSteps;
     while (count < kMaxSteps && static_cast<double>(count) < 2 * pixels) count *= 2;
-    if (last_ && last_->Count() == count && last_->before == before && last_->past == past && last_->nothing == nothing) {
-        return last_;
-    }
-    if (!work.Pay((count + 2) * (function_->Cost() + space_.Cost()))) return nullptr;
+    if (last_ && last_->Count() == count && last_->nothing == nothing) return last_;
+    if (!work.Pay((count + 2) * ((function_ ? function_->Cost() : 0) + space_.Cost()))) return nullptr;
     const auto color = [this](double place) {
         const double at = from_ + (to_ - from_) * place;
+        if (!function_) return space_.Rgb(&at);
         double values[ColorSpace::kMaxComponents];
         function_->Eval(&at, values);
         return space_.Rgb(values);
     };
-    auto steps = std::make_shared<Steps>(Steps{std::vector<uint32_t>(count + 2), before, past, nothing});
+    auto steps = std::make_shared<Steps>(Steps{std::vector<uint32_t>(count + 2), nothing});
     for (size_t i = 0; i < count; i++) {
         steps->colors[i + 1] = color((static_cast<double>(i) + 0.5) / static_cast<double>(count));
     }
-    steps->colors.front() = before ? color(0) : nothing;
-    steps->colors.back() = past ? color(1) : nothing;
+    steps->colors.front() = before_ ? color(0) : nothing;
+    steps->colors.back() = past_ ? color(1) : nothing;
     last_ = steps;
     return steps;
 }
@@ -343,7 +344,7 @@ std::unique_ptr<const Shading> Shading::Read(const PdfFile& file, const PdfValue
     for (size_t i = 0; i < 2 && ends.size() == 2; i++) extend[i] = file.Resolve(ends[i]).Bool();
 
     std::unique_ptr<Shading> out;
-    ShadingColors colors(space, values, domain[0], domain[1]);
+    ShadingColors colors(space, values, domain[0], domain[1], extend[0], extend[1]);
     const PdfValue& coords = file.Get(dict, "Coords");
     double c[6];
     switch (type) {
@@ -357,7 +358,7 @@ std::unique_ptr<const Shading> Shading::Read(const PdfFile& file, const PdfValue
         case 2: {
             double ends4[4];
             if (!file.Numbers(coords, ends4, 4)) return fail("coords");
-            out = std::make_unique<AxialShading>(std::move(colors), ends4, extend);
+            out = std::make_unique<AxialShading>(std::move(colors), ends4);
             break;
         }
         case 3:
