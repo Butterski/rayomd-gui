@@ -11,8 +11,6 @@
 
 #include <emmintrin.h>
 
-#include <utility>
-
 namespace rgui::pdf::jbig2 {
 namespace {
 
@@ -111,6 +109,13 @@ bool NominalAt(int t, const int* at) {
     return at[0] == (t == 1 ? 3 : 2) && at[1] == -1;
 }
 
+// Row `y` of `b` as the one above it, 0 for the first. Apart from the loop of the pixels, whose registers it would take.
+[[gnu::noinline]] bool RepeatRow(Bitmap& b, uint32_t y, Budget& budget) {
+    uint8_t* const row = b.data.data() + size_t(y) * b.stride;
+    if (y > 0) std::memcpy(row, row - b.stride, b.stride);
+    return budget.Spend(b.stride / 8 + 8);
+}
+
 // Decodes `out`'s rows, top to bottom. Corrupt when the decoder ran out of data first (the rows from there on stay 0).
 // Where the rows above and the pixels before are blank for a way, or black, one context decides every pixel: with
 // nominal AT pixels these are taken together, as many as the arithmetic decoder gives without a new byte or state.
@@ -129,16 +134,15 @@ Status GenericRows(MqDecoder& decoder, Context* contexts, const GenericParams& p
     uint64_t work = 0;
     for (uint32_t y = 0; y < out.height; y++) {
         if (mq.Exhausted()) return Status::Corrupt;
-        work += stride / 8 + 8;
-        if (work >= kPaidPixels && !budget.Spend(std::exchange(work, 0))) return Status::TooLarge;
         uint8_t* row = out.data.data() + size_t(y) * stride;
         if (params.tpgdon) {
             ltp ^= mq.Decode(contexts[kSltpContext[T]]);
             if (ltp) {
-                if (y > 0) std::memcpy(row, row - stride, stride);
+                if (!RepeatRow(out, y, budget)) return Status::TooLarge;
                 continue;
             }
         }
+        work += stride / 8 + 8;
         const uint8_t* above1 = y >= 1 ? row - stride : blank.data();
         const uint8_t* above2 = y >= 2 ? row - 2 * stride : blank.data();
         const uint8_t* skipRow = skip != nullptr ? skip + size_t(y) * skipStride : nullptr;
@@ -150,7 +154,10 @@ Status GenericRows(MqDecoder& decoder, Context* contexts, const GenericParams& p
         // pixels are stored when their byte is complete (an AT pixel read from the bitmap lies at
         // least 17 pixels back or not yet decoded, so never in the byte being built).
         for (size_t xb = 0; xb < stride; xb++) {
-            if (work >= kPaidPixels && !budget.Spend(std::exchange(work, 0))) return Status::TooLarge;
+            if (work >= kPaidPixels) {
+                if (!budget.Spend(work)) return Status::TooLarge;
+                work = 0;
+            }
             if (xb != 0 && xb + 1 < stride) {
                 w1 |= above1[xb + 1];
                 w2 |= above2[xb + 1];
