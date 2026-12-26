@@ -283,6 +283,11 @@ RGUI_TEST("pdf.image_filters") {
     CHECK(Decode({ImageStream(Compress(rows), 3, 5,
                               gray + "/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 3 >>")})
               .image.pixels == Decode({ImageStream(plain, 3, 5, gray)}).image.pixels);
+    // TIFF's of 16 bits carries from the lower byte to the upper.
+    CHECK(Decode({ImageStream(Compress(Hex("00FF0002")), 2, 1,
+                              "/ColorSpace /DeviceGray /BitsPerComponent 16 /Filter /FlateDecode /DecodeParms << "
+                              "/Predictor 2 /Columns 2 /BitsPerComponent 16 >>")})
+              .Is({kBlack, 0xFF010101u}));
     // A predictor of another shape than the image: decoded whole, its sums in rows of seven.
     CHECK(Decode({ImageStream(Compress(Hex("0101020306010C01") + Hex("0105")), 4, 2,
                               gray + "/Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 7 >>")})
@@ -299,6 +304,8 @@ RGUI_TEST("pdf.image_damage") {
     CHECK(brief.Is({0xFF111111u, 0xFF222222u, 0xFF333333u, kBlack, kWhite, kWhite}));
     CHECK_EQ(brief.reason, std::string("damaged"));
     CHECK(!Decode({ImageStream("", 2, 3, gray)}).ok);
+    // Drawn at a half, a square that has one of its rows is the mean of that.
+    CHECK(Decode({ImageStream(Hex("102030406080"), 2, 4, gray)}, 1).Is({0xFF282828u, 0xFF707070u}));
     const int size = 700;
     const std::string samples = Noise(static_cast<size_t>(size) * size, 3), packed = Compress(samples);
     const auto whole = Decode({ImageStream(packed, size, size, gray + "/Filter /FlateDecode")});
@@ -467,7 +474,8 @@ RGUI_TEST("pdf.image_costs") {
             CHECK(cost({ImageStream(std::string(1000, 'x'), 1, 1000, gray + bits)}, level) > one + 99000);
         }
     }
-    CHECK(cost({ImageStream(Jpeg("gray.jpg"), 157, 113, "/Filter /DCTDecode")}) > one + 113 * 100);
+    // A JPEG its blocks, 20 x 15, besides its rows.
+    CHECK(cost({ImageStream(Jpeg("gray.jpg"), 157, 113, "/Filter /DCTDecode")}) > one + 113 * 100 + 20 * 15 * 300);
     std::string steps = "{";
     for (int i = 0; i < 1000; i++) steps += " dup pop";
     const std::string tint = "/ColorSpace [/Separation /A /DeviceGray 6 0 R] /BitsPerComponent 8";
@@ -490,7 +498,7 @@ RGUI_TEST("pdf.image_costs") {
 RGUI_TEST("pdf.image_cache_reasons") {
     const auto file = PdfFile::Parse(
         PagePdf("", "<< >>", 100, 100,
-                {ImageStream(std::string(100, 'x'), 16, 16, "/ColorSpace /DeviceGray /BitsPerComponent 8")}),
+                {ImageStream(Noise(96, 5), 16, 16, "/ColorSpace /DeviceGray /BitsPerComponent 8")}),
         nullptr);
     rgui::pdf::ImageCache cache;
     PageWork work;
@@ -500,6 +508,11 @@ RGUI_TEST("pdf.image_cache_reasons") {
         CHECK_EQ(reason, std::string("damaged"));
     }
     CHECK_EQ(cache.Count(), size_t(2));
+    // The one reduced is the one that would have been decoded.
+    Image decoded;
+    CHECK(rgui::pdf::DecodeImage(*file, {&file->Object(5), nullptr, {}, false}, decoded, nullptr, 1, work));
+    const auto reduced = cache.Load(*file, {&file->Object(5), nullptr, {}, false}, nullptr, 1, work);
+    CHECK(reduced && reduced->width == 8 && reduced->pixels == decoded.pixels);
 }
 
 RGUI_TEST("pdf.image_stencils") {
@@ -558,5 +571,9 @@ RGUI_TEST("pdf.image_large") {
                                              ImageStream(std::string(1024, 'x'), 8192, 4097, bit)};
     CHECK(Decode(masked).reason == "size" && Decode(masked, 1).ok);
     CHECK(Decode({ImageStream("x", 1, 1, bit + "/SMask 6 0 R"), ImageStream(std::string(1024, 'x'), 8192, 4097, bit)})
+              .reason == "size");
+    // ... which is large only as both together make it.
+    CHECK(Decode({ImageStream(std::string(1024, 'x'), 8192, 1, bit + "/SMask 6 0 R"),
+                  ImageStream(std::string(4097, 'x'), 1, 4097, bit)})
               .reason == "size");
 }

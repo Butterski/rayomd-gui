@@ -607,12 +607,13 @@ RGUI_TEST("jbig2.halftone") {
         for (uint32_t n = 0; n < gw; n++) {
             const int64_t x = floor8(hgx + int64_t(m) * hry + int64_t(n) * hrx);
             const int64_t y = floor8(hgy + int64_t(m) * hrx - int64_t(n) * hry);
-            const uint32_t v = Random() % count;
+            const uint32_t v = Random() % 8;  // 6 and 7 have no pattern
             values.Set(int(n), int(m), v);
             if (x + width <= 0 || x >= rw || y + height <= 0 || y >= rh) {
                 skip.Set(int(n), int(m), 1);
                 continue;
             }
+            if (v >= uint32_t(count)) continue;
             Image pattern(width, height);
             for (int j = 0; j < height; j++)
                 for (int i = 0; i < width; i++) pattern.Set(i, j, collective.Get(int(v) * width + i, j));
@@ -857,6 +858,26 @@ RGUI_TEST("jbig2.images") {
         paid[i] = rgui::pdf::PageWork::kUnlimited - work.decode;
     }
     CHECK(paid[1] < paid[0]);
+    // An image of more rows than the page lacks them.
+    const auto taller = rgui::pdf::PdfFile::Parse(
+        rgui::pdftest::PagePdf(
+            "", "<< >>", 100, 100,
+            {rgui::pdftest::Stream(file.substr(0x190, 0x2AA - 0x190),
+                                   " /Subtype /Image /Width 64 /Height 60 /ColorSpace /DeviceGray /BitsPerComponent 1 "
+                                   "/Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 6 0 R >>"),
+             rgui::pdftest::Stream(globals)}),
+        nullptr);
+    rgui::gfx::Image tall;
+    std::string lacks;
+    rgui::pdf::PageWork free;
+    CHECK(rgui::pdf::DecodeImage(*taller, {&taller->Object(5), nullptr, {}, false}, tall, &lacks, 0, free));
+    CHECK(lacks == "damaged" && tall.pixels.back() == 0xFFFFFFFFu);
+    // What globals hold is counted, a region among them too.
+    std::string held;
+    const int nominal[8] = {3, -1, -3, -1, 2, -2, -2, -2};
+    Segment(held, 0, 36, {}, GenericData(Image(2000, 1000), 0, 0, 0, 0, false, nominal));
+    const auto kept = rgui::pdf::ReadJbig2Globals(held, free);
+    CHECK(kept && BytesOf(*kept) > 2000 * 1000 / 8);
     // Without them the text of the page is missing.
     rgui::gfx::Image bare;
     std::string reason;

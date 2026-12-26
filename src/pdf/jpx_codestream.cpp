@@ -483,7 +483,6 @@ struct CodeBlock {
     int32_t chunkHead = -1;
     int32_t chunkTail = -1;
     uint32_t length = 0;
-    bool corrupted = false;
 };
 
 struct PrecinctBand {
@@ -1031,7 +1030,6 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
     if (bio.bp == bio.start) return Result::Corrupt;
 
     // The packet body: each included code-block's new segments.
-    bool partial = false;
     for (int b = 0; b < res.bands; b++) {
         const Band& band = res.band[b];
         if (band.x0 >= band.x1 || band.y0 >= band.y1) continue;
@@ -1040,12 +1038,6 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
         for (uint32_t k = 0; k < count; k++) {
             CodeBlock& block = blocks_[pb.firstBlock + k];
             if (block.newPasses == 0) continue;
-            if (partial || block.corrupted) {
-                block.chunkHead = block.chunkTail = -1;
-                block.length = 0;
-                block.corrupted = true;
-                continue;
-            }
             int32_t s;
             if (block.segmentCount == 0) {
                 s = block.segmentHead;
@@ -1060,11 +1052,8 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
             for (;;) {
                 BlockSegment& seg = segments_[s];
                 if (seg.newLength > body.end - body.pos) {
-                    partial = true;
-                    block.corrupted = true;
-                    block.chunkHead = block.chunkTail = -1;
-                    block.length = 0;
-                    break;
+                    // The data ends here: this block and those behind it keep what earlier packets gave.
+                    return Result::Corrupt;
                 }
                 if (seg.newLength > 0) {
                     const int32_t chunk = static_cast<int32_t>(chunks_.size());
@@ -1085,7 +1074,6 @@ Result TileDecoder::Packet(uint32_t layer, uint32_t r, uint32_t c, uint32_t prec
             block.segmentTail = s;
         }
     }
-    if (partial) body.pos = body.end;
     return Result::Ok;
 }
 
@@ -1304,7 +1292,7 @@ Result TileDecoder::DecodeBlocks() {
                         if (!StepOn(8)) return Result::Stopped;
                         const CodeBlock& block = blocks_[pb.firstBlock + i];
                         const size_t x = size_t(block.x0 - band.x0) + offsetX, y = size_t(block.y0 - band.y0) + offsetY;
-                        if (block.segmentCount == 0 || block.corrupted) {
+                        if (block.segmentCount == 0) {
                             if (exact && !clear(x, y, size_t(block.x1 - block.x0), size_t(block.y1 - block.y0))) {
                                 return Result::Stopped;
                             }

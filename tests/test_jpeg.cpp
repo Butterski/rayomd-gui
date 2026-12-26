@@ -241,6 +241,32 @@ RGUI_TEST("jpeg.progressive_matches_sequential") {
     }
 }
 
+RGUI_TEST("jpeg.scaled_scans") {
+    // At every size the scans of a progressive file, with restart markers or without, give what the sequential one
+    // does, also where they are passed over.
+    const char* pairs[][2] = {
+        {"data/jpeg/420-restart-rows.jpg", "data/jpeg/420-jpegtran-progressive.jpg"},
+        {"data/jpeg/444.jpg", "data/jpeg/444-jpegtran-progressive-restart.jpg"},
+        {"data/jpeg/gray.jpg", "data/jpeg/gray-progressive.jpg"},
+        {"data/jpeg/letters.jpg", "data/jpeg/letters-progressive.jpg"},
+    };
+    for (const auto& pair : pairs) {
+        const std::vector<uint8_t> a = Load(pair[0]), b = Load(pair[1]);
+        for (int shift = 0; shift <= 3; shift++) {
+            rgui::gfx::Image imageA, imageB;
+            CHECK(DecodeJpeg(a.data(), a.size(), imageA, nullptr, shift));
+            CHECK(DecodeJpeg(b.data(), b.size(), imageB, nullptr, shift));
+            CHECK(imageA.pixels == imageB.pixels);
+        }
+    }
+    // Restart markers come in their order.
+    std::vector<uint8_t> jumbled = Load("data/jpeg/420-restart-rows.jpg");
+    for (size_t i = 0; i + 1 < jumbled.size(); i++) {
+        if (jumbled[i] == 0xFF && jumbled[i + 1] == 0xD1) jumbled[i + 1] = 0xD5;
+    }
+    CHECK_EQ(Reason(jumbled), std::string("jpeg-corrupt"));
+}
+
 RGUI_TEST("jpeg.samples") {
     // The rows of samples that a PDF's colour spaces take, against the pixels of the whole decoder: gray and
     // RGB as they are, inks as the file stores them, whatever the Adobe marker says of them.

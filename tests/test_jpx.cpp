@@ -63,6 +63,9 @@ constexpr Vector kVectors[] = {
     {"guard1", false, {0x6b8df55d11f86660, 0xee04ebce622638f2, 0xf2055b2472b5753c}},
     {"subsampled", true, {0x3544c1ed26ffded5, 0xb710aafea55bdbaa, 0xaa9fad1ecb237f23}},
     {"layers_gray", true, {0x6f3037de3c83799b, 0x1bc485fbaf7ccc5b, 0x4223a1023433da1f}},
+    // Blocks of 16 x 16, so of more than one stripe (OpenJPEG 2.5.0): contexts that end with a stripe, all styles.
+    {"causal_stripes", true, {0x6f3037de3c83799b, 0x1bc485fbaf7ccc5b, 0x4223a1023433da1f}},
+    {"all_styles_stripes", true, {0x6f3037de3c83799b, 0x1bc485fbaf7ccc5b, 0x4223a1023433da1f}},
     {"coc_qcc", false, {0x7ccd0eb2a3851808, 0, 0}},
     {"ppm", true, {0x6f3037de3c83799b, 0x1bc485fbaf7ccc5b, 0x4223a1023433da1f}},
     {"ppt", true, {0x6f3037de3c83799b, 0x1bc485fbaf7ccc5b, 0x4223a1023433da1f}},
@@ -483,6 +486,73 @@ RGUI_TEST("jpx.images") {
     CHECK(image.width == 3 && image.height == 2);
 }
 
+// Segments of a main header in the place of others, or before the first tile-part.
+RGUI_TEST("jpx.headers") {
+    const auto hash = [](const std::string& data) {
+        PageWork work;
+        CodestreamInfo info;
+        CHECK(ReadMainHeader(Bytes(data), data.size(), info, work) == Result::Ok);
+        Components components(info, 0);
+        bool damaged = false;
+        CHECK(DecodeCodestream(Bytes(data), data.size(), 0, work, components, damaged) == Result::Ok);
+        return components.Hash();
+    };
+    // Steps derived from the first (T.800 E.5: of a band that l decompositions gave, the exponent is l - N_L + that of
+    // the first) are the same as those steps written out.
+    const std::string layers = Load("irr_gray_layers.j2k");
+    const size_t at = layers.find("\xFF\x5C");
+    CHECK(at != std::string::npos);
+    const size_t length = static_cast<size_t>(static_cast<uint8_t>(layers[at + 2]) << 8 |
+                                              static_cast<uint8_t>(layers[at + 3]));
+    const int guard = static_cast<uint8_t>(layers[at + 4]) & 0xE0, exponent = 11, mantissa = 0x123,
+              bands = static_cast<int>(length - 3) / 2;
+    std::string written = Be16(static_cast<uint32_t>(length)) + static_cast<char>(guard | 2);
+    for (int band = 0; band < bands; band++) {
+        const int resolution = (band + 2) / 3;
+        written += Be16(static_cast<uint32_t>((exponent - std::max(0, resolution - 1)) << 11 | mantissa));
+    }
+    const std::string derived = Be16(5) + static_cast<char>(guard | 1) +
+                                Be16(static_cast<uint32_t>(exponent << 11 | mantissa));
+    const std::string before = layers.substr(0, at + 2), after = layers.substr(at + 2 + length);
+    CHECK(bands >= 7);
+    CHECK_EQ(hash(before + derived + after), hash(before + written + after));
+    // The first layer in another order than the rest, which for one layer is the same.
+    const std::string gray = Load("layers_gray.j2k");
+    const size_t tile = gray.find("\xFF\x90");
+    std::string changes = "\xFF\x5F" + Be16(2 + 2 * 7);
+    changes += std::string("\0\0\0\1\x21\1\1", 7) + std::string("\0\0\xFF\xFF\x21\1\0", 7);
+    CHECK_EQ(hash(gray.substr(0, tile) + changes + gray.substr(tile)), uint64_t(0x6f3037de3c83799b));
+}
+
+// What decoding costs is paid: the passes, a picture that no data covers, and none too large is begun.
+RGUI_TEST("jpx.costs") {
+    const auto cost = [](const std::string& data) {
+        PageWork work;
+        int applied = 0;
+        std::string reason;
+        const auto rows = rgui::pdf::OpenJpx(Bytes(data), data.size(), {}, work, applied, &reason);
+        CHECK(rows != nullptr);
+        return PageWork::kUnlimited - work.decode;
+    };
+    // At least 15 passes over 19 x 15 coefficients, beside what a file without them costs.
+    const std::string gray = Load("rev_gray.j2k");
+    CHECK(cost(gray) > cost(gray.substr(0, 160)) + 15 * 2 * 19 * 15);
+    const auto sized = [](std::string data, uint32_t width, uint32_t height) {
+        for (const size_t at : {size_t(8), size_t(24)}) data.replace(at, 8, Be32(width) + Be32(height));
+        data.replace(data.find("\xFF\x52") + 10, 2, "\4\4");  // blocks of 64 x 64
+        return data;
+    };
+    // Cleared, transformed, taken as bytes: each pixel pays for all of it, 4.2 units.
+    const std::string empty = gray.substr(0, 160);
+    const uint64_t small = cost(sized(empty, 1000, 1000)), large = cost(sized(empty, 4000, 4000));
+    CHECK(large > 15 * small && large > uint64_t(4000) * 4000 * 4);
+    PageWork work;
+    int applied = 0;
+    std::string reason;
+    const std::string wide = sized(Load("rev_rgb.j2k"), 5000, 5000);
+    CHECK(!rgui::pdf::OpenJpx(Bytes(wide), wide.size(), {}, work, applied, &reason) && reason == "size");
+}
+
 RGUI_TEST("jpx.damage") {
     CHECK_EQ(Open("").reason, std::string("damaged"));
     CHECK_EQ(Open("not jpeg 2000").reason, std::string("damaged"));
@@ -513,6 +583,35 @@ RGUI_TEST("jpx.damage") {
     other = gray;
     other.insert(45, std::string("\xff\x50\x00\x06\x00\x00\x00\x00", 8));
     CHECK_EQ(Open(other).reason, std::string("filter:JPXDecode"));
+    // A shift of a region of interest past 31 bits leaves nothing of its tile.
+    other = Load("roi.j2k");
+    const size_t region = other.find(std::string("\xFF\x5E\0\5", 4));
+    CHECK(region != std::string::npos);
+    other[region + 6] = 40;
+    const Picture shifted = Open(other);
+    CHECK_EQ(shifted.reason, std::string("damaged"));
+    // Packets that end early are told, and every layer before them is drawn: the picture is nearer to the whole one.
+    const std::string lossy = Load("layers_gray.j2k");
+    const Picture whole = Open(lossy);
+    double before = 1e9;
+    for (const size_t tenths : {4, 6, 8}) {
+        const Picture picture = Open(lossy.substr(0, lossy.size() * tenths / 10));
+        CHECK(picture.rows && picture.rows->damaged);
+        double sum = 0;
+        for (size_t i = 0; i < picture.samples.size(); i++) sum += std::abs(picture.samples[i] - whole.samples[i]);
+        CHECK(sum < before);
+        before = sum;
+    }
+    // Bits turned around anywhere in them, too.
+    size_t broken = 0;
+    for (size_t at = 160; at < gray.size() - 2; at++) {
+        other = gray;
+        other[at] = static_cast<char>(other[at] ^ 0xFF);
+        const Picture picture = Open(other);
+        broken += picture.rows && picture.rows->damaged &&
+                  std::count(picture.samples.begin(), picture.samples.end(), 0xFF) < 19 * 15;
+    }
+    CHECK(broken > 0);
     uint32_t seed = 1;
     for (const Vector& v : kVectors) {
         std::string damaged = Load(std::string(v.name) + ".j2k");

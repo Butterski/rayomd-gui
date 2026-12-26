@@ -367,8 +367,9 @@ std::vector<uint8_t> BytesOf(const Channel& channel, const ComponentInfo& compon
         const int32_t offset = channel.isSigned ? int32_t(1) << (channel.precision - 1) : 0;
         const uint64_t level = static_cast<uint64_t>(std::clamp<int64_t>(int64_t(value) + offset, 0, most));
         bytes[i] = static_cast<uint8_t>(
-            scaled ? (channel.precision > 8 ? (level * 65535 + most / 2) / most >> 8 : (level * 255 + most / 2) / most)
-                   : std::min<uint64_t>(level, 255));
+            !scaled                 ? std::min<uint64_t>(level, 255)
+            : channel.precision > 8 ? level >> (channel.precision - 8)
+                                    : (level * 255 + most / 2) / most);
     }
     return bytes;
 }
@@ -380,6 +381,7 @@ struct Plane {
     uint32_t x0 = 0, y0 = 0, dx = 1, dy = 1;
     uint32_t width = 0, height = 0;
     Room<uint8_t> samples;
+    std::vector<uint32_t> columns;  // of each column of the image, where they are not the same
 };
 
 class Rows final : public ImageRows, public TileSink {
@@ -457,6 +459,13 @@ Result Rows::Decode(const uint8_t* data, size_t size, const JpxUse& use, int& ap
         plane.width = CeilShift((info.x1 + component.dx - 1) / component.dx, applied) - plane.x0;
         plane.height = CeilShift((info.y1 + component.dy - 1) / component.dy, applied) - plane.y0;
         if (plane.width == 0 || plane.height == 0) return Result::Corrupt;
+        if (plane.dx != 1 || plane.width < across) {
+            plane.columns.resize(across);
+            for (uint32_t x = 0; x < across; x++) {
+                const uint32_t column = (x0_ + x) / plane.dx;
+                plane.columns[x] = std::min(column - std::min(column, plane.x0), plane.width - 1);
+            }
+        }
         const size_t count = size_t(plane.width) * plane.height;
         plane.samples = NewRoom<uint8_t>(count);
         if (!plane.samples) return Result::TooLarge;
@@ -506,18 +515,10 @@ bool Rows::NextPlanes() {
         const uint32_t row = std::min(y / plane.dy - std::min(y / plane.dy, plane.y0), plane.height - 1);
         const uint8_t* const from = plane.samples.get() + size_t(row) * plane.width;
         at_[p] = from;
-        if (plane.dx == 1 && plane.width >= across) continue;
+        if (plane.columns.empty()) continue;
         wide_[p].resize(across);
-        uint8_t* const to = wide_[p].data();
-        at_[p] = to;
-        if (plane.dx == 2 && x0_ == 0 && 2 * size_t(plane.width) >= across) {
-            gfx::ActiveKernels().image.doubleSamples(from, to, across);
-            continue;
-        }
-        for (uint32_t x = 0; x < across; x++) {
-            const uint32_t column = (x0_ + x) / plane.dx;
-            to[x] = from[std::min(column - std::min(column, plane.x0), plane.width - 1)];
-        }
+        for (size_t x = 0; x < across; x++) wide_[p][x] = from[plane.columns[x]];
+        at_[p] = wide_[p].data();
     }
     return true;
 }

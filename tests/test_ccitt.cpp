@@ -273,6 +273,32 @@ RGUI_TEST("ccitt.limits") {
     params.k = 0;
     CHECK(Run(Bits("000000001111" "1"), params, out, info) == Result::Corrupt);
 
+    // A run of more than any row is none, however many codes it has.
+    BitWriter endless;
+    for (int i = 0; i < 420; i++) endless.Put(kExtendedMakeup[12]);
+    endless.Put(kWhiteTerminating[0]);
+    CHECK(Run(endless.Bytes(), params, out, info) == Result::Corrupt);
+    // Rows pay for their changes, and codes that give nothing for themselves.
+    const auto cost = [](const std::string& bytes, int columns) {
+        CcittParams sized;
+        sized.k = -1;
+        sized.columns = columns;
+        rgui::pdf::PageWork work;
+        rgui::pdf::CcittReader reader(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), sized, 10, work);
+        while (reader.Next()) {}
+        return rgui::pdf::PageWork::kUnlimited - work.decode;
+    };
+    Row stripes(1000, 0);
+    for (size_t x = 0; x < stripes.size(); x += 2) stripes[x] = 1;
+    CHECK(cost(Encode(Image(10, stripes), mode), 1000) > 10 * 1000 * 8);
+    BitWriter nothing;
+    for (int i = 0; i < 100000; i++) {
+        nothing.Put("001");
+        nothing.Put(kWhiteTerminating[0]);
+        nothing.Put(kBlackTerminating[0]);
+    }
+    CHECK(cost(nothing.Bytes(), 1000) > 90000 * 8);
+
     // Garbage: every result is a status, the output whole rows.
     uint32_t seed = 7;
     for (int round = 0; round < 3000; round++) {
@@ -369,6 +395,16 @@ RGUI_TEST("ccitt.patterns") {
     CHECK(Run(junk.Bytes(), params, decoded, info) == Result::Ok && info.rows == 6 &&
                       decoded == Pack(image, false));
 
+    // Ten zeros and a one are no pattern.
+    BitWriter nearly;
+    for (size_t y = 0; y < image.size(); y++) {
+        nearly.Put(kEol);
+        Encode1D(nearly, image[y]);
+        if (y == 2) nearly.Put("100000000001");
+    }
+    CHECK(Run(nearly.Bytes(), params, decoded, info) == Result::Ok && info.rows == 6 &&
+          decoded == Pack(image, false));
+
     // Row 1 without its pattern: its bits are skipped up to row 2's pattern.
     BitWriter missing;
     for (size_t y = 0; y < image.size(); y++) {
@@ -424,6 +460,7 @@ RGUI_TEST("ccitt.images") {
     rgui::gfx::Image wide;
     CHECK_EQ(decode(data, "/Width 400 /Height 45", "/K -1 /Columns 200", 0, wide), std::string());
     CHECK(wide.pixels == image.pixels);
+    CHECK_EQ(decode(data, "/Width 400 /Height 46", "/K -1 /Columns 200", 0, wide), std::string("damaged"));
     rgui::gfx::Image cut;
     CHECK_EQ(decode(data.substr(0, data.size() / 2), "/Width 200 /Height 90", "/K -1 /Columns 200", 0, cut),
              std::string("damaged"));
