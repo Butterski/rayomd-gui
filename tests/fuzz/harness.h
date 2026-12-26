@@ -21,6 +21,7 @@ int FuzzPdfFont(const uint8_t* data, size_t size);
 int FuzzImage(const uint8_t* data, size_t size);
 int FuzzCcitt(const uint8_t* data, size_t size);
 int FuzzJbig2(const uint8_t* data, size_t size);
+int FuzzJpx(const uint8_t* data, size_t size);
 int FuzzFont(const uint8_t* data, size_t size);
 int FuzzTheme(const uint8_t* data, size_t size);
 int FuzzFontconf(const uint8_t* data, size_t size);

@@ -22,6 +22,10 @@ list(APPEND RGUI_CORE_SOURCES
     pdf/jbig2_coding.cpp
     pdf/jbig2_regions.cpp
     pdf/jpeg.cpp
+    pdf/jpx.cpp
+    pdf/jpx_codestream.cpp
+    pdf/jpx_dwt.cpp
+    pdf/jpx_t1.cpp
     pdf/pixel_rows.cpp
     pdf/reader.cpp
     pdf/renderer.cpp
@@ -41,4 +45,6 @@ list(APPEND RGUI_SMALL_SOURCES
     pdf/images.cpp
     pdf/jbig2.cpp
     pdf/jbig2_coding.cpp
+    pdf/jpx.cpp
+    pdf/jpx_codestream.cpp
     pdf/stream_rows.cpp)

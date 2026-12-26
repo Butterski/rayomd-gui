@@ -3,13 +3,13 @@
 // size they are drawn and kept in a cache shared by every preview build and thread.
 //
 // - Data: stored or through any chain of the general filters (pdf/stream_rows.h), or /DCTDecode
-//   (pdf/jpeg.h), /CCITTFaxDecode (pdf/ccitt.h) or /JBIG2Decode (pdf/jbig2.h). Another filter fails with
-//   "filter:<name>".
+//   (pdf/jpeg.h), /JPXDecode (pdf/jpx.h), /CCITTFaxDecode (pdf/ccitt.h) or /JBIG2Decode (pdf/jbig2.h). Another
+//   filter fails with "filter:<name>".
 // - Samples: 1, 2, 4, 8 and 16 bits (16: the upper byte) in every space of pdf/colorspace.h but
 //   Pattern, through /Decode (pdf/pixel_rows.h).
-// - Transparency: an /SMask, its /Matte undone; a /Mask that is a stencil or a range of colours. One
-//   of another size than its image: the picture has the larger size, the smaller enlarged. One that
-//   cannot be read is left out ("smask").
+// - Transparency: the opacity of a JPEG 2000 image, by /SMaskInData; an /SMask, its /Matte undone; a /Mask
+//   that is a stencil or a range of colours. One of another size than its image: the picture has the larger
+//   size, the smaller enlarged. One that cannot be read is left out ("smask").
 // - An /ImageMask becomes black whose alpha is 255 where it paints, for Canvas::DrawStencil.
 //
 // An image is read a row at a time straight into the picture drawn: level l is the image reduced by 2^l

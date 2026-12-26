@@ -4,6 +4,7 @@ list(APPEND RGUI_TEST_SOURCES
     test_jpeg.cpp
     test_ccitt.cpp
     test_jbig2.cpp
+    test_jpx.cpp
     test_pdf_bench.cpp
     test_pdf_color.cpp
     test_pdf_corpus.cpp

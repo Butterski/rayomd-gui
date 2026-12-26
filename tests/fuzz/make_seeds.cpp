@@ -243,6 +243,21 @@ void Jbig2() {
     }
 }
 
+// Codestreams of each feature, used in turn in every way the first byte says; one of them as a PDF's image.
+void Jpx(const fs::path& source) {
+    std::error_code ec;
+    int number = 0;
+    for (const fs::directory_entry& entry : fs::directory_iterator(source / "tests/data/jpx", ec)) {
+        const std::string data = Read(entry.path());
+        Write("jpx", entry.path().filename().string(), static_cast<char>(37 * number++) + data);
+        if (entry.path().stem() != "rev_rgb") continue;
+        Write("image", "jpx",
+              "<< /Subtype /Image /Width 19 /Height 15 /ColorSpace /DeviceGray /SMaskInData 1 /Filter /JPXDecode "
+              "/Length " +
+                  std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream");
+    }
+}
+
 // Images of each kind of data, colour and mask, every one with its masks and tables behind it.
 void Images(const fs::path& source) {
     const auto image = [](const std::string& size, const std::string& entries, const std::string& data) {
@@ -674,6 +689,7 @@ int main(int argc, char** argv) {
     Images(source);
     Ccitt();
     Jbig2();
+    Jpx(source);
     Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");

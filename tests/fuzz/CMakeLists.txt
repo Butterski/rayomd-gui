@@ -11,6 +11,7 @@ add_library(rgui_fuzz_harnesses STATIC
     fuzz_image.cpp
     fuzz_ccitt.cpp
     fuzz_jbig2.cpp
+    fuzz_jpx.cpp
     fuzz_font.cpp
     fuzz_theme.cpp
     fuzz_fontconf.cpp
@@ -32,7 +33,7 @@ target_link_libraries(rgui_fuzz_harnesses PUBLIC rayomd_gui_linux)
 target_include_directories(rgui_fuzz_harnesses PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 rgui_flags(rgui_fuzz_harnesses)
 
-foreach(entry pdf:FuzzPdf jpeg:FuzzJpeg color:FuzzColor pdf_font:FuzzPdfFont image:FuzzImage ccitt:FuzzCcitt jbig2:FuzzJbig2 font:FuzzFont theme:FuzzTheme
+foreach(entry pdf:FuzzPdf jpeg:FuzzJpeg color:FuzzColor pdf_font:FuzzPdfFont image:FuzzImage ccitt:FuzzCcitt jbig2:FuzzJbig2 jpx:FuzzJpx font:FuzzFont theme:FuzzTheme
               fontconf:FuzzFontconf settings:FuzzSettings markdown:FuzzMarkdown highlight:FuzzHighlight package:FuzzPackage picture:FuzzPicture
               css:FuzzCss epub:FuzzEpub docx:FuzzDocx formula:FuzzFormula xkb:FuzzXkb compose:FuzzCompose
               dbus:FuzzDbus wl_wire:FuzzWlWire)

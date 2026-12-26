@@ -4,6 +4,7 @@
 #include "gfx/kernels.h"
 #include "pdf/ccitt.h"
 #include "pdf/jpeg.h"
+#include "pdf/jpx.h"
 #include "pdf/pixel_rows.h"
 
 #include <algorithm>
@@ -76,6 +77,7 @@ struct Samples {
     std::vector<double> decode;               // empty for the space's own
     std::vector<int> key;                     // empty for none
     bool stencil = false;
+    int opacity = 0;                          // /SMaskInData, where it counts
 };
 
 bool ReadSamples(const PdfFile& file, const ImageSource& source, Role role, ImageCodec codec, PageWork& work, Samples& out,
@@ -95,6 +97,11 @@ bool ReadSamples(const PdfFile& file, const ImageSource& source, Role role, Imag
     out.shape.bits = static_cast<int>(bits);
     out.shape.components = out.space ? out.space->Components() : 0;
     if (!ReadSize(file, source, out.shape.width, out.shape.height)) return Fail(reason, "size");
+    const PdfValue& dict = file.Resolve(*source.entry);
+    const bool bare = role == Role::Image && !out.stencil && !source.isInline && !file.Get(dict, "SMask").IsStream();
+    if (bare && codec == ImageCodec::Jpx) {
+        out.opacity = static_cast<int>(std::clamp<int64_t>(file.Get(dict, "SMaskInData").Int(0), 0, 2));
+    }
     if (!out.space) return true;
 
     const size_t pairs = 2 * static_cast<size_t>(out.shape.components);
@@ -102,8 +109,7 @@ bool ReadSamples(const PdfFile& file, const ImageSource& source, Role role, Imag
     out.space->DefaultDecode(out.shape.bits, usual.data());
     out.decode = Numbers(file, ImageEntry(file, source, "Decode", "D"), pairs);
     if (out.decode == usual) out.decode.clear();
-    const PdfValue& dict = file.Resolve(*source.entry);
-    if (role == Role::Image && !out.stencil && !source.isInline && !file.Get(dict, "SMask").IsStream()) {
+    if (bare) {
         const std::vector<double> range = Numbers(file, file.Get(dict, "Mask"), pairs);
         out.key.assign(range.begin(), range.end());
     }
@@ -123,6 +129,16 @@ CcittParams ReadCcittParams(const PdfFile& file, const PdfValue& dict) {
     const int64_t columns = file.Get(dict, "Columns").Int(out.columns);
     out.columns = columns >= 1 && columns <= kMaxCcittColumns ? static_cast<int>(columns) : 0;
     return out;
+}
+
+// The colours of `pixels` under the grays of `mask`; `matte`, when there is one, taken out of them.
+void Cover(uint32_t* pixels, const uint32_t* mask, const std::optional<uint32_t>& matte, size_t count) {
+    const gfx::ImageKernels& kernels = gfx::ActiveKernels().image;
+    if (matte) {
+        kernels.premultiplyMatte(pixels, mask, *matte, count);
+    } else {
+        kernels.premultiply(pixels, mask, count);
+    }
 }
 
 std::shared_ptr<const Jbig2Globals> LoadGlobals(const PdfFile& file, const PdfValue& entry, Jbig2GlobalsCache* cache, PageWork& work) {
@@ -162,6 +178,7 @@ private:
     std::unique_ptr<ImageRows> rows_;
     std::shared_ptr<const ColorSpace> space_;
     std::optional<PixelRows> samples_;  // none for rows that are pixels
+    std::vector<uint32_t> opacities_;   // of a row, as grays
     uint32_t missing_ = kWhite;
     bool opaque_ = true;
     int applied_ = 0;  // halvings the codec makes
@@ -169,20 +186,33 @@ private:
 
 bool Picture::OpenRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const Samples& samples, int level,
                        Jbig2GlobalsCache* globals, PageWork& work, std::string* reason) {
+    // Three colours of a codec are pixels at once.
+    const bool rgb = (!samples.space || samples.space->Kind() == ColorSpace::Family::Rgb) && samples.decode.empty() &&
+                     samples.key.empty();
     switch (data.codec) {
         case ImageCodec::None:
         case ImageCodec::Flate: rows_ = OpenStreamRows(file, source, std::move(data), samples.shape, work, reason); break;
         case ImageCodec::Dct: {
             JpegUse use;
-            const bool rgb = !samples.space || samples.space->Kind() == ColorSpace::Family::Rgb;
-            use.colors = rgb && samples.decode.empty() && samples.key.empty() ? JpegColors::Rgb : JpegColors::Samples;
+            use.colors = rgb ? JpegColors::Rgb : JpegColors::Samples;
             use.scaleShift = applied_ = std::min(level, 3);
             if (data.parms) use.transform = static_cast<int>(std::clamp<int64_t>(file.Get(*data.parms, "ColorTransform").Int(-1), -1, 1));
             data_ = std::move(data.data);
             rows_ = OpenJpeg(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), use, work, reason);
             break;
         }
-        case ImageCodec::Jpx: return Fail(reason, "filter:JPXDecode");
+        case ImageCodec::Jpx: {
+            JpxUse use;
+            use.components = samples.shape.components;
+            use.indexed = samples.space && samples.space->Kind() == ColorSpace::Family::Indexed;
+            use.rgb = rgb;
+            use.opacity = samples.opacity;
+            use.level = level;
+            data_ = std::move(data.data);
+            rows_ = OpenJpx(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), use, work,
+                            applied_, reason);
+            break;
+        }
         case ImageCodec::Jbig2: {
             std::shared_ptr<const Jbig2Globals> shared;
             const PdfValue* const entry = data.parms ? file.Resolve(*data.parms).Find("JBIG2Globals") : nullptr;
@@ -221,6 +251,7 @@ bool Picture::Open(const PdfFile& file, const ImageSource& source, Role role, in
     }
     space_ = samples.space;
     if (role != Role::Image) missing_ = kBlack;
+    opaque_ = rows_->opacity == ImageRows::Opacity::None;
     if (rows_->pixels) return true;
     std::vector<double>& decode = samples.decode;
     if (samples.stencil && role == Role::Image) {
@@ -232,14 +263,26 @@ bool Picture::Open(const PdfFile& file, const ImageSource& source, Role role, in
         if (samples.stencil) decode = decode.empty() ? std::vector<double>{1, 0} : std::vector<double>{1 - decode[0], 1 - decode[1]};
         samples_.emplace(space_, rows_->bits, decode.empty() ? nullptr : decode.data(), samples.key.empty() ? nullptr : samples.key.data());
     }
-    opaque_ = missing_ != 0 && samples.key.empty();
+    opaque_ = opaque_ && missing_ != 0 && samples.key.empty();
     return true;
 }
 
 bool Picture::Next(uint32_t* out, PageWork& work) {
-    if (!samples_) return rows_->NextPixels(out) && work.Decode(static_cast<uint64_t>(rows_->width));
-    const uint8_t* const row = rows_->Next();
-    return row && samples_->Row(row, static_cast<size_t>(rows_->width), out, work);
+    const size_t width = static_cast<size_t>(rows_->width);
+    if (samples_) {
+        const uint8_t* const row = rows_->Next();
+        if (!row || !samples_->Row(row, width, out, work)) return false;
+    } else if (!rows_->NextPixels(out) || !work.Decode(width)) {
+        return false;
+    }
+    if (rows_->opacity != ImageRows::Opacity::None) {
+        opacities_.resize(width);
+        gfx::ActiveKernels().image.grayToPixels(rows_->OpacityRow(), opacities_.data(), width);
+        // Colours multiplied already are those blended with black.
+        const bool multiplied = rows_->opacity == ImageRows::Opacity::Multiplied;
+        Cover(out, opacities_.data(), multiplied ? std::optional<uint32_t>(0) : std::nullopt, width);
+    }
+    return true;
 }
 
 // False too once `work` stops.
@@ -332,16 +375,6 @@ gfx::Image Stretched(gfx::Image&& image, int width, int height, PageWork& work) 
         gfx::ActiveKernels().bilinearRow(above, below, weight, xs.data(), ws.data(), across, row);
     }
     return out;
-}
-
-// The colours of `pixels` under the grays of `mask`; `matte`, when there is one, taken out of them.
-void Cover(uint32_t* pixels, const uint32_t* mask, const std::optional<uint32_t>& matte, size_t count) {
-    const gfx::ImageKernels& kernels = gfx::ActiveKernels().image;
-    if (matte) {
-        kernels.premultiplyMatte(pixels, mask, *matte, count);
-    } else {
-        kernels.premultiply(pixels, mask, count);
-    }
 }
 
 // An image and a mask of one size, read together, so that what is reduced is premultiplied.

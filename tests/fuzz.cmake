@@ -11,6 +11,7 @@ list(APPEND RGUI_TEST_SOURCES
     fuzz/fuzz_image.cpp
     fuzz/fuzz_ccitt.cpp
     fuzz/fuzz_jbig2.cpp
+    fuzz/fuzz_jpx.cpp
     fuzz/fuzz_font.cpp
     fuzz/fuzz_theme.cpp
     fuzz/fuzz_fontconf.cpp
