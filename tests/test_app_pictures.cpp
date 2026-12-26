@@ -56,6 +56,14 @@ std::string PdfOf(int pages, const TinyPdf::PdfOptions& options = {}) {
     return pdf;
 }
 
+// A PDF of one page, with `trailer` in its trailer and `text` in a comment.
+std::string PdfWith(const std::string& trailer, const std::string& text = {}) {
+    return "%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Count 1/Kids[3 0 R]>>\nendobj\n"
+           "3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>\nendobj\n"
+           "4 0 obj\n<</Filter/Standard/V 1/R 2/P -4/O()/U()>>\nendobj\n%" + text + "\ntrailer\n<</Root 1 0 R" + trailer + ">>\n%%EOF\n";
+}
+const char kEncrypted[] = "/Encrypt 4 0 R/ID[<00><00>]";
+
 std::string Photo() { return ReadFile(fs::path(rgui::test::SourceDir()) / "tests" / "data" / "jpeg" / "444.jpg"); }
 
 bool Contains(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
@@ -269,13 +277,16 @@ RGUI_TEST("app.pdf_pictures.faults") {
     const bool embeds = TinyPdf::BuildPdf("Text\n", archive, bytes).Ok();   // needs a font
     if (embeds) Put(dir / "archive.pdf", bytes);
     Put(dir / "text.pdf", "Hello");
-    Put(dir / "locked.pdf", "%PDF-1.7\ntrailer <</Encrypt 5 0 R>>\n");
-    Put(dir / "broken.pdf", "%PDF-1.7\n");
+    Put(dir / "locked.pdf", PdfWith(kEncrypted));
+    Put(dir / "about.pdf", PdfWith({}, "/Encrypt 4 0 R"));
+    Put(dir / "broken.pdf", "%PDF-1.7\n1 0 obj\n<</Length 24>>stream\n(How /Encrypt works) Tj\nendstream\nendobj\n");
     const auto fault = [&](const char* source, Rule rule = Rule::Any, bool slides = false) {
         const std::string name(source);
         return PdfPictureFault({{source, dir / name.substr(0, name.find('#'))}}, rule, slides, nullptr);
     };
-    for (const char* shown : {"plain.pdf", "plain.pdf#page=3", "plain.pdf#pages=1-3", "plain.pdf#pages=2-"}) CHECK_EQ(fault(shown), std::string());
+    for (const char* shown : {"plain.pdf", "plain.pdf#page=3", "plain.pdf#pages=1-3", "plain.pdf#pages=2-", "about.pdf"}) {
+        CHECK_EQ(fault(shown), std::string());
+    }
     CHECK_EQ(fault("plain.pdf#page=4"), std::string("plain.pdf has no page 4"));
     CHECK_EQ(fault("plain.pdf#pages=2-9"), std::string("plain.pdf has no page 4"));
     CHECK_EQ(fault("plain.pdf#pages=7-"), std::string("plain.pdf has no page 7"));
@@ -286,7 +297,8 @@ RGUI_TEST("app.pdf_pictures.faults") {
     if (embeds) CHECK_EQ(fault("archive.pdf", Rule::Archive), std::string());
     CHECK_EQ(fault("text.pdf"), std::string("text.pdf is no PDF file"));
     CHECK_EQ(fault("locked.pdf"), std::string("locked.pdf is encrypted"));
-    CHECK_EQ(fault("broken.pdf"), std::string("broken.pdf is damaged or too complex"));
+    CHECK_EQ(fault("locked.pdf", Rule::Archive), std::string("locked.pdf is encrypted"));
+    CHECK_EQ(fault("broken.pdf"), std::string("broken.pdf is damaged"));
     CHECK(Contains(fault("gone.pdf"), "gone.pdf cannot be read"));
     // The first that fails, and the file opened once for both its pages.
     CHECK_EQ(PdfPictureFault({{"plain.pdf", dir / "plain.pdf"}, {"plain.pdf#page=5", dir / "plain.pdf"}, {"text.pdf", dir / "text.pdf"}},
@@ -303,8 +315,8 @@ RGUI_TEST("app.warnings") {
     result.photosLeft = 3;
     result.lacksEmojiFont = true;
     CHECK_EQ(rgui::BuildWarnings(result, "a.pdf is encrypted", true),
-             std::string("; 2 characters missing; no color emoji font (install Noto Color Emoji); 1 image failed: a.pdf is encrypted"
-                         "; 3 photos left as the file is"));
+             std::string("; 1 image failed: a.pdf is encrypted; 2 characters missing; 3 photos left as the file is"
+                         "; no color emoji font (install Noto Color Emoji)"));
     result = {};
     result.failedImages = 2;
     CHECK_EQ(rgui::BuildWarnings(result, "", false), std::string("; 2 images failed; save the document to show its relative images"));
@@ -353,7 +365,7 @@ RGUI_TEST("app.pdf_drop") {
     Put(four, PdfOf(4));
     Put(one, PdfOf(1));
     Put(long_, PdfOf(rgui::kMaxPagesLinked + 1));
-    Put(locked, "%PDF-1.7\ntrailer <</Encrypt 5 0 R>>\n");
+    Put(locked, PdfWith(kEncrypted));
 
     // Nowhere to put it yet.
     h.app->OnDropFile(four.u8string());
@@ -373,7 +385,7 @@ RGUI_TEST("app.pdf_drop") {
         CHECK(h.RunUntil([&] { return Contains(w.ShownStatus(), told); }));
         CHECK(h.Settle());
     };
-    drop(four, "Copied Four pages.PDF into images/ as Four-pages.pdf, its 4 pages shown");
+    drop(four, "Copied Four pages.PDF into images/ as Four-pages.pdf, its 4 pages linked");
     CHECK_EQ(w.Editor().CopyText(), std::string("Text\n![Four-pages](images/Four-pages.pdf#pages=1-)"));
     CHECK_EQ(ReadFile(h.dir / "images" / "Four-pages.pdf"), ReadFile(four));
     CHECK_EQ(w.Preview().PageCount(), 4);   // each as wide as the text: one below the other
@@ -381,10 +393,10 @@ RGUI_TEST("app.pdf_drop") {
     drop(one, "Copied one.pdf into images/");
     CHECK_EQ(w.Editor().CopyText(), std::string("Text\n![one](images/one.pdf)"));
     CHECK(w.Editor().Undo());
-    drop(long_, "Copied long.pdf into images/, page 1 of 11 shown");
+    drop(long_, "Copied long.pdf into images/, page 1 of 11 linked");
     CHECK_EQ(w.Editor().CopyText(), std::string("Text\n![long](images/long.pdf)"));
     CHECK(w.Editor().Undo());
-    drop(locked, "Cannot show locked.pdf: locked.pdf is encrypted");
+    drop(locked, "Not copied: locked.pdf is encrypted");
     CHECK_EQ(w.Editor().CopyText(), std::string("Text\n"));
     CHECK(!fs::exists(h.dir / "images" / "locked.pdf"));
 

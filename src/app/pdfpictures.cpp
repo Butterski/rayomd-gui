@@ -5,6 +5,8 @@
 #include "common/file_io.h"
 #include "core/image_source.h"
 #include "core/pdf_page_row.h"
+#include "core/pdf_read/budget.h"
+#include "core/pdf_read/document.h"
 
 #include <algorithm>
 #include <memory>
@@ -23,20 +25,30 @@ using Account = std::shared_ptr<RayoPdf::Account>;
 thread_local const std::atomic<bool>* t_cancel = nullptr;
 bool Cancelled() { return t_cancel && t_cancel->load(std::memory_order_relaxed); }
 
-// Why no page of the file `name` can be shown; else `file` is open and this is empty.
-std::string OpenFault(const std::string& bytes, const std::string& name, PdfPageRule rule, const Account& account,
-                      std::shared_ptr<PdfFile>& file) {
-    if (bytes.size() > TinyPdf::Internal::kMaxImageBytes) return name + " is larger than 32 MiB";
-    if (!TinyPdf::Internal::LooksLikePdf(bytes)) return name + " is no PDF file";
-    file = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end()), rule, account, Cancelled);
-    if (file) return {};
-    if (rule != PdfPageRule::Any && PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end()), PdfPageRule::Any, account, Cancelled)) {
-        return name + (rule == PdfPageRule::Archive ? " is no PDF/A file, as PDF/A needs"
-                                                    : " is no PDF/A file of level A or U, as PDF/UA needs");
+// Whether `bytes` have the entry that a trailer has in an encrypted file, whose value is a reference or a dictionary. A
+// trailer is never compressed.
+bool HasEncryptEntry(std::string_view bytes) {
+    constexpr std::string_view kKey = "/Encrypt";
+    for (size_t at = bytes.find(kKey); at != std::string_view::npos; at = bytes.find(kKey, at)) {
+        at += kKey.size();
+        const size_t value = bytes.find_first_not_of(" \t\r\n", at);
+        if (value != std::string_view::npos && ((bytes[value] >= '0' && bytes[value] <= '9') || bytes[value] == '<')) return true;
     }
-    // A trailer is never compressed.
-    if (bytes.find("/Encrypt") != std::string::npos) return name + " is encrypted";
-    return name + " is damaged or too complex";
+    return false;
+}
+
+// Why PdfFile::Open refused `bytes`, those of the file `name`.
+std::string OpenFault(std::string_view bytes, const std::string& name, PdfPageRule rule) {
+    if (!TinyPdf::Internal::LooksLikePdf(bytes)) return name + " is no PDF file";
+    const Account account = PdfFile::NewAccount();
+    RayoPdf::Budget budget(account->work, account->memory, *account, Cancelled);
+    std::unique_ptr<RayoPdf::Document> document;
+    const bool opens = RayoPdf::Document::Open(bytes, budget, document);
+    if (budget.Spent()) return name + " is too complex";
+    if (!opens) return name + (HasEncryptEntry(bytes) ? " is encrypted" : " is damaged");
+    if (rule == PdfPageRule::Archive) return name + " is no PDF/A file, as PDF/A needs";
+    if (rule == PdfPageRule::ArchiveTagged) return name + " is no PDF/A file of level A or U, as PDF/UA needs";
+    return name + " is too complex";
 }
 
 // Why page `page`, from 0, cannot be; empty when it can.
@@ -75,14 +87,18 @@ std::string PdfPictureFault(const std::vector<PdfPicture>& pictures, PdfPageRule
         auto known = std::find_if(files.begin(), files.end(), [&](const auto& file) { return *file.first == picture.path; });
         if (known == files.end()) {
             std::string bytes, error;
-            if (!ReadRegularFile(picture.path, TinyPdf::Internal::kMaxImageBytes, bytes, &error)) {
-                fault = name + " cannot be read (" + error + ")";
+            const auto read = [&] { return ReadRegularFile(picture.path, TinyPdf::Internal::kMaxImageBytes, bytes, &error); };
+            const bool readable = read();
+            std::shared_ptr<PdfFile> file;
+            if (readable && TinyPdf::Internal::LooksLikePdf(bytes)) {
+                file = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end()), rule, account, Cancelled);
+            }
+            if (!file) {
+                fault = readable ? OpenFault(bytes, name, rule) : name + " cannot be read (" + error + ")";
                 break;
             }
-            files.emplace_back(&picture.path, nullptr);
+            files.emplace_back(&picture.path, std::move(file));
             known = files.end() - 1;
-            fault = OpenFault(bytes, name, rule, account, known->second);
-            if (!fault.empty()) break;
         }
         PdfFile& file = *known->second;
         PdfPageRange range;
@@ -107,9 +123,16 @@ std::string PdfPictureFault(const std::vector<PdfPicture>& pictures, PdfPageRule
 
 PdfLink LookAtPdf(const std::string& bytes, const std::string& name) {
     PdfLink link;
+    if (bytes.size() > TinyPdf::Internal::kMaxImageBytes) {
+        link.fault = name + " is larger than 32 MiB";
+        return link;
+    }
     std::shared_ptr<PdfFile> file;
-    link.fault = OpenFault(bytes, name, PdfPageRule::Any, PdfFile::NewAccount(), file);
-    if (!link.fault.empty()) return link;
+    if (TinyPdf::Internal::LooksLikePdf(bytes)) file = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end()), PdfPageRule::Any, PdfFile::NewAccount());
+    if (!file) {
+        link.fault = OpenFault(bytes, name, PdfPageRule::Any);
+        return link;
+    }
     link.pages = file->PageCount();
     link.fault = PageFault(*file, name, 0, PdfPageRule::Any);
     link.all = link.fault.empty() && link.pages <= kMaxPagesLinked;

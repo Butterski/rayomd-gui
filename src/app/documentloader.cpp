@@ -65,6 +65,28 @@ std::string SafeStem(std::string_view name) {
     return stem.empty() ? std::string("image") : stem;
 }
 
+// How a document shows the pages of a PDF file: what its link has after the name, and what the status says of it.
+struct PageLink {
+    const char* fragment = "";
+    std::string status;
+};
+
+// Of the file `name`; false when it cannot be shown, `link.status` saying why. `slides` as for CopyImageBeside.
+bool LinkPages(const std::string& bytes, const std::string& name, bool slides, PageLink& link) {
+    const PdfLink pdf = LookAtPdf(bytes, name);
+    if (!pdf.fault.empty()) {
+        link.status = "Not copied: " + pdf.fault;
+        return false;
+    }
+    if (pdf.pages > 1 && pdf.all && !slides) {
+        link.fragment = "#pages=1-";
+        link.status = ", its " + std::to_string(pdf.pages) + " pages linked";
+    } else if (pdf.pages > 1) {
+        link.status = ", page 1 of " + std::to_string(pdf.pages) + " linked: #page=2 after its name shows the next";
+    }
+    return true;
+}
+
 } // namespace
 
 void CopyImageBeside(const fs::path& source, const fs::path& document, ImageCopied& copied, bool slides) {
@@ -85,21 +107,10 @@ void CopyImageBeside(const fs::path& source, const fs::path& document, ImageCopi
         copied.status = kSaveFirst;
         return;
     }
-    // What the link and the status say of a PDF's pages.
-    const char* fragment = "";
-    std::string pages;
-    if (pdf) {
-        const PdfLink link = LookAtPdf(bytes, shown);
-        if (!link.fault.empty()) {
-            copied.status = "Cannot show " + shown + ": " + link.fault;
-            return;
-        }
-        if (link.pages > 1 && link.all && !slides) {
-            fragment = "#pages=1-";
-            pages = ", its " + std::to_string(link.pages) + " pages shown";
-        } else if (link.pages > 1) {
-            pages = ", page 1 of " + std::to_string(link.pages) + " shown: #page=2 after its name shows the next";
-        }
+    PageLink link;
+    if (pdf && !LinkPages(bytes, shown, slides, link)) {
+        copied.status = std::move(link.status);
+        return;
     }
     std::string extension = SafeName(source.extension().u8string());
     for (char& c : extension) {
@@ -115,11 +126,11 @@ void CopyImageBeside(const fs::path& source, const fs::path& document, ImageCopi
     }
     auto done = [&](const std::string& name, bool copiedBytes) {
         copied.ok = true;
-        copied.markdown = "![" + stem + "](images/" + name + fragment + ")";
+        copied.markdown = "![" + stem + "](images/" + name + link.fragment + ")";
         if (!copiedBytes) copied.status = "Linked images/" + name;
         else if (name == shown) copied.status = "Copied " + shown + " into images/";
         else copied.status = "Copied " + shown + " into images/ as " + name;
-        copied.status += pages;
+        copied.status += link.status;
     };
     // Dropped from that folder under a name that needs no change: linked as it is.
     if (stem + extension == shown && fs::equivalent(source, folder / fs::u8path(shown), ec)) {

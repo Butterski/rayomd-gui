@@ -83,9 +83,10 @@ std::string LowerExtension(const std::string& path) {
     return ext;
 }
 
-// The images a document takes, by their extension; a PDF file is one too when it holds no Markdown.
-bool IsImageExtension(const std::string& extension) {
-    return extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".svg";
+// Whether a document takes the file as a picture, by its extension; a PDF file is one when it holds no Markdown.
+bool IsPictureName(const std::string& path) {
+    const std::string extension = LowerExtension(path);
+    return extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".svg" || extension == ".pdf";
 }
 
 // `path` when it ends in `extension` (".pdf", ".epub" or ".docx", any case), else with it appended.
@@ -1206,14 +1207,14 @@ void MainWindow::Shortcuts(ui::Context& ctx) {
 void MainWindow::RequestClose() { Guarded(Action::Close); }
 
 void MainWindow::DropFile(const std::string& path) {
-    const std::string ext = LowerExtension(path);
-    const std::string name = fs::u8path(path).filename().u8string();
-    if (IsImageExtension(ext) || ext == ".pdf") {
+    if (IsPictureName(path)) {
         PlacePicture(path);
         return;
     }
+    const std::string ext = LowerExtension(path);
     if (ext != ".md" && ext != ".markdown" && ext != ".txt" && !IsConvertible(fs::u8path(path))) {
-        SetStatus("Not a Markdown, text, PDF, EPUB, DOCX or image file: " + name, StatusKind::Warning);
+        SetStatus("Not a Markdown, text, PDF, EPUB, DOCX or image file: " + fs::u8path(path).filename().u8string(),
+                  StatusKind::Warning);
         if (hooks_.requestFrame) hooks_.requestFrame();
         return;
     }
@@ -1224,11 +1225,11 @@ void MainWindow::PlacePicture(const std::string& path) {
     const std::string document = doc_.SourcePath();
     const std::string name = fs::u8path(path).filename().u8string();
     // A PDF may hold its Markdown, which needs no document: the loader reads it.
-    if (document.empty() && LowerExtension(path) != ".pdf") {
+    if (document.empty() && !IsPdfName(path)) {
         SetStatus(kSaveFirst, StatusKind::Warning);
     } else {
         // What tells a deck stands in its first lines.
-        constexpr size_t kFrontMatterBytes = 4096;
+        constexpr size_t kFrontMatterBytes = 65536;
         const std::string front = editor_.Buffer().Copy(0, std::min(kFrontMatterBytes, editor_.Buffer().Size()));
         const bool slides = TinyPdf::Internal::BuildsDeck(front, export_.ToPdfOptions({}, false));
         if (loader_->CopyImage(path, document, slides) == 0) {
@@ -1242,8 +1243,7 @@ void MainWindow::PlacePicture(const std::string& path) {
 
 void MainWindow::AskPicture() {
     AskPath(FileDialog::InsertPicture, SuggestedFolder(), [this](std::string path) {
-        const std::string extension = LowerExtension(path);
-        if (IsImageExtension(extension) || extension == ".pdf") {
+        if (IsPictureName(path)) {
             PlacePicture(path);
         } else {
             SetStatus("Not a PNG, JPEG, SVG or PDF file: " + fs::u8path(path).filename().u8string(), StatusKind::Warning);

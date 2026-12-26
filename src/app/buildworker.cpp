@@ -30,9 +30,7 @@ double MsSince(std::chrono::steady_clock::time_point start) {
 // `3 pages, `, an EPUB's `3 chapters, `; nothing for a DOCX, whose pages Word decides.
 std::string Pages(uint32_t pages, ExportFormat format) {
     if (format == ExportFormat::Docx) return {};
-    const bool epub = format == ExportFormat::Epub;
-    const char* unit = epub ? (pages == 1 ? " chapter, " : " chapters, ") : (pages == 1 ? " page, " : " pages, ");
-    return std::to_string(pages) + unit;
+    return Count(pages, format == ExportFormat::Epub ? "chapter" : "page") + ", ";
 }
 
 // What a failed export says after `Export failed: `: an EPUB's or a DOCX's source limit is the
@@ -103,20 +101,20 @@ std::string FormatMs(double ms) {
     return text;
 }
 
-std::string Count(uint32_t n, const char* word) {
+std::string Count(size_t n, const char* word) {
     return std::to_string(n) + " " + word + (n == 1 ? "" : "s");
 }
 
 std::string BuildWarnings(const TinyPdf::BuildResult& result, std::string_view pictureFault, bool saved) {
-    std::string warnings;
-    if (result.missingCharacters > 0) warnings += "; " + Count(result.missingCharacters, "character") + " missing";
-    if (result.lacksEmojiFont) warnings += "; no color emoji font (install Noto Color Emoji)";
+    std::string warnings;   // what weighs most first: a narrow window cuts the end off
     if (result.failedImages > 0) {
         warnings += "; " + Count(result.failedImages, "image") + " failed";
         if (!pictureFault.empty()) warnings.append(": ").append(pictureFault);
         if (!saved) warnings += "; save the document to show its relative images";
     }
+    if (result.missingCharacters > 0) warnings += "; " + Count(result.missingCharacters, "character") + " missing";
     if (result.photosLeft > 0) warnings += "; " + Count(result.photosLeft, "photo") + " left as the file is";
+    if (result.lacksEmojiFont) warnings += "; no color emoji font (install Noto Color Emoji)";
     return warnings;
 }
 
@@ -539,8 +537,7 @@ void BuildWorker::RunExport(Job& job) {
                            FormatMs(finished.ms) + ")";
         if (job.linkDepth > 0 && !job.sourcePath.empty()) {
             finished.message += finished.linkedNotes == 0 ? std::string(" with no linked notes")
-                                : " with " + std::to_string(finished.linkedNotes) +
-                                      (finished.linkedNotes == 1 ? " linked note" : " linked notes");
+                                                          : " with " + Count(finished.linkedNotes, "linked note");
             if (finished.leftOut > 0) finished.message += "; " + std::to_string(finished.leftOut) + " left out";
         } else if (job.linkDepth > 0) {
             finished.message += "; save the document to add its linked notes";

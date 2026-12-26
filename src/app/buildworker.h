@@ -101,10 +101,10 @@ const char* BuildErrorText(TinyPdf::BuildError error);
 // `<n> ms`, with one decimal below 10 ms.
 std::string FormatMs(double ms);
 // `1 page`, `3 pages`.
-std::string Count(uint32_t n, const char* word);
-// What of the document `result`'s file does not show as asked, for the status line: `; 2 characters missing; 1 image
-// failed: offer.pdf is encrypted`; empty for a file that has it all. `pictureFault`: why an image failed, when it is known;
-// `saved`: the document has a place its relative images are found from.
+std::string Count(size_t n, const char* word);
+// What of the document `result`'s file does not show as asked, for the status line: `; 1 image failed: offer.pdf is
+// encrypted; 2 characters missing`; empty for a file that has it all. `pictureFault`: why an image failed, when it is
+// known; `saved`: the document has a place its relative images are found from.
 std::string BuildWarnings(const TinyPdf::BuildResult& result, std::string_view pictureFault, bool saved);
 
 class BuildWorker {
