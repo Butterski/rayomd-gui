@@ -220,6 +220,11 @@ RGUI_TEST("pdf.type3_kept") {
     CHECK(At(image, 20, 20) == 0xFF0000 && At(image, 60, 20) == 0x0000FF);
     image = Page(text, "<< " + font + "/XObject << /X 7 0 R >> >>", {Font(1), names, blue});
     CHECK(At(image, 20, 20) == 0x0000FF);
+    // A glyph within it, made meanwhile, says nothing of what it took itself.
+    const std::string holds = Stream("1000 0 d0 /X Do BT /T 100 Tf (b) Tj ET"), dot = Stream("1000 0 0 0 9 9 d1 0 0 9 9 re f");
+    Page(text, "<< " + font + "/XObject << /X 8 0 R >> >>", {Font(2), holds, dot, red});
+    image = Page(text, "<< " + font + "/XObject << /X 8 0 R >> >>", {Font(2), holds, dot, blue});
+    CHECK(At(image, 20, 20) == 0x0000FF);
     // First in a pattern that takes the ink's colour, then in its own.
     const std::string colors = Stream("1000 0 d0 1 0 0 rg 0 0 1000 1000 re f");
     const std::string cell = Cell("BT /T 20 Tf (a) Tj ET", "/PaintType 2 /BBox [0 0 20 20] /Resources << " + font + " >>");

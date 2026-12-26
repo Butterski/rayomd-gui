@@ -618,10 +618,11 @@ __attribute__((always_inline)) inline void Interpreter::SetDown(const text::Glyp
     }
 }
 
+// Pens are placed in quarters of a pixel, from where all are above 0: Floor as an integer's shift.
+constexpr int kFar = 1 << 28;
+
 // A glyph whose pen stays where it is, to the nearest quarter of a pixel.
 __attribute__((noinline)) void Interpreter::DrawBetween(const text::GlyphSource& source, uint16_t glyph, const Matrix& trm) {
-    // In quarters, from where all are above 0: Floor as an integer's shift.
-    constexpr int kFar = 1 << 28;
     const int x = static_cast<int>(trm.e * 4 + (kFar * 4.0 + 0.5)), y = static_cast<int>(trm.f * 4 + (kFar * 4.0 + 0.5));
     text::GlyphKey key = text::GlyphCache::KeyFor(source, glyph, static_cast<float>(trm.a), 0);
     key.phase = static_cast<uint8_t>((x & 3) | (y & 3) << 2);
@@ -646,11 +647,12 @@ void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, con
     }
     const auto near = [&trm] { return trm.e > -1e8 && trm.e < 1e8 && trm.f > -1e8 && trm.f < 1e8; };
     if (run.kept == Kept::OnRows && near()) {
-        const text::GlyphKey key =
-            text::GlyphCache::KeyFor(source, glyph, static_cast<float>(trm.a), static_cast<float>(trm.e));
+        const int x = static_cast<int>(trm.e * 4 + kFar * 4.0);
+        text::GlyphKey key = text::GlyphCache::KeyFor(source, glyph, static_cast<float>(trm.a), 0);
+        key.phase = static_cast<uint8_t>(x & 3);
         const text::GlyphBitmap* const bitmap = s_.glyphs.Get(source, key, &work_);
         if (!bitmap || bitmap->width <= 0) return;  // a blank has no place to round
-        return SetDown(bitmap, static_cast<int>(Floor(trm.e)), static_cast<int>(LRound(trm.f)));
+        return SetDown(bitmap, (x >> 2) - kFar, static_cast<int>(LRound(trm.f)));
     }
     if (run.kept == Kept::Between && near()) return DrawBetween(source, glyph, trm);
     stats_.glyphOutlines++;

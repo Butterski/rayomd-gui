@@ -447,6 +447,11 @@ RGUI_TEST("pdf.render_text_between_rows") {
     };
     CHECK(at("19.8749999 30").pixels == at("19.8 30").pixels);
     CHECK(at("20 29.8749999").pixels == at("20 29.8").pixels);
+    CHECK(at("19.9 29.9").pixels == at("20 30").pixels);  // the nearest, both ways
+    const auto row = [&](const char* place) {
+        return Render(PagePdf("BT /F1 40 Tf " + std::string(place) + " Td (H) Tj ET", "<< " + font + " >>", 100, 100), 100);
+    };
+    CHECK(row("19.9999999 30").pixels == row("19.9 30").pixels);
 }
 
 RGUI_TEST("pdf.render_text_downwards") {
