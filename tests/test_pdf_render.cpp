@@ -407,6 +407,40 @@ RGUI_TEST("pdf.render_font_widths") {
     CHECK(rgui::pdf::LoadFont(*other, other->Object(8), nullptr, work)->Unsupported() == "font:no-substitute:Arial");
 }
 
+// On the pages the engine writes letters stand on rows of pixels; in a form, which another program's page is,
+// where they are, to the nearest quarter of one: also when the page is moved, and a superscript beside its line.
+RGUI_TEST("pdf.render_text_between_rows") {
+    if (NoHelvetica("pdf.render_text_between_rows")) return;
+    const std::string font = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+    // How much of row `row` from below the darkest of the columns [from, to) covers, in 255ths.
+    const auto cover = [](const Image& image, int row, int from, int to) {
+        uint32_t least = 255;
+        for (int x = from; x < to; x++) {
+            least = std::min(least, image.pixels[static_cast<size_t>(99 - row) * 100 + static_cast<size_t>(x)] & 255);
+        }
+        return 255 - static_cast<int>(least);
+    };
+    const std::string text = "BT /F1 40 Tf 10 30.1 Td (H) Tj 14.5 Ts (H) Tj ET";
+    for (int quarters = -4; quarters <= 4; quarters++) {
+        const std::string moved = std::to_string(quarters / 4.0);
+        const std::string form = Stream(text, " /Subtype /Form /BBox [-9 -9 109 109] /Matrix [1 0 0 1 0 " + moved +
+                                                  "] /Resources << " + font + " >>");
+        const Image placed = Render(PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 100, 100, {form}), 100);
+        // The feet of the letter and of the one half a pixel and 14 rows above it.
+        const auto stands = [&](int feet, int from) {  // `feet`: in quarters
+            const int row = feet >> 2, part = feet & 3;
+            return std::abs(cover(placed, row, from, from + 28) - 255 * (4 - part) / 4) <= 1 &&
+                   cover(placed, row + 1, from, from + 28) == 255 && cover(placed, row - 1, from, from + 28) == 0;
+        };
+        const bool ok = stands(120 + quarters, 10) && stands(178 + quarters, 39);
+        if (!ok) std::printf("  moved by %s\n", moved.c_str());
+        CHECK(ok);
+        // Written by the engine both stand on rows.
+        const Image page = Render(PagePdf("1 0 0 1 0 " + moved + " cm " + text, "<< " + font + " >>"), 100);
+        for (int row = 24; row < 34; row++) CHECK(cover(page, row, 10, 38) % 255 == 0);
+    }
+}
+
 RGUI_TEST("pdf.render_text_downwards") {
     // Glyph 5 is a box 500 wide and 700 high, its origin 500 left of the pen and 880 below it; each glyph
     // goes an em down, and a number of TJ another half of one.

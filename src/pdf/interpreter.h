@@ -201,16 +201,21 @@ private:
     static bool Upright(const Matrix& m);
     bool BandText(const Matrix& fontToText, bool fill, bool stroke, bool source);
     bool CountGlyph();
+    // Whether glyphs come from the glyph cache: with baselines on rows of pixels, or, in forms, which other
+    // programs' pages are, where they lie.
+    enum class Kept : uint8_t { No, OnRows, Between };
     // What the glyphs of a string share: their matrix (ems to device) but for where each lies, whether
     // they come from the glyph cache, and what they may touch from their origins on.
     struct GlyphRun {
         Matrix trm;
-        bool cached;
+        Kept kept;
         double x0, y0, x1, y1;
     };
     GlyphRun RunOf(const Matrix& fontToText, bool fill, bool stroke) const;
     void DrawGlyph(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText, GlyphRun& run, bool fill,
                    bool stroke);
+    void SetDown(const text::GlyphBitmap* bitmap, double x, double y);
+    void DrawBetween(const text::GlyphSource& source, uint16_t glyph, const Matrix& trm);
     void ShowText(std::string_view bytes);
     void SkipText(const PdfFont& font, std::string_view bytes);
     void Advance(const PdfGlyph& glyph, bool down);

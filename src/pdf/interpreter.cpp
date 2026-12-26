@@ -502,10 +502,12 @@ bool Interpreter::Upright(const Matrix& m) {
 // RasterizeGlyph keeps of a glyph lies within 1.5 em + 32 px of its origin). Along a string only the
 // origin moves. Where the box is not finite no glyph is seen.
 Interpreter::GlyphRun Interpreter::RunOf(const Matrix& fontToText, bool fill, bool stroke) const {
-    GlyphRun run{fontToText.Multiply(tm_).Multiply(gs_.ctm), false, kInfinity, kInfinity, -kInfinity, -kInfinity};
+    GlyphRun run{fontToText.Multiply(tm_).Multiply(gs_.ctm), Kept::No, kInfinity, kInfinity, -kInfinity, -kInfinity};
     const Matrix& m = run.trm;
     if (!Finite(m.a + m.b + m.c + m.d)) return run;
-    run.cached = fill && !stroke && Upright(m) && m.a <= RenderLimits::kMaxCachedGlyphSize;
+    if (fill && !stroke && Upright(m) && m.a <= RenderLimits::kMaxCachedGlyphSize) {
+        run.kept = floor_ > 0 ? Kept::Between : Kept::OnRows;
+    }
     for (int i = 0; i < 4; i++) {
         const double x = i & 1 ? 3.0 : -2.0, y = i & 2 ? 3.0 : -2.0;
         const double dx = m.a * x + m.c * y, dy = m.b * x + m.d * y;
@@ -558,6 +560,26 @@ inline bool Interpreter::CountGlyph() {
     return !halt_;
 }
 
+// A glyph's bitmap with its pen in the pixel that x is in, on the row next to y.
+__attribute__((always_inline)) inline void Interpreter::SetDown(const text::GlyphBitmap* bitmap, double x, double y) {
+    if (!bitmap || bitmap->width <= 0 || bitmap->height <= 0) return;
+    const int x0 = static_cast<int>(Floor(x)) + bitmap->left, y0 = static_cast<int>(LRound(y)) + bitmap->top;
+    const RectI place{x0, y0, x0 + bitmap->width, y0 + bitmap->height};
+    if (gs_.fill.pattern) {
+        canvas_.DrawMask(bitmap->alpha.data(), bitmap->width, place, PaintOf(gs_.fill));
+    } else {
+        canvas_.DrawMask(bitmap->alpha.data(), bitmap->width, place, gs_.fill.Premultiplied());
+    }
+}
+
+// A glyph whose pen stays where it is, to the nearest quarter of a pixel.
+__attribute__((noinline)) void Interpreter::DrawBetween(const text::GlyphSource& source, uint16_t glyph, const Matrix& trm) {
+    const double x = trm.e + 0.125, y = trm.f + 0.125, row = Floor(y);
+    text::GlyphKey key = text::GlyphCache::KeyFor(source, glyph, static_cast<float>(trm.a), static_cast<float>(x));
+    key.phase = static_cast<uint8_t>(key.phase | static_cast<int>((y - row) * 4) << 2);
+    SetDown(s_.glyphs.Get(source, key, &work_), x, row);
+}
+
 void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, const Matrix& fontToText, GlyphRun& run,
                             bool fill, bool stroke) {
     if (!CountGlyph()) return;
@@ -574,22 +596,13 @@ void Interpreter::DrawGlyph(const text::GlyphSource& source, uint16_t glyph, con
         stats_.glyphsCulled++;
         return;
     }
-    if (run.cached && trm.e > -1e8 && trm.e < 1e8 && trm.f > -1e8 && trm.f < 1e8) {
+    const auto near = [&trm] { return trm.e > -1e8 && trm.e < 1e8 && trm.f > -1e8 && trm.f < 1e8; };
+    if (run.kept == Kept::OnRows && near()) {
         const text::GlyphKey key =
             text::GlyphCache::KeyFor(source, glyph, static_cast<float>(trm.a), static_cast<float>(trm.e));
-        const text::GlyphBitmap* bitmap = s_.glyphs.Get(source, key, &work_);
-        if (bitmap && bitmap->width > 0 && bitmap->height > 0) {
-            const int x0 = static_cast<int>(Floor(trm.e)) + bitmap->left;
-            const int y0 = static_cast<int>(LRound(trm.f)) + bitmap->top;
-            const RectI place{x0, y0, x0 + bitmap->width, y0 + bitmap->height};
-            if (gs_.fill.pattern) {
-                canvas_.DrawMask(bitmap->alpha.data(), bitmap->width, place, PaintOf(gs_.fill));
-            } else {
-                canvas_.DrawMask(bitmap->alpha.data(), bitmap->width, place, gs_.fill.Premultiplied());
-            }
-        }
-        return;
+        return SetDown(s_.glyphs.Get(source, key, &work_), trm.e, trm.f);
     }
+    if (run.kept == Kept::Between && near()) return DrawBetween(source, glyph, trm);
     stats_.glyphOutlines++;
     if (!source.GlyphPath(glyph, s_.glyphPath, &work_) || s_.glyphPath.Empty()) return;
     const Matrix toUser = source.UnitsToEm(glyph).Multiply(fontToText).Multiply(tm_);

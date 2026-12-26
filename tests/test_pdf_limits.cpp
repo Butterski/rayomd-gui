@@ -239,6 +239,27 @@ RGUI_TEST("pdf.limits_glyph_sizes") {
     };
     RenderStats stats;
     double ms = 0;
+    // In a form a letter is kept at 16 places in a pixel, not 4: four times the bytes, within the same bound.
+    const auto letters = [](double size, bool form) {
+        std::string content = "BT /F1 " + std::to_string(size) + " Tf ";
+        for (int i = 0; i < 16; i++) {
+            content += "1 0 0 1 " + std::to_string(5 + i % 4 / 4.0) + " " + std::to_string(5 + 5 * i + i / 4 / 4.0) +
+                       " Tm (ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz) Tj ";
+        }
+        const std::string own = "/Subtype /Form /BBox [0 0 900 100] /Resources ";
+        return form ? PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 900, 100, {Stream(content + "ET", " " + own + kHelvetica)})
+                    : PagePdf(content + "ET", kHelvetica, 900, 100);
+    };
+    const auto kept = [&](double size, bool form) {
+        const uint64_t before = stats.glyphCacheBytes;
+        Render(letters(size, form), 900, stats, ms);
+        return stats.glyphCacheBytes - before;
+    };
+    kept(5, false);
+    const uint64_t onRows = kept(11.5, false), between = kept(11.75, true);
+    std::printf("52 letters at a size: %llu bytes on rows, %llu between\n", static_cast<unsigned long long>(onRows),
+                static_cast<unsigned long long>(between));
+    CHECK(onRows > 0 && between > 3 * onRows && between < 5 * onRows);
     Render(page("10 50"), 1200, stats, ms);
     Print("on page", stats, ms);
     CHECK(Has(stats, "budget"));
@@ -253,6 +274,17 @@ RGUI_TEST("pdf.limits_glyph_sizes") {
     CHECK(off.unknown.empty());
     CHECK(off.pixels < 1000);
     CHECK(ms < 1000 * kSlow);
+
+    std::string sizes;
+    for (int i = 0; i < 20000; i++) {
+        char op[96];
+        std::snprintf(op, sizeof op, "BT /F1 %.3f Tf 10 %.2f Td (W) Tj ET\n", 1.0 + i * 0.001, 50 + i % 4 / 4.0);
+        sizes += op;
+    }
+    const std::string form = Stream(sizes, std::string(" /Subtype /Form /BBox [0 0 100 100] /Resources ") + kHelvetica);
+    Render(PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 100, 100, {form}), 1200, stats, ms);
+    Print("in a form", stats, ms);
+    CHECK(Has(stats, "budget") && stats.glyphCacheBytes <= 2 * rgui::text::GlyphCache::kDefaultBudget);
 
     // Above 256 px per em a glyph is filled as an outline, not cached.
     RenderStats big;

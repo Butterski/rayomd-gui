@@ -87,7 +87,7 @@ void CheckCoverage(const FontFace& face) {
         const double s = 200.0 / face.UnitsPerEm();
         const double area = OutlineArea(path, gfx::Matrix::Scale(s, -s));
         GlyphBitmap bitmap;
-        RasterizeGlyph(face, glyph, 200.0f, 0.0f, bitmap);
+        RasterizeGlyph(face, glyph, 200.0f, 0, bitmap);
         const double coverage = CoverageSum(bitmap);
         CHECK(area > 1000);
         CHECK_NEAR(coverage / area, 1.0, 0.015);
@@ -152,7 +152,7 @@ void Exercise(const uint8_t* data, size_t size, uint32_t& checksum) {
         if (GlyphOutline(face, glyph, path)) checksum += static_cast<uint32_t>(path.Points().size());
     }
     GlyphBitmap bitmap;
-    RasterizeGlyph(face, face.GlyphForCodePoint('g'), 24.0f, 0.25f, bitmap);
+    RasterizeGlyph(face, face.GlyphForCodePoint('g'), 24.0f, 1, bitmap);
     checksum += static_cast<uint32_t>(bitmap.alpha.size());
 }
 
@@ -530,7 +530,7 @@ RGUI_TEST("text.glyph_store") {
     CHECK(fromA->left == fromB->left && fromA->top == fromB->top && fromA->width == fromB->width &&
           fromA->height == fromB->height && fromA->alpha == fromB->alpha);
     GlyphBitmap alone;
-    rgui::text::RasterizeGlyph(font.face, g, 16.0f, 0.25f, alone);
+    rgui::text::RasterizeGlyph(font.face, g, 16.0f, 1, alone);
     CHECK(alone.alpha == fromB->alpha);
     b.Get(source, g, 16.0f, 10.75f);
     CHECK_EQ(source.paths, 2);
