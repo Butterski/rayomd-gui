@@ -228,7 +228,7 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   queue for the build under way; letters among plain text go in at once (`Certain`). An empty paragraph or item
   has no place in Markdown: the text built for the page gets a ZERO WIDTH SPACE at the caret
   (`PageEditor::GhostOf`), which `PageMap` and `SourceMap` leave out of every offset and the document never
-  holds. `app.pageedit.random` (`RGUI_PAGEEDIT_SEEDS=20000` for a long run, `RGUI_PAGEEDIT_SEED=n` to
+  holds. `app.pageedit.random` (`RGUI_PAGEEDIT_SEEDS=20000` for a long run, `RGUI_COLOR_EMOJI=1` or `0` for all with emoji in colour or none, `RGUI_PAGEEDIT_SEED=n` to
   follow one) holds random keys against the page before them: run it long after a change here.
 - The preview never reduces photos (`ExportSettings::ToPdfOptions`): with `imageDpi` the engine reads and, for
   an EPUB or DOCX, hashes every photo's file on every build. Ten photos of 24 MB, processor time a keystroke

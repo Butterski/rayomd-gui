@@ -223,6 +223,7 @@ void Composer::MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32
             size_t length = 1;
             uint32_t cp = byte;
             if (const PlacedEmoji* const emoji = pictures ? TakeEmoji(i, r.end) : nullptr) {
+                cp = kPicture;
                 length = emoji->end - i;
                 width += emoji->advance;
             } else if (byte < 0x80) {

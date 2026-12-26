@@ -390,9 +390,6 @@ RGUI_TEST("app.pageedit.moving") {
     CHECK_EQ(Rig("| a | b |\n|---|---|\n| c | d\x01 |").Press(Key::Tab).Type("e").Markdown(), "| a | b |\n|---|---|\n| c | d |\n| e |  |");
 }
 
-// Random keys on documents of every kind of block. What a key did to the page is held against the page before
-// it: a letter typed shows where the caret was and changes nothing else, Backspace takes the character before the
-// caret, a style changes no text; undoing everything gives the document back.
 // Emoji shown as pictures: a step of the caret each, whatever they are made of, and typed and erased whole.
 RGUI_TEST("app.pageedit.emoji") {
     const rgui::test::UseEmojiFont font(rgui::test::UseEmojiFont::Kind::Layers);
@@ -415,6 +412,9 @@ RGUI_TEST("app.pageedit.emoji") {
     }
 }
 
+// Random keys on documents of every kind of block. What a key did to the page is held against the page before
+// it: a letter typed shows where the caret was and changes nothing else, Backspace takes the character before the
+// caret, a style changes no text; undoing everything gives the document back.
 RGUI_TEST("app.pageedit.random") {
     static const char* const kDocuments[] = {
         "Plain text of one paragraph.",
@@ -429,6 +429,7 @@ RGUI_TEST("app.pageedit.random") {
     const char* env = std::getenv("RGUI_PAGEEDIT_SEEDS");
     const unsigned seeds = env ? static_cast<unsigned>(std::atoi(env)) : 300;
     const char* only = std::getenv("RGUI_PAGEEDIT_SEED");
+    const char* emojiEnv = std::getenv("RGUI_COLOR_EMOJI");
     const rgui::test::UseEmojiFont font(rgui::test::UseEmojiFont::Kind::Layers);
     rgui::text::FontIndex index;
     rgui::doc::FontLibrary fonts(index);
@@ -438,8 +439,8 @@ RGUI_TEST("app.pageedit.random") {
         std::mt19937 rng(seed);
         const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
         const std::string start = kDocuments[seed % std::size(kDocuments)], rule = std::to_string(static_cast<int>(rgui::doc::Role::Rule)) + ".";
-        // Each sixth with emoji shown as pictures.
-        const bool emoji = seed % 6 == 5;
+        // Each sixth with emoji shown as pictures, or all or none (RGUI_COLOR_EMOJI=1, 0).
+        const bool emoji = emojiEnv ? *emojiEnv == '1' : seed % 6 == 5;
         Rig rig(start, seed % 5 == 4, emoji ? &fonts : nullptr);
         std::string log;
         const auto fail = [&](const char* what, const Rig::Model& before, const std::string& markdown) {

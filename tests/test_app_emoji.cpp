@@ -20,10 +20,15 @@ namespace {
 constexpr uint32_t kRed = 0xFFFF0000u, kBlue = 0xFF0000FFu;   // of the font made here; no theme has them
 
 struct Window : Harness {
-    Window(const char* name, const std::string& markdown, const std::string& settings) : Harness(name, "test-app-emoji") {
-        const std::filesystem::path file = dir / "doc.md";
+    Window(const char* name, const std::string& markdown, const std::string& settings, const std::string& theme = {}) : Harness(name, "test-app-emoji") {
+        const std::filesystem::path file = dir / "doc.md", company = dir / "company.theme";
         RayoMd::File::WriteAll(file, markdown);
-        Start("ui.theme=tokyo-night\n" + settings, file.u8string());
+        std::string all = "ui.theme=tokyo-night\n" + settings;
+        if (!theme.empty()) {
+            RayoMd::File::WriteAll(company, theme);
+            all += "export.themeFile=" + company.u8string() + "\n";
+        }
+        Start(all, file.u8string());
         CHECK(WaitLoaded());
         CHECK(Settle());
     }
@@ -97,6 +102,25 @@ RGUI_TEST("app.emoji_pages") {
         CHECK(h.Settle());
         CHECK(h.Panes() == on);
     }
+}
+
+// Headers and footers are laid out apart from the pages, and kept from build to build.
+RGUI_TEST("app.emoji_header") {
+    if (Skipped()) return;
+    const UseEmojiFont font(UseEmojiFont::Kind::Layers);
+    Window h("header", "Plain text.\n", "export.format=2\n", std::string("header-left = Head ") + test::kRocket + "\nfooter-left = Foot " + test::kCoder + "\n");
+    MainWindow& window = h.app->Window();
+    const std::vector<uint32_t> off = h.Panes();
+    CHECK_EQ(h.Count(kBlue, true) + h.Count(kRed, true), 0);
+    const auto turn = [&](bool on) {
+        window.SetColorEmoji(on);
+        h.Frame();
+        CHECK(h.Settle());
+    };
+    turn(true);
+    CHECK(h.Count(kBlue, true) > 20);
+    turn(false);
+    CHECK(h.Panes() == off);
 }
 
 RGUI_TEST("app.emoji_selected") {

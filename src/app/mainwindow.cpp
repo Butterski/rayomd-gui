@@ -230,6 +230,9 @@ void MainWindow::LoadSettings(const ui::SettingsFile& file) {
     syncScroll_ = file.GetBool("ui.syncScroll", true);
     editor_.SetSyntaxColors(file.GetBool("ui.syntaxColors", true));
     colorEmoji_ = file.GetBool("ui.colorEmoji", false);
+    // Before the first text is wrapped and the first pages are laid out.
+    editor_.SetEmoji(colorEmoji_);
+    fonts_->SetEmoji(colorEmoji_);
     lastDirectory_ = file.GetString("ui.lastDirectory");
     export_.Load(file);
     popup_.SetWikiLinks(export_.dialect == ExportSettings::kObsidian);
@@ -348,7 +351,9 @@ void MainWindow::TakeEmoji(ui::Context& ctx) {
                     if (hooks_.requestFrame) hooks_.requestFrame();
                 });
         }
-        editor_.SetEmoji(on);
+    }
+    editor_.SetEmoji(on);
+    if (on != fonts_->Emoji()) {
         fonts_->SetEmoji(on);
         if (export_.format != ExportSettings::kPdf) MarkPreviewDirty();
     }
