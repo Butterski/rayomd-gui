@@ -32,7 +32,6 @@ list(APPEND RGUI_SMALL_SOURCES
     app/editorpopup.cpp
     app/exportsettings.cpp
     app/flowbuild.cpp
-    app/flowpaint.cpp
     app/flowview.cpp
     app/mainwindow.cpp
     app/notes.cpp
