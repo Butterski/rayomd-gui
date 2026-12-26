@@ -125,11 +125,23 @@ CcittParams ReadCcittParams(const PdfFile& file, const PdfValue& dict) {
     return out;
 }
 
+std::shared_ptr<const Jbig2Globals> LoadGlobals(const PdfFile& file, const PdfValue& entry, Jbig2GlobalsCache* cache, PageWork& work) {
+    PdfHash hash;
+    if (cache) {
+        hash = file.ValueHash(entry);
+        if (auto found = cache->Find(hash)) return found;
+    }
+    DecodedStream data;
+    if (!DecodeStream(file, entry, kMaxWholeBytes, work, data, nullptr) || data.codec != ImageCodec::None) return nullptr;
+    auto globals = ReadJbig2Globals(std::string(data.data.bytes), work);
+    return globals && cache ? cache->Insert(hash, globals, BytesOf(*globals)) : globals;
+}
+
 // An image on its way from rows to pixels; a mask as a picture in gray, white where it shows the image.
 class Picture {
 public:
     // Opens `source`, some of whose `level` halvings its codec may make.
-    bool Open(const PdfFile& file, const ImageSource& source, Role role, int level, PageWork& work, std::string* reason);
+    bool Open(const PdfFile& file, const ImageSource& source, Role role, int level, Jbig2GlobalsCache* globals, PageWork& work, std::string* reason);
 
     int Width() const { return rows_->width; }
     int Height() const { return rows_->height; }
@@ -143,8 +155,8 @@ public:
     bool Read(int level, gfx::Image& out, PageWork& work, std::string* reason);
 
 private:
-    bool OpenRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const Samples& samples, int level, PageWork& work,
-                  std::string* reason);
+    bool OpenRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const Samples& samples, int level, Jbig2GlobalsCache* globals,
+                  PageWork& work, std::string* reason);
 
     PdfData data_;  // what the codec's rows read
     std::unique_ptr<ImageRows> rows_;
@@ -156,7 +168,7 @@ private:
 };
 
 bool Picture::OpenRows(const PdfFile& file, const ImageSource& source, DecodedStream data, const Samples& samples, int level,
-                       PageWork& work, std::string* reason) {
+                       Jbig2GlobalsCache* globals, PageWork& work, std::string* reason) {
     switch (data.codec) {
         case ImageCodec::None:
         case ImageCodec::Flate: rows_ = OpenStreamRows(file, source, std::move(data), samples.shape, work, reason); break;
@@ -171,7 +183,14 @@ bool Picture::OpenRows(const PdfFile& file, const ImageSource& source, DecodedSt
             break;
         }
         case ImageCodec::Jpx: return Fail(reason, "filter:JPXDecode");
-        case ImageCodec::Jbig2: return Fail(reason, "filter:JBIG2Decode");
+        case ImageCodec::Jbig2: {
+            std::shared_ptr<const Jbig2Globals> shared;
+            const PdfValue* const entry = data.parms ? file.Resolve(*data.parms).Find("JBIG2Globals") : nullptr;
+            if (entry && !(shared = LoadGlobals(file, *entry, globals, work))) return FailEmpty(work, reason);
+            data_ = std::move(data.data);
+            rows_ = OpenJbig2(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), shared.get(), samples.shape, work, reason);
+            break;
+        }
         case ImageCodec::Ccitt: {
             const CcittParams params = data.parms ? ReadCcittParams(file, *data.parms) : CcittParams();
             if (params.columns < 1) return Fail(reason, "size");
@@ -183,11 +202,12 @@ bool Picture::OpenRows(const PdfFile& file, const ImageSource& source, DecodedSt
     return rows_ != nullptr;
 }
 
-bool Picture::Open(const PdfFile& file, const ImageSource& source, Role role, int level, PageWork& work, std::string* reason) {
+bool Picture::Open(const PdfFile& file, const ImageSource& source, Role role, int level, Jbig2GlobalsCache* globals, PageWork& work,
+                   std::string* reason) {
     DecodedStream data;
     Samples samples;
     if (!DecodeSource(file, source, kMaxWholeBytes, work, data, reason, true) || !ReadSamples(file, source, role, data.codec, work, samples, reason) ||
-        !OpenRows(file, source, std::move(data), samples, level, work, reason)) {
+        !OpenRows(file, source, std::move(data), samples, level, globals, work, reason)) {
         return false;
     }
     if (static_cast<uint64_t>(rows_->width) * static_cast<uint64_t>(rows_->height) << 2 * applied_ > kMaxImagePixels) {
@@ -394,7 +414,7 @@ bool ImageSize(const PdfFile& file, const ImageSource& source, int& width, int& 
 }
 
 bool DecodeImage(const PdfFile& file, const ImageSource& source, gfx::Image& out, std::string* reason, int level,
-                 PageWork& work) {
+                 PageWork& work, Jbig2GlobalsCache* globals) {
     level = std::clamp(level, 0, kMaxImageLevel);
     int width = 0, height = 0, ownWidth = 0, ownHeight = 0;
     if (!ImageSize(file, source, width, height) || !ReadSize(file, source, ownWidth, ownHeight)) return Fail(reason, "size");
@@ -408,9 +428,9 @@ bool DecodeImage(const PdfFile& file, const ImageSource& source, gfx::Image& out
     bool masked = mask && ReadSize(file, mask->source, maskWidth, maskHeight);
     const bool same = masked && ownWidth == maskWidth && ownHeight == maskHeight;
     const int maskLevel = same ? 0 : ImageLevel(maskWidth, maskHeight, width, height);
-    masked = masked && alpha.Open(file, mask->source, mask->role, maskLevel, work, nullptr);
+    masked = masked && alpha.Open(file, mask->source, mask->role, maskLevel, globals, work, nullptr);
     const int ownLevel = same && masked ? 0 : std::min(level, ImageLevel(ownWidth, ownHeight, width, height));
-    const bool opened = !work.Stopped() && colors.Open(file, source, Role::Image, ownLevel, work, reason);
+    const bool opened = !work.Stopped() && colors.Open(file, source, Role::Image, ownLevel, globals, work, reason);
     if (work.Stopped()) return FailEmpty(work, reason);
     if (!opened) return false;
 
@@ -467,7 +487,7 @@ std::shared_ptr<const gfx::Image> ImageCache::Load(const PdfFile& file, const Im
     }
     if (!image) {
         image = std::make_shared<gfx::Image>();
-        if (!DecodeImage(file, source, *image, reason, level, work)) return nullptr;
+        if (!DecodeImage(file, source, *image, reason, level, work, &globals_)) return nullptr;
     }
     if (source.isInline) return image;
     image->id = hash.lo ^ (static_cast<uint64_t>(level) << 56);

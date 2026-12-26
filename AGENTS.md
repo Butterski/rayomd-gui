@@ -88,7 +88,7 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   headless output. The ctest entries `rayomd-gui-wayland-weston` (client-side decorations) and
   `rayomd-gui-wayland-sway` (server-side) leave `e2e/<compositor>/out.png` in the build
   directory.
-- `tests/fuzz/` — libFuzzer harnesses, one per reader of outside data (PDF, its functions, colour spaces, fonts and images, CCITT, JPEG, font files, theme
+- `tests/fuzz/` — libFuzzer harnesses, one per reader of outside data (PDF, its functions, colour spaces, fonts and images, CCITT, JBIG2, JPEG, font files, theme
   TOML and tokens, fontconfig XML, settings, the editor's Markdown helpers and syntax colours, ZIP
   packages, pictures, CSS, EPUB, DOCX and its way to Markdown, formulas, XKB keymaps, Compose, D-Bus,
   Wayland wire), the seed generator `rgui-fuzz-seeds`, `run_fuzzers.sh`,

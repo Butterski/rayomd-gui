@@ -12,6 +12,7 @@
 #include "../ccitt_encoder.h"
 #include "../doc_testing.h"
 #include "../font_testing.h"
+#include "../jbig2_encoder.h"
 
 #include "common/crc32.h"
 #include "common/file_io.h"
@@ -220,6 +221,26 @@ void Ccitt() {
     const std::string data = coder::Encode(picture, {});
     Write("image", "ccitt", "<< /Subtype /Image /Width 200 /Height 60 /ImageMask true /Filter /CCF /DecodeParms << /K -1 /Columns 200 >> /Length " +
                                 std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream");
+}
+
+// The pages of T.88 annex H, which have most kinds of segments, and generic regions of each template.
+void Jbig2() {
+    namespace coder = rgui::jbig2test;
+    const auto write = [](const char* name, const std::string& globals, const std::string& data) {
+        const char head[2] = {static_cast<char>(globals.size() >> 8), static_cast<char>(globals.size())};
+        Write("jbig2", name, std::string(head, sizeof head) + globals + data);
+    };
+    const std::string file = coder::Hex(coder::kAnnexH), globals = file.substr(0x0D, 0x30 - 0x0D);
+    write("huffman-mmr", globals, file.substr(0x30, 0x190 - 0x30));
+    write("arithmetic", globals, file.substr(0x190, 0x2AA - 0x190));
+    write("refinement", "", file.substr(0x2AA, 0x351 - 0x2AA));
+    const int at[4][8] = {{3, -1, -3, -1, 2, -2, -2, -2}, {3, -1}, {-7, -1}, {2, -1}};
+    for (int templ = 0; templ < 4; templ++) {
+        std::string data;
+        coder::Segment(data, 0, 48, {}, coder::PageInfo(90, 60, 0));
+        coder::Segment(data, 1, 39, {}, coder::GenericData(coder::RandomImage(80, 50, templ * 10), 3, 2, 0, templ, templ % 2 == 1, at[templ]));
+        write(("generic-" + std::to_string(templ)).c_str(), "", data);
+    }
 }
 
 // Images of each kind of data, colour and mask, every one with its masks and tables behind it.
@@ -652,6 +673,7 @@ int main(int argc, char** argv) {
     PdfFonts();
     Images(source);
     Ccitt();
+    Jbig2();
     Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");

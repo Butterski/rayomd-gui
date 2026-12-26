@@ -245,7 +245,6 @@ RGUI_TEST("pdf.image_filters") {
           Decode({ImageStream(plain, 3, 5, gray)}).image.pixels);
     // A predictor of another shape than the image: decoded whole, the same bytes.
     CHECK(Decode({ImageStream(Compress(Hex("0101020306010C") + Hex("01")), 6, 1, gray + "/Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 7 >>")}).ok);
-    CHECK(Decode({ImageStream("x", 1, 1, gray + "/Filter /JBIG2Decode")}).reason == "filter:JBIG2Decode");
     CHECK(Decode({ImageStream("x", 1, 1, gray + "/Filter /Brotli")}).reason == "filter:Brotli");
 }
 

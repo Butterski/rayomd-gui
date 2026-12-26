@@ -3,7 +3,8 @@
 // size they are drawn and kept in a cache shared by every preview build and thread.
 //
 // - Data: stored or through any chain of the general filters (pdf/stream_rows.h), or /DCTDecode
-//   (pdf/jpeg.h), or /CCITTFaxDecode (pdf/ccitt.h). Another filter fails with "filter:<name>".
+//   (pdf/jpeg.h), /CCITTFaxDecode (pdf/ccitt.h) or /JBIG2Decode (pdf/jbig2.h). Another filter fails with
+//   "filter:<name>".
 // - Samples: 1, 2, 4, 8 and 16 bits (16: the upper byte) in every space of pdf/colorspace.h but
 //   Pattern, through /Decode (pdf/pixel_rows.h).
 // - Transparency: an /SMask, its /Matte undone; a /Mask that is a stencil or a range of colours. One
@@ -25,6 +26,7 @@
 
 #include "gfx/reduce.h"
 #include "gfx/surface.h"
+#include "pdf/jbig2.h"
 #include "pdf/lru.h"
 #include "pdf/pagework.h"
 #include "pdf/reader.h"
@@ -63,10 +65,14 @@ bool IsStencil(const PdfFile& file, const ImageSource& source);
 // False when the image has none.
 bool ImageSize(const PdfFile& file, const ImageSource& source, int& width, int& height);
 
+// Decoded /JBIG2Globals by PdfFile::ValueHash of their entries.
+using Jbig2GlobalsCache = LruCache<PdfHash, Jbig2Globals, PdfHashHasher>;
+
 // Decodes `source` at `level`. False, with `reason`, when it cannot, and with "budget" once `work`, which
 // every row pays, stops. True with a `reason` for a picture that lacks something: "damaged", "smask".
+// `globals`: what is kept of /JBIG2Globals, which the images of a document share; nullptr decodes them for this one.
 bool DecodeImage(const PdfFile& file, const ImageSource& source, gfx::Image& out, std::string* reason, int level,
-                 PageWork& work);
+                 PageWork& work, Jbig2GlobalsCache* globals = nullptr);
 
 // Decoded images keyed by PdfFile::ValueHash of the image's entry (its dictionary, data and
 // soft mask, whatever the object numbers) and the level, least recently used evicted beyond a
@@ -77,7 +83,9 @@ class ImageCache {
 public:
     static constexpr size_t kDefaultBudget = 128u << 20;
 
-    explicit ImageCache(size_t budgetBytes = kDefaultBudget) : cache_(budgetBytes) {}
+    static constexpr size_t kGlobalsBudget = 8u << 20;
+
+    explicit ImageCache(size_t budgetBytes = kDefaultBudget) : cache_(budgetBytes), globals_(kGlobalsBudget) {}
 
     // `source` at `level`: from the cache, reduced from a finer level in the cache, or decoded now
     // (DecodeImage); kept when it fits, but for an inline image, which has no hash of its own.
@@ -88,7 +96,10 @@ public:
 
     size_t Bytes() const { return cache_.Bytes(); }
     size_t Count() const { return cache_.Count(); }
-    void Clear() { cache_.Clear(); }
+    void Clear() {
+        cache_.Clear();
+        globals_.Clear();
+    }
 
 private:
     struct Key {
@@ -103,6 +114,7 @@ private:
     };
 
     LruCache<Key, gfx::Image, KeyHasher> cache_;
+    Jbig2GlobalsCache globals_;
 };
 
 // The process's image cache, which preview builds share.

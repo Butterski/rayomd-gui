@@ -18,6 +18,9 @@ list(APPEND RGUI_CORE_SOURCES
     pdf/images.cpp
     pdf/interpreter.cpp
     pdf/interpreter_xobject.cpp
+    pdf/jbig2.cpp
+    pdf/jbig2_coding.cpp
+    pdf/jbig2_regions.cpp
     pdf/jpeg.cpp
     pdf/pixel_rows.cpp
     pdf/reader.cpp
@@ -36,4 +39,6 @@ list(APPEND RGUI_SMALL_SOURCES
     pdf/fonts.cpp
     pdf/function.cpp
     pdf/images.cpp
+    pdf/jbig2.cpp
+    pdf/jbig2_coding.cpp
     pdf/stream_rows.cpp)

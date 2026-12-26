@@ -6,14 +6,13 @@
 #include "pdf/jpeg.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
-#include <memory>
 #include <utility>
 #include <vector>
 
 #include "gfx/kernels.h"
 #include "gfx/reduce.h"
+#include "pdf/room.h"
 
 namespace rgui::pdf {
 namespace {
@@ -187,13 +186,6 @@ struct BitReader {
         return -1;
     }
 };
-
-// Planes and coefficients: too large to be cleared before they are written or known to be needed.
-struct FreeRoom {
-    void operator()(void* room) const { std::free(room); }
-};
-template <class T>
-using Room = std::unique_ptr<T[], FreeRoom>;
 
 struct Component {
     int id = 0;
@@ -593,10 +585,10 @@ bool Decoder::Allocate() {
         const size_t count = static_cast<size_t>(c.blocksW) * static_cast<size_t>(bandRows_ > 0 ? c.v : c.blocksH);
         const size_t blocksOfAll = static_cast<size_t>(c.blocksW) * static_cast<size_t>(c.blocksH);
         const size_t samples = count * static_cast<size_t>(c.Side() * c.Side());
-        c.plane.reset(static_cast<uint8_t*>(std::malloc(samples)));
+        c.plane = NewRoom<uint8_t>(samples);
         if (!c.plane) return Fail("jpeg-too-large");
         if (progressive_) {
-            c.coefficients.reset(static_cast<int16_t*>(std::calloc(blocksOfAll, 64 * sizeof(int16_t))));
+            c.coefficients = ClearedRoom<int16_t>(blocksOfAll * 64);
             if (!c.coefficients) return Fail("jpeg-too-large");
         }
         // Gray for what no scan gives.
