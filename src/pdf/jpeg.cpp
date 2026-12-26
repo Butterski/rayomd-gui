@@ -5,9 +5,15 @@
 // table that uses an all-ones code, quantization tables latched at a component's first scan.
 #include "pdf/jpeg.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <utility>
+#include <vector>
 
 #include "gfx/kernels.h"
+#include "gfx/reduce.h"
 
 namespace rgui::pdf {
 namespace {
@@ -30,6 +36,17 @@ constexpr int kMaxScans = 1000;
 // hostile file.
 constexpr int kMaxPasses = 32;
 constexpr int kLookupBits = 9;
+// What decoding costs in units of PageWork::Decode: a block of a sequential scan with its transform, a
+// block of a progressive scan beside a unit for each coefficient it visits, the transform alone.
+constexpr uint64_t kBlockUnits = 300;
+constexpr uint64_t kScanBlockUnits = 16;
+constexpr uint64_t kTransformUnits = 150;
+// Paid at a time: MCUs, and blocks of a transform.
+constexpr int kPaidMcus = 64;
+constexpr int kPaidBlocks = 512;
+constexpr size_t kPaidFill = size_t(1) << 18;
+// A segment beside its bytes: a Huffman table of one code is made whole.
+constexpr uint64_t kSegmentUnits = 1024;
 
 int16_t Saturate16(int32_t v) {
     return static_cast<int16_t>(v < -32768 ? -32768 : (v > 32767 ? 32767 : v));
@@ -171,6 +188,13 @@ struct BitReader {
     }
 };
 
+// Planes and coefficients: too large to be cleared before they are written or known to be needed.
+struct FreeRoom {
+    void operator()(void* room) const { std::free(room); }
+};
+template <class T>
+using Room = std::unique_ptr<T[], FreeRoom>;
+
 struct Component {
     int id = 0;
     int h = 1;
@@ -185,9 +209,9 @@ struct Component {
     int dcTable = 0;
     int acTable = 0;
     int dcPredictor = 0;
-    std::vector<int16_t> coefficients;  // progressive: blocksW * blocksH blocks of 64
-    std::vector<uint8_t> plane;         // blocksW * side by blocksH * side samples
-    int shift = 0;                      // each block keeps side = 8 >> shift samples per axis
+    Room<int16_t> coefficients;  // progressive: blocksW * blocksH blocks of 64
+    Room<uint8_t> plane;         // blocksW * side by blocksH * side samples, or the rows of an MCU's
+    int shift = 0;               // each block keeps side = 8 >> shift samples per axis
 
     int Side() const { return 8 >> shift; }
     size_t PlaneStride() const { return static_cast<size_t>(blocksW) * static_cast<size_t>(Side()); }
@@ -195,17 +219,22 @@ struct Component {
 
 enum class ScanMode { Sequential, DcFirst, DcRefine, AcFirst, AcRefine };
 
-class Decoder {
+class Decoder final : public ImageRows {
 public:
-    enum class Goal { Header, Color, Gray };
-
-    Decoder(const uint8_t* data, size_t size, Goal goal, int shift = 0)
-        : data_(data), size_(size), goal_(goal), shift_(shift) {
+    Decoder(const uint8_t* data, size_t size, const JpegUse& use, PageWork& work)
+        : data_(data), size_(size), use_(use), work_(work) {
         bits_.data = data;
         bits_.size = size;
     }
 
-    bool Run();
+    // Reads up to the frame header.
+    bool ReadHeader() { return Read(Until::Frame); }
+    // Reads up to the first row: all of the file unless its rows can be decoded as they are asked for.
+    bool Open();
+    const uint8_t* Next() override;
+    bool NextPixels(uint32_t* out) override;
+    // After the last row: whether the file goes on to its end as it should.
+    bool Finish() { return !streaming_ || (FinishScan() && Read(Until::End)); }
 
     const std::string& Reason() const { return reason_; }
     JpegInfo Info() const {
@@ -216,14 +245,17 @@ public:
         info.progressive = progressive_;
         return info;
     }
-    bool ToImage(gfx::Image& out);
-    void ToGray(std::vector<uint8_t>& gray) const;
 
 private:
     bool Fail(const char* reason) {
         reason_ = reason;
         return false;
     }
+    enum class Until { Frame, Scan, End };
+    enum class Model { Gray, YCbCr, Rgb, Cmyk, Ycck };
+
+    bool Read(Until until);
+    bool Pay(uint64_t units) { return work_.Decode(units) || Fail("budget"); }
     bool NextMarker(int& marker);
     bool Segment(const uint8_t*& segment, size_t& length);
     bool ReadFrame(int marker, const uint8_t* s, size_t n);
@@ -231,6 +263,8 @@ private:
     bool ReadHuffman(const uint8_t* s, size_t n);
     bool ReadScan(const uint8_t* s, size_t n);
     bool Allocate();
+    bool BeginScan();
+    bool DecodeMcuRow(int row);
     bool DecodeScan();
     bool Restart();
     bool FinishScan();
@@ -240,13 +274,17 @@ private:
     bool DecodeDcRefine(int16_t* block);
     bool DecodeAcFirst(const Component& c, int16_t* block);
     bool DecodeAcRefine(const Component& c, int16_t* block);
-    void InverseTransformAll();
+    bool TransformMcuRow(int row);
+    Model OwnModel() const;
+    bool PlaneRows(const uint8_t* (&rows)[4]);
+    void Colors(const uint8_t* const (&rows)[4], uint32_t* out) const;
     // The dequantized block at (bx, by) of `c` transformed into its plane, reduced by c.shift.
     static void Store(Component& c, const int16_t* block, int bx, int by);
 
     const uint8_t* data_;
     size_t size_;
-    Goal goal_;
+    const JpegUse use_;
+    PageWork& work_;
     size_t pos_ = 0;
     std::string reason_;
 
@@ -264,10 +302,19 @@ private:
     int scans_ = 0;
     // Coefficients the scans visit, each scan its blocks times its band (Se - Ss + 1), and the
     // most allowed: kMaxPasses passes over every coefficient of the frame.
-    uint64_t work_ = 0;
-    uint64_t maxWork_ = 0;
-    int shift_ = 0;  // samples kept: one per 2^shift x 2^shift block of the frame (their mean)
+    uint64_t visited_ = 0;
+    uint64_t maxVisited_ = 0;
+    // The rows: the planes hold bandRows_ of them, those of a row of MCUs, which are decoded as they are asked for
+    // (streaming_) or made of a progressive frame's coefficients then; or all, with 0.
+    bool streaming_ = false;
+    int bandRows_ = 0;
+    int row_ = 0;  // the next one
+    Model model_ = Model::Gray;
+    std::vector<uint8_t> widened_[4];  // a row of a component that has fewer columns
+    std::vector<uint32_t> colors_;     // a row's pixels on their way to samples_
+    std::vector<uint8_t> samples_;
 
+    bool jfif_ = false;
     bool adobe_ = false;
     int adobeTransform_ = -1;
 
@@ -279,6 +326,10 @@ private:
 
     // The current scan.
     int scanCount_ = 0;
+    int scanMcusX_ = 0;
+    int scanMcusY_ = 0;
+    uint64_t mcuUnits_ = 0;
+    int restartsLeft_ = 0;
     int scanComponents_[4] = {};
     int ss_ = 0;
     int se_ = 63;
@@ -292,7 +343,9 @@ private:
 
 bool Decoder::NextMarker(int& marker) {
     // Skip anything before the 0xFF (libjpeg does the same, with a warning), then fill bytes.
-    while (pos_ < size_ && data_[pos_] != 0xFF) pos_++;
+    const void* const next = pos_ < size_ ? std::memchr(data_ + pos_, 0xFF, size_ - pos_) : nullptr;
+    if (!next) return false;
+    pos_ = static_cast<size_t>(static_cast<const uint8_t*>(next) - data_);
     while (pos_ < size_ && data_[pos_] == 0xFF) pos_++;
     if (pos_ >= size_) return false;
     marker = data_[pos_++];
@@ -307,20 +360,20 @@ bool Decoder::Segment(const uint8_t*& segment, size_t& length) {
     segment = data_ + pos_ + 2;
     length = total - 2;
     pos_ += total;
-    return true;
+    return Pay(kSegmentUnits + total);
 }
 
-bool Decoder::Run() {
-    if (size_ < 4 || data_[0] != 0xFF || data_[1] != 0xD8) return Fail("jpeg-not-jpeg");
-    pos_ = 2;
+bool Decoder::Read(Until until) {
+    if (pos_ == 0) {
+        if (size_ < 4 || data_[0] != 0xFF || data_[1] != 0xD8) return Fail("jpeg-not-jpeg");
+        pos_ = 2;
+    }
     for (;;) {
         int marker = 0;
         if (!NextMarker(marker)) return Fail("jpeg-truncated");
         if (marker == 0xD9) {  // EOI
             if (!frame_) return Fail("jpeg-no-frame");
-            if (scans_ == 0) return Fail("jpeg-no-scan");
-            if (progressive_) InverseTransformAll();
-            return true;
+            return scans_ > 0 || Fail("jpeg-no-scan");
         }
         if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;  // TEM, stray RSTn
         if (marker == 0xD8) return Fail("jpeg-corrupt");
@@ -340,7 +393,7 @@ bool Decoder::Run() {
         case 0xC1:
         case 0xC2:
             if (!ReadFrame(marker, s, n)) return false;
-            if (goal_ == Goal::Header) return true;
+            if (until == Until::Frame) return true;
             break;
         case 0xC4:
             if (!ReadHuffman(s, n)) return false;
@@ -354,7 +407,13 @@ bool Decoder::Run() {
             break;
         case 0xDA:
             if (!ReadScan(s, n)) return false;
-            if (!Allocate() || !DecodeScan()) return false;
+            if (until == Until::Scan) return true;
+            // The rows of a frame decoded as they were asked for are gone: no scan may follow them.
+            if (streaming_) return Fail("jpeg-corrupt");
+            if (!DecodeScan()) return false;
+            break;
+        case 0xE0:  // APP0
+            jfif_ = jfif_ || (n >= 5 && std::memcmp(s, "JFIF", 5) == 0);
             break;
         case 0xEE:  // APP14
             if (n >= 12 && std::memcmp(s, "Adobe", 5) == 0) {
@@ -381,7 +440,6 @@ bool Decoder::ReadFrame(int marker, const uint8_t* s, size_t n) {
     if (static_cast<uint64_t>(width_) * static_cast<uint64_t>(height_) > kMaxPixels) return Fail("jpeg-too-large");
     if (componentCount_ != 1 && componentCount_ != 3 && componentCount_ != 4) return Fail("jpeg-components");
     if (n != 6 + 3 * static_cast<size_t>(componentCount_)) return Fail("jpeg-corrupt");
-    if (goal_ == Goal::Gray && componentCount_ != 1) return Fail("jpeg-not-gray");
     progressive_ = marker == 0xC2;
     hMax_ = 1;
     vMax_ = 1;
@@ -528,68 +586,91 @@ bool Decoder::Allocate() {
         blocks += static_cast<uint64_t>(components_[i].widthBlocks) * static_cast<uint64_t>(components_[i].heightBlocks);
     }
     if (blocks > 8 * static_cast<uint64_t>(size_ - pos_)) return Fail("jpeg-truncated");
+    if (!streaming_ && static_cast<uint64_t>(width_) * static_cast<uint64_t>(height_) > kMaxWholeJpegPixels) return Fail("jpeg-too-large");
     for (int i = 0; i < componentCount_; i++) {
         Component& c = components_[i];
-        c.shift = shift_;
-        const size_t count = static_cast<size_t>(c.blocksW) * static_cast<size_t>(c.blocksH);
+        c.shift = use_.scaleShift;
+        const size_t count = static_cast<size_t>(c.blocksW) * static_cast<size_t>(bandRows_ > 0 ? c.v : c.blocksH);
+        const size_t blocksOfAll = static_cast<size_t>(c.blocksW) * static_cast<size_t>(c.blocksH);
+        const size_t samples = count * static_cast<size_t>(c.Side() * c.Side());
+        c.plane.reset(static_cast<uint8_t*>(std::malloc(samples)));
+        if (!c.plane) return Fail("jpeg-too-large");
         if (progressive_) {
-            c.coefficients.assign(count * 64, 0);
-        } else {
-            c.plane.assign(count * static_cast<size_t>(c.Side() * c.Side()), 128);
+            c.coefficients.reset(static_cast<int16_t*>(std::calloc(blocksOfAll, 64 * sizeof(int16_t))));
+            if (!c.coefficients) return Fail("jpeg-too-large");
         }
-        maxWork_ += static_cast<uint64_t>(kMaxPasses) * 64 * count;
+        // Gray for what no scan gives.
+        for (size_t at = 0; bandRows_ == 0 && at < samples; at += kPaidFill) {
+            if (!Pay(kPaidFill / 8)) return false;
+            std::memset(c.plane.get() + at, 128, std::min(kPaidFill, samples - at));
+        }
+        maxVisited_ += static_cast<uint64_t>(kMaxPasses) * 64 * blocksOfAll;
     }
     allocated_ = true;
     return true;
 }
 
-bool Decoder::DecodeScan() {
-    int mcusX = mcusX_;
-    int mcusY = mcusY_;
+// Makes ready for the first MCU of the scan ReadScan read.
+bool Decoder::BeginScan() {
+    scanMcusX_ = mcusX_;
+    scanMcusY_ = mcusY_;
+    uint64_t perMcu = 0;
+    for (int i = 0; i < scanCount_; i++) {
+        Component& c = components_[scanComponents_[i]];
+        perMcu += static_cast<uint64_t>(c.h * c.v);
+        c.dcPredictor = 0;
+    }
     if (scanCount_ == 1) {
-        const Component& c = components_[scanComponents_[0]];
-        mcusX = c.widthBlocks;
-        mcusY = c.heightBlocks;
+        scanMcusX_ = components_[scanComponents_[0]].widthBlocks;
+        scanMcusY_ = components_[scanComponents_[0]].heightBlocks;
+        perMcu = 1;
     }
     // The coefficients this scan visits. A progressive scan costs its band in every block whatever
     // its data says (an end-of-band run of 32767 blocks is a few bits), so the sum over the scans is
     // what bounds the work, not the data size.
-    uint64_t blocks = static_cast<uint64_t>(mcusX) * static_cast<uint64_t>(mcusY);
-    if (scanCount_ > 1) {
-        uint64_t perMcu = 0;
-        for (int i = 0; i < scanCount_; i++) perMcu += static_cast<uint64_t>(components_[scanComponents_[i]].h * components_[scanComponents_[i]].v);
-        blocks *= perMcu;
-    }
-    work_ += blocks * static_cast<uint64_t>(se_ - ss_ + 1);
-    if (work_ > maxWork_) return Fail("jpeg-too-much-work");
-    for (int i = 0; i < scanCount_; i++) components_[scanComponents_[i]].dcPredictor = 0;
+    const uint64_t band = static_cast<uint64_t>(se_ - ss_ + 1);
+    visited_ += static_cast<uint64_t>(scanMcusX_) * static_cast<uint64_t>(scanMcusY_) * perMcu * band;
+    if (visited_ > maxVisited_) return Fail("jpeg-too-much-work");
+    mcuUnits_ = perMcu * (progressive_ ? kScanBlockUnits + band : kBlockUnits);
     eobRun_ = 0;
     nextRestart_ = 0;
+    restartsLeft_ = restartInterval_;
     bits_.Start(pos_);
-    int restartsLeft = restartInterval_;
-    for (int my = 0; my < mcusY; my++) {
-        for (int mx = 0; mx < mcusX; mx++) {
-            if (restartInterval_) {
-                if (restartsLeft == 0) {
-                    if (!Restart()) return false;
-                    restartsLeft = restartInterval_;
-                }
-                restartsLeft--;
+    return true;
+}
+
+// The next row of the scan's MCUs, into row `row` of those the planes hold.
+bool Decoder::DecodeMcuRow(int row) {
+    for (int mx = 0; mx < scanMcusX_; mx++) {
+        if (mx % kPaidMcus == 0 && !Pay(static_cast<uint64_t>(std::min(kPaidMcus, scanMcusX_ - mx)) * mcuUnits_)) return false;
+        if (restartInterval_) {
+            if (restartsLeft_ == 0) {
+                if (!Restart()) return false;
+                restartsLeft_ = restartInterval_;
             }
-            if (scanCount_ == 1) {
-                if (!DecodeBlock(components_[scanComponents_[0]], mx, my)) return false;
-            } else {
-                for (int i = 0; i < scanCount_; i++) {
-                    Component& c = components_[scanComponents_[i]];
-                    for (int y = 0; y < c.v; y++) {
-                        for (int x = 0; x < c.h; x++) {
-                            if (!DecodeBlock(c, mx * c.h + x, my * c.v + y)) return false;
-                        }
+            restartsLeft_--;
+        }
+        if (scanCount_ == 1) {
+            if (!DecodeBlock(components_[scanComponents_[0]], mx, row)) return false;
+        } else {
+            for (int i = 0; i < scanCount_; i++) {
+                Component& c = components_[scanComponents_[i]];
+                for (int y = 0; y < c.v; y++) {
+                    for (int x = 0; x < c.h; x++) {
+                        if (!DecodeBlock(c, mx * c.h + x, row * c.v + y)) return false;
                     }
                 }
             }
-            if (bits_.Overrun()) return Fail("jpeg-truncated");
         }
+        if (bits_.Overrun()) return Fail("jpeg-truncated");
+    }
+    return true;
+}
+
+bool Decoder::DecodeScan() {
+    if (!Allocate() || !BeginScan()) return false;
+    for (int my = 0; my < scanMcusY_; my++) {
+        if (!DecodeMcuRow(my)) return false;
     }
     return FinishScan();
 }
@@ -625,7 +706,7 @@ bool Decoder::FinishScan() {
 
 bool Decoder::DecodeBlock(Component& c, int bx, int by) {
     if (mode_ == ScanMode::Sequential) return DecodeSequential(c, bx, by);
-    int16_t* block = c.coefficients.data() +
+    int16_t* block = c.coefficients.get() +
                      (static_cast<size_t>(by) * static_cast<size_t>(c.blocksW) + static_cast<size_t>(bx)) * 64;
     switch (mode_) {
     case ScanMode::DcFirst: return DecodeDcFirst(c, block);
@@ -763,132 +844,150 @@ bool Decoder::DecodeAcRefine(const Component& c, int16_t* block) {
 void Decoder::Store(Component& c, const int16_t* block, int bx, int by) {
     const size_t stride = c.PlaneStride();
     const int side = c.Side();
-    uint8_t* out = c.plane.data() + static_cast<size_t>(by) * static_cast<size_t>(side) * stride +
+    uint8_t* out = c.plane.get() + static_cast<size_t>(by) * static_cast<size_t>(side) * stride +
                    static_cast<size_t>(bx) * static_cast<size_t>(side);
     if (c.shift == 0) {
         gfx::IdctBlock(block, out, stride);
-        return;
-    }
-    // The block at full size, then the mean of each 2^shift square, rounded.
-    uint8_t full[64];
-    gfx::IdctBlock(block, full, 8);
-    const int f = 1 << c.shift;
-    const int half = (f * f) / 2;
-    for (int y = 0; y < side; y++) {
-        for (int x = 0; x < side; x++) {
-            int sum = 0;
-            for (int v = 0; v < f; v++) {
-                for (int u = 0; u < f; u++) sum += full[(y * f + v) * 8 + x * f + u];
-            }
-            out[static_cast<size_t>(y) * stride + static_cast<size_t>(x)] = static_cast<uint8_t>((sum + half) >> (2 * c.shift));
-        }
+    } else if (c.shift == 3) {
+        // The mean of the block is its first coefficient.
+        *out = static_cast<uint8_t>(std::clamp(((block[0] + 4) >> 3) + 128, 0, 255));
+    } else {
+        gfx::ActiveKernels().image.reduceBlock(block, out, stride, c.shift);
     }
 }
 
-void Decoder::InverseTransformAll() {
+// Row `row` of a progressive frame's MCUs, from the coefficients its scans gave into the planes.
+bool Decoder::TransformMcuRow(int row) {
+    const auto dequantize = gfx::ActiveKernels().image.dequantize;
     for (int i = 0; i < componentCount_; i++) {
         Component& c = components_[i];
-        const size_t stride = c.PlaneStride();
-        c.plane.assign(stride * static_cast<size_t>(c.blocksH) * static_cast<size_t>(c.Side()), 0);
-        if (c.coefficients.empty()) continue;  // allocated with the first scan, always there
+        const int16_t* levels = c.coefficients.get() + static_cast<size_t>(row * c.v) * static_cast<size_t>(c.blocksW) * 64;
         int16_t block[64];
-        for (int by = 0; by < c.blocksH; by++) {
-            for (int bx = 0; bx < c.blocksW; bx++) {
-                const int16_t* in = c.coefficients.data() +
-                                    (static_cast<size_t>(by) * static_cast<size_t>(c.blocksW) + static_cast<size_t>(bx)) * 64;
-                for (int k = 0; k < 64; k++) block[k] = Saturate16(in[k] * static_cast<int32_t>(c.quant[k]));
-                Store(c, block, bx, by);
+        for (int y = 0; y < c.v; y++) {
+            for (int bx = 0; bx < c.blocksW; bx++, levels += 64) {
+                if (bx % kPaidBlocks == 0 && !Pay(static_cast<uint64_t>(std::min(kPaidBlocks, c.blocksW - bx)) * kTransformUnits)) return false;
+                dequantize(levels, c.quant, block);
+                Store(c, block, bx, y);
             }
         }
-        std::vector<int16_t>().swap(c.coefficients);
     }
-}
-
-bool Decoder::ToImage(gfx::Image& out) {
-    // The output: ceil(size / 2^shift) per axis.
-    const int outWidth = (width_ + (1 << shift_) - 1) >> shift_;
-    const int outHeight = (height_ + (1 << shift_) - 1) >> shift_;
-    const size_t width = static_cast<size_t>(outWidth);
-    gfx::PixelVector pixels(width * static_cast<size_t>(outHeight));
-    // Rows of the components at full width: the plane row itself, or a replicated copy.
-    std::vector<uint8_t> expanded[4];
-    for (int i = 0; i < componentCount_; i++) {
-        if (components_[i].h != hMax_) expanded[i].resize(width);
-    }
-    enum class Model { Gray, YCbCr, Rgb, Cmyk, Ycck } model = Model::Gray;
-    if (componentCount_ == 3) model = adobe_ && adobeTransform_ == 0 ? Model::Rgb : Model::YCbCr;
-    if (componentCount_ == 4) model = adobe_ && adobeTransform_ == 2 ? Model::Ycck : Model::Cmyk;
-    // Adobe writes CMYK inverted (255 - ink); plain CMYK stores the ink.
-    const uint32_t ink = model == Model::Cmyk && !adobe_ ? 255 : 0;
-    const gfx::Kernels& kernels = gfx::ActiveKernels();
-    for (int y = 0; y < outHeight; y++) {
-        const uint8_t* rows[4] = {};
-        for (int i = 0; i < componentCount_; i++) {
-            const Component& c = components_[i];
-            const int row = c.v == vMax_ ? y : y / 2;
-            const uint8_t* src = c.plane.data() + static_cast<size_t>(row) * c.PlaneStride();
-            if (c.h == hMax_) {
-                rows[i] = src;
-            } else {
-                uint8_t* e = expanded[i].data();
-                for (size_t x = 0; x < width; x++) e[x] = src[x >> 1];
-                rows[i] = e;
-            }
-        }
-        uint32_t* dst = pixels.data() + static_cast<size_t>(y) * width;
-        switch (model) {
-        case Model::Gray:
-            for (size_t x = 0; x < width; x++) dst[x] = 0xFF000000u | (uint32_t(rows[0][x]) * 0x010101u);
-            break;
-        case Model::YCbCr:
-            kernels.yccToBgra(rows, dst, width);
-            break;
-        case Model::Rgb:
-            for (size_t x = 0; x < width; x++) dst[x] = gfx::PackArgb(255, rows[0][x], rows[1][x], rows[2][x]);
-            break;
-        case Model::Cmyk:
-            for (size_t x = 0; x < width; x++) {
-                const uint32_t k = rows[3][x] ^ ink;
-                dst[x] = gfx::PackArgb(255, static_cast<uint8_t>(gfx::Mul255(rows[0][x] ^ ink, k)),
-                                       static_cast<uint8_t>(gfx::Mul255(rows[1][x] ^ ink, k)),
-                                       static_cast<uint8_t>(gfx::Mul255(rows[2][x] ^ ink, k)));
-            }
-            break;
-        case Model::Ycck:
-            kernels.yccToBgra(rows, dst, width);
-            for (size_t x = 0; x < width; x++) {
-                const uint32_t k = rows[3][x];
-                const uint32_t p = dst[x];
-                dst[x] = gfx::PackArgb(255, static_cast<uint8_t>(gfx::Mul255(255 - ((p >> 16) & 255), k)),
-                                       static_cast<uint8_t>(gfx::Mul255(255 - ((p >> 8) & 255), k)),
-                                       static_cast<uint8_t>(gfx::Mul255(255 - (p & 255), k)));
-            }
-            break;
-        }
-    }
-    out.width = outWidth;
-    out.height = outHeight;
-    out.pixels = std::move(pixels);
-    out.opaque = true;
     return true;
 }
 
-void Decoder::ToGray(std::vector<uint8_t>& gray) const {
-    const Component& c = components_[0];
-    const size_t width = static_cast<size_t>(width_);
-    std::vector<uint8_t> samples(width * static_cast<size_t>(height_));
-    for (int y = 0; y < height_; y++) {
-        std::memcpy(samples.data() + static_cast<size_t>(y) * width,
-                    c.plane.data() + static_cast<size_t>(y) * c.PlaneStride(), width);
+Decoder::Model Decoder::OwnModel() const {
+    if (componentCount_ == 1) return Model::Gray;
+    const int transform = adobe_ ? adobeTransform_ : use_.transform;
+    if (componentCount_ == 4) return transform == (adobe_ ? 2 : 1) ? Model::Ycck : Model::Cmyk;
+    const bool named = !adobe_ && !jfif_ && components_[0].id == 'R' && components_[1].id == 'G' && components_[2].id == 'B';
+    return transform == 0 || named ? Model::Rgb : Model::YCbCr;
+}
+
+bool Decoder::Open() {
+    if (!Read(Until::Scan)) return false;
+    width = gfx::ReducedSize(width_, use_.scaleShift);
+    height = gfx::ReducedSize(height_, use_.scaleShift);
+    components = componentCount_;
+    model_ = OwnModel();
+    pixels = use_.colors == JpegColors::Own || (use_.colors == JpegColors::Rgb && componentCount_ == 3);
+    streaming_ = !progressive_ && scanCount_ == componentCount_;
+    for (int i = 0; i < componentCount_; i++) {
+        if (components_[i].h != hMax_) widened_[i].resize(static_cast<size_t>(width));
     }
-    gray = std::move(samples);
+    if (streaming_ || progressive_) bandRows_ = (8 >> use_.scaleShift) * (streaming_ && scanCount_ == 1 ? 1 : vMax_);
+    if (streaming_) return Allocate() && BeginScan();
+    if (!DecodeScan() || !Read(Until::End)) {
+        // What the scans gave until the damage, unless they gave nothing.
+        if (!allocated_ || work_.Stopped()) return false;
+        damaged = true;
+    }
+    return true;
+}
+
+// The planes' rows for the next row of the image, at its width; false at the end and at damage.
+bool Decoder::PlaneRows(const uint8_t* (&rows)[4]) {
+    if (row_ == height) return false;
+    const int row = bandRows_ > 0 ? row_ % bandRows_ : row_;
+    if (bandRows_ > 0 && row == 0 && !(streaming_ ? DecodeMcuRow(0) : TransformMcuRow(row_ / bandRows_))) {
+        damaged = true;
+        row_ = height;
+        return false;
+    }
+    row_++;
+    for (int i = 0; i < componentCount_; i++) {
+        const Component& c = components_[i];
+        rows[i] = c.plane.get() + static_cast<size_t>(c.v == vMax_ ? row : row / 2) * c.PlaneStride();
+        if (c.h == hMax_) continue;
+        gfx::ActiveKernels().image.doubleSamples(rows[i], widened_[i].data(), widened_[i].size());
+        rows[i] = widened_[i].data();
+    }
+    return true;
+}
+
+// A row in the file's own colours.
+void Decoder::Colors(const uint8_t* const (&rows)[4], uint32_t* dst) const {
+    const gfx::Kernels& kernels = gfx::ActiveKernels();
+    const size_t count = static_cast<size_t>(width);
+    switch (model_) {
+    case Model::Gray:
+        kernels.image.grayToPixels(rows[0], dst, count);
+        break;
+    case Model::YCbCr:
+        kernels.yccToBgra(rows, dst, count);
+        break;
+    case Model::Rgb:
+        kernels.image.planesToPixels(rows, dst, count);
+        break;
+    case Model::Cmyk: {
+        // Adobe writes CMYK inverted (255 - ink); plain CMYK stores the ink.
+        const uint8_t ink = adobe_ ? 0 : 255;
+        kernels.image.planesToPixels(rows, dst, count);
+        kernels.image.multiplyInks(dst, rows[3], ink, ink, count);
+        break;
+    }
+    case Model::Ycck:
+        kernels.yccToBgra(rows, dst, count);
+        kernels.image.multiplyInks(dst, rows[3], 255, 0, count);
+        break;
+    }
+}
+
+bool Decoder::NextPixels(uint32_t* out) {
+    const uint8_t* rows[4] = {};
+    if (!PlaneRows(rows)) return false;
+    Colors(rows, out);
+    return true;
+}
+
+const uint8_t* Decoder::Next() {
+    const uint8_t* rows[4] = {};
+    if (!PlaneRows(rows)) return nullptr;
+    if (model_ == Model::Gray) return rows[0];
+    const gfx::Kernels& kernels = gfx::ActiveKernels();
+    const size_t count = static_cast<size_t>(width);
+    samples_.resize(count * static_cast<size_t>(components));
+    uint8_t* const out = samples_.data();
+    if (model_ == Model::Cmyk) {
+        kernels.image.interleaveInks(rows, out, count);
+        return out;
+    }
+    colors_.resize(count);
+    uint32_t* const colors = colors_.data();
+    if (model_ == Model::Ycck) {
+        kernels.yccToBgra(rows, colors, count);
+        kernels.image.invertedInks(colors, rows[3], out, count);
+        return out;
+    }
+    Colors(rows, colors);
+    kernels.image.pixelsToRgb(colors, out, count);
+    return out;
 }
 
 } // namespace
 
 bool ReadJpegInfo(const uint8_t* data, size_t size, JpegInfo& info, std::string* reason) {
-    Decoder decoder(data, size, Decoder::Goal::Header);
-    if (!decoder.Run()) {
+    PageWork work;
+    Decoder decoder(data, size, {}, work);
+    if (!decoder.ReadHeader()) {
         if (reason) *reason = decoder.Reason();
         return false;
     }
@@ -896,26 +995,33 @@ bool ReadJpegInfo(const uint8_t* data, size_t size, JpegInfo& info, std::string*
     return true;
 }
 
-bool DecodeJpeg(const uint8_t* data, size_t size, gfx::Image& out, std::string* reason, int scaleShift) {
-    if (scaleShift < 0 || scaleShift > 3) scaleShift = 0;
-    Decoder decoder(data, size, Decoder::Goal::Color, scaleShift);
-    if (!decoder.Run()) {
-        if (reason) *reason = decoder.Reason();
-        return false;
-    }
-    return decoder.ToImage(out);
+std::unique_ptr<ImageRows> OpenJpeg(const uint8_t* data, size_t size, const JpegUse& use, PageWork& work, std::string* reason) {
+    auto decoder = std::make_unique<Decoder>(data, size, use, work);
+    if (decoder->Open()) return decoder;
+    if (reason) *reason = decoder->Reason();
+    return nullptr;
 }
 
-bool DecodeJpegGray(const uint8_t* data, size_t size, int& width, int& height,
-                    std::vector<uint8_t>& gray, std::string* reason) {
-    Decoder decoder(data, size, Decoder::Goal::Gray);
-    if (!decoder.Run()) {
-        if (reason) *reason = decoder.Reason();
+bool DecodeJpeg(const uint8_t* data, size_t size, gfx::Image& out, std::string* reason, int scaleShift) {
+    PageWork work;
+    JpegUse use;
+    use.scaleShift = scaleShift < 0 || scaleShift > 3 ? 0 : scaleShift;
+    const auto decoder = std::make_unique<Decoder>(data, size, use, work);
+    bool whole = decoder->Open() && !decoder->damaged;
+    gfx::PixelVector pixels;
+    if (whole) {
+        const size_t width = static_cast<size_t>(decoder->width);
+        pixels.resize(width * static_cast<size_t>(decoder->height));
+        for (size_t at = 0; at < pixels.size() && whole; at += width) whole = decoder->NextPixels(pixels.data() + at);
+    }
+    if (!whole || !decoder->Finish()) {
+        if (reason) *reason = decoder->Reason();
         return false;
     }
-    decoder.ToGray(gray);
-    width = decoder.Info().width;
-    height = decoder.Info().height;
+    out.width = decoder->width;
+    out.height = decoder->height;
+    out.pixels = std::move(pixels);
+    out.opaque = true;
     return true;
 }
 

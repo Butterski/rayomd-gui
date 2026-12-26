@@ -1,34 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
-// Image XObjects of the preview (plan Phase 6 step 4): decoded to premultiplied pixels and kept
-// in a cache shared by every preview build and thread.
+// The images of the preview, XObjects and inline ones: decoded to premultiplied pixels at about the
+// size they are drawn and kept in a cache shared by every preview build and thread.
 //
-// What decodes:
-// - no filter, /FlateDecode (with /DecodeParms /Predictor >= 10, PNG rows undone with the
-//   engine's UnfilterPngRow, or without a predictor), through the engine's ZlibReader with the
-//   output size the image's parameters give;
-// - /DCTDecode through our JPEG decoder (pdf/jpeg.h);
-// - colour spaces DeviceGray, DeviceRGB (DeviceCMYK for DCT), and ICCBased, CalGray and CalRGB
-//   read as the device space of their component count;
-// - 1, 2, 4, 8 and 16 bits per component (16: the high byte; below 8: scaled to 0..255);
-// - an /SMask decoded the same way as gray, used as alpha (resampled to the image when its size
-//   differs), then premultiplied.
-// Anything else fails with a reason ("filter:<name>", "colorspace:<name>", "image-mask",
-// "flate", "predictor", "jpeg-...", "size", "budget", ...), which the renderer reports as
-// image:<reason>. Every read is bounded: at most kMaxImagePixels pixels (the soft mask's too),
-// outputs of exactly the expected size.
+// - Data: stored or through any chain of the general filters (pdf/stream_rows.h), or /DCTDecode
+//   (pdf/jpeg.h). Another filter fails with "filter:<name>".
+// - Samples: 1, 2, 4, 8 and 16 bits (16: the upper byte) in every space of pdf/colorspace.h but
+//   Pattern, through /Decode (pdf/pixel_rows.h).
+// - Transparency: an /SMask, its /Matte undone; a /Mask that is a stencil or a range of colours. One
+//   of another size than its image: the picture has the larger size, the smaller enlarged. One that
+//   cannot be read is left out ("smask").
+// - An /ImageMask becomes black whose alpha is 255 where it paints, for Canvas::DrawStencil.
 //
-// Levels: an image drawn small is kept small. Level l is the image reduced by 2^l per axis
-// (ceil(width / 2^l) by ceil(height / 2^l), each pixel the mean of the premultiplied pixels of
-// its square); a JPEG without a soft mask is decoded reduced (DecodeJpeg's scaleShift, up to 3),
-// anything else is decoded whole and reduced. The renderer draws the coarsest level that still
-// has at least one image pixel per device pixel (ImageLevel), sampling far fewer pixels and
-// keeping far fewer bytes than the image has.
+// An image is read a row at a time straight into the picture drawn: level l is the image reduced by 2^l
+// per axis, each pixel the mean of the premultiplied pixels of its square (gfx/reduce.h; a JPEG
+// decodes itself reduced up to 1/8). So what is held is the size of the picture, not of the image, but for
+// the data that stream_rows.h and jpeg.h say they hold whole.
+// The renderer draws the coarsest level that still has at least one image pixel per device pixel
+// (ImageLevel).
+//
+// Rows that damaged or short data lacks are white, in a mask transparent, and "damaged" is named. An
+// image fails with a reason ("filter:<name>", "colorspace:<name>", "size", "bpc", "budget", "jpeg-...")
+// which the renderer reports as image:<reason>.
 #pragma once
 
+#include "gfx/reduce.h"
 #include "gfx/surface.h"
 #include "pdf/lru.h"
 #include "pdf/pagework.h"
 #include "pdf/reader.h"
+#include "pdf/stream_rows.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -38,10 +38,12 @@
 
 namespace rgui::pdf {
 
-// Images with more pixels than this fail ("size").
-inline constexpr uint64_t kMaxImagePixels = 1ull << 25;
+// Images with more pixels than this fail ("size"), and pictures of them, at the level drawn, with more
+// than kMaxDrawnPixels.
+inline constexpr uint64_t kMaxImagePixels = uint64_t(1) << 28;
+inline constexpr uint64_t kMaxDrawnPixels = uint64_t(1) << 25;
 // The coarsest level: 1/64 per axis.
-inline constexpr int kMaxImageLevel = 6;
+inline constexpr int kMaxImageLevel = gfx::kMaxReduceShift;
 
 // The level to draw a `width` x `height` image whose pixels' columns and rows span `deviceWidth`
 // and `deviceHeight` device pixels: the largest l <= kMaxImageLevel with ceil(width / 2^l) >=
@@ -49,28 +51,20 @@ inline constexpr int kMaxImageLevel = 6;
 int ImageLevel(int width, int height, double deviceWidth, double deviceHeight);
 
 // Reduces `image` by 2^shift per axis (shift 0: a copy): each pixel the rounded mean of its
-// square's pixels within the image.
-gfx::Image ReduceImage(const gfx::Image& image, int shift);
-
-// An image where a page names it: an XObject, or an inline image.
-struct ImageSource {
-    const PdfValue* entry = nullptr;      // the XObject's entry in the resources, or the inline dictionary
-    const PdfValue* resources = nullptr;  // what the names of colour spaces are looked up in
-    std::string_view inlineData;          // an inline image's bytes
-    bool isInline = false;                // its keys and names may be abbreviated
-};
+// square's pixels within the image. With `work`, whose cancel flag a row looks at, the picture is not whole
+// when that is stopped.
+gfx::Image ReduceImage(const gfx::Image& image, int shift, PageWork* work = nullptr);
 
 // The value of a key that inline images may abbreviate ("Width", "W"), resolved.
 const PdfValue& ImageEntry(const PdfFile& file, const ImageSource& source, std::string_view key, std::string_view brief);
 // An /ImageMask: decoded to black whose alpha is 255 where it paints, for Canvas::DrawStencil.
 bool IsStencil(const PdfFile& file, const ImageSource& source);
+// The size whose halvings the levels are: of the image or, per axis, of its mask when that is larger.
+// False when the image has none.
+bool ImageSize(const PdfFile& file, const ImageSource& source, int& width, int& height);
 
-// What decoding an image costs in units of PageWork::Decode: 8 a pixel, and 2 a pixel of its soft
-// mask. 0 when the size cannot be read (decoding then fails before it spends anything).
-uint64_t ImageDecodeCost(const PdfFile& file, const PdfValue& stream);
-
-// Decodes `source` at `level`. False, with `reason`, when it cannot: "budget" when `work`, which pays
-// ImageDecodeCost, has not that much left (the page is then stopped).
+// Decodes `source` at `level`. False, with `reason`, when it cannot, and with "budget" once `work`, which
+// every row pays, stops. True with a `reason` for a picture that lacks something: "damaged", "smask".
 bool DecodeImage(const PdfFile& file, const ImageSource& source, gfx::Image& out, std::string* reason, int level,
                  PageWork& work);
 

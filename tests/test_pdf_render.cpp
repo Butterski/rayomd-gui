@@ -456,13 +456,13 @@ RGUI_TEST("pdf.render_malformed") {
     RenderStats images;
     Render(PagePdf("/A Do /B Do /C Do /A Do", "<< /XObject << /A 5 0 R /B 6 0 R /C 7 0 R >> >>", 100, 100,
                    {Stream("x", " /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 "
-                                "/Filter /LZWDecode"),
+                                "/Filter /Nothing"),
                     Stream("xyz", " /Subtype /Image /Width 9 /Height 9 /ColorSpace /DeviceRGB /BitsPerComponent 8 "
                                   "/Filter /FlateDecode"),
                     Stream("xyz", " /Subtype /Image /Width 1 /Height 1 /ColorSpace /Indexed /BitsPerComponent 8")}),
            100, &images);
-    CHECK(Has(images, "image:filter:LZWDecode"));
-    CHECK(Has(images, "image:flate"));
+    CHECK(Has(images, "image:filter:Nothing"));
+    CHECK(Has(images, "image:damaged"));
     CHECK(Has(images, "image:colorspace:Indexed"));
     CHECK_EQ(images.unknown.size(), size_t(3));
     CHECK_EQ(images.images, uint32_t(0));

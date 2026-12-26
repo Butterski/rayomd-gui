@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// The JPEG decoder (DCTDecode images and soft masks): header, colour and gray decoding.
+// The JPEG decoder (DCTDecode images and soft masks): header, whole pictures and rows of samples.
 #include "harness.h"
 
 #include "gfx/surface.h"
 #include "pdf/jpeg.h"
 
 #include <string>
-#include <vector>
 
 namespace rgui::fuzz {
 
@@ -23,11 +22,23 @@ int FuzzJpeg(const uint8_t* data, size_t size) {
             Fail("DecodeJpeg pixel count");
         }
     }
-    int width = 0;
-    int height = 0;
-    std::vector<uint8_t> gray;
-    if (pdf::DecodeJpegGray(data, size, width, height, gray, &reason)) {
-        if (gray.size() != static_cast<size_t>(width) * static_cast<size_t>(height)) Fail("DecodeJpegGray pixel count");
+    // As a PDF reads it: inks as stored, at a level, the rows until the damage. A budget as a page has.
+    for (const int shift : {0, 2}) {
+        pdf::PageWork work;
+        work.decode = uint64_t(1) << 28;
+        const auto rows = pdf::OpenJpeg(data, size, {pdf::JpegColors::Samples, shift, static_cast<int>(size % 3) - 1}, work, &reason);
+        if (!rows) continue;
+        if (rows->width < 1 || rows->height < 1 || rows->pixels) Fail("OpenJpeg rows of no size");
+        const size_t bytes = static_cast<size_t>(rows->width) * static_cast<size_t>(rows->components);
+        int count = 0;
+        unsigned sum = 0;
+        while (const uint8_t* const row = rows->Next()) {
+            for (size_t i = 0; i < bytes; i++) sum += row[i];
+            count++;
+        }
+        if (count > rows->height || (count < rows->height && !rows->damaged)) Fail("OpenJpeg rows");
+        volatile unsigned read = sum;
+        (void)read;
     }
     return 0;
 }

@@ -2,7 +2,7 @@
 // rgui-fuzz-seeds <source dir> <out dir>: the starting corpus of every harness, in
 // <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few
 // export variants), the font programs embedded in them plus two system fonts, the JPEG test
-// data and the JPEGs inside the PDFs, functions and colour spaces, fonts of PDF files, the bundled Omarchy
+// data and the JPEGs inside the PDFs, functions, colour spaces and images, fonts of PDF files, the bundled Omarchy
 // themes and the theme fixtures, an EPUB and a DOCX the engine builds, EPUB chapters and style sheets,
 // pictures of every type, fontconfig files, a settings file, Markdown for the editor's helpers, DOCX
 // bodies, the XKB keymaps and Compose fixture, formulas as Office Math and MathML, D-Bus messages built
@@ -200,6 +200,38 @@ void PdfFonts() {
           "<< /Differences [65 /a /b] >> /CharProcs << /b 2 0 R /a 2 0 R >> >>\nendobj" + stream("", "0 0 9 9 re f"));
     Write("pdf_font", "helvetica", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>");
     Write("pdf_font", "symbol", "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Symbol,Bold >>");
+}
+
+// Images of each kind of data, colour and mask, every one with its masks and tables behind it.
+void Images(const fs::path& source) {
+    const auto image = [](const std::string& size, const std::string& entries, const std::string& data) {
+        return "<< /Subtype /Image " + size + " " + entries + " /Length " + std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream";
+    };
+    const auto flate = [](const std::string& data) {
+        std::vector<uint8_t> out(RayoMd::Flate::ZlibBound(data.size()));
+        RayoMd::Flate::Scratch scratch;
+        const size_t size = RayoMd::Flate::ZlibCompress(data, out.data(), scratch);
+        return std::string(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(size));
+    };
+    std::string noise;
+    for (int i = 0; i < 4096; i++) noise += static_cast<char>(i * i >> 3);
+    const std::string end = "\nendobj", small = "/Width 20 /Height 9", gray = "/ColorSpace /DeviceGray /BitsPerComponent 8";
+    Write("image", "gray16", image(small, "/ColorSpace /DeviceGray /BitsPerComponent 16", noise));
+    Write("image", "inks", image(small, "/ColorSpace /DeviceCMYK /BitsPerComponent 4 /Decode [1 0 1 0 1 0 1 0]", noise));
+    Write("image", "indexed", image(small, "/ColorSpace [/Indexed /DeviceRGB 3 <FF000000FF000000FFFFFF00>] /BitsPerComponent 2 /Filter /Fl", flate(noise.substr(0, 45))));
+    Write("image", "device-n", image(small, "/ColorSpace [/DeviceN [/A /B] /DeviceRGB 2 0 R] /BitsPerComponent 8 /Filter /RunLengthDecode", "\x81\x20\x81\x90\x80") + end +
+                                   "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Length 12 >>\nstream\n{ 2 copy mul }\nendstream");
+    std::string rows;
+    for (int y = 0; y < 9; y++) rows += static_cast<char>(y % 5) + noise.substr(static_cast<size_t>(y) * 60, 60);
+    Write("image", "predictor", image(small, "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /Columns 20 >>", flate(rows)));
+    Write("image", "tiff", image(small, "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/A85 /Fl] /DecodeParms [null << /Predictor 2 /Colors 3 /Columns 20 >>]", "GhVa^!!!~>"));
+    Write("image", "soft-mask", image(small, "/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 2 0 R", noise) + end + image(small, gray + " /Matte [1 0.5 0]", noise));
+    Write("image", "finer-mask", image("/Width 3 /Height 1", "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask 2 0 R", "abcdefghi") + end + image("/Width 70 /Height 30", "/ImageMask true", noise));
+    Write("image", "key", image(small, "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask [0 99 20 255 0 200]", noise));
+    Write("image", "stencil", image("/W 200 /H 40", "/IM true /D [1 0]", noise));
+    for (const char* name : {"cmyk.jpg", "gray-progressive.jpg", "420-restart-rows.jpg"}) {
+        Write("image", name, image("/Width 157 /Height 113", "/Filter /DCTDecode", Read(source / "tests/data/jpeg" / name)));
+    }
 }
 
 void Themes(const fs::path& source) {
@@ -598,6 +630,7 @@ int main(int argc, char** argv) {
     }
     Colors();
     PdfFonts();
+    Images(source);
     Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");

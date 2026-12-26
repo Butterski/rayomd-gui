@@ -7,6 +7,7 @@ list(APPEND RGUI_TEST_SOURCES
     test_pdf_corpus.cpp
     test_pdf_fonts.cpp
     test_pdf_golden.cpp
+    test_pdf_images.cpp
     test_pdf_limits.cpp
     test_pdf_reader.cpp
     test_pdf_render.cpp)

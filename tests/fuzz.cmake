@@ -8,6 +8,7 @@ list(APPEND RGUI_TEST_SOURCES
     fuzz/fuzz_jpeg.cpp
     fuzz/fuzz_color.cpp
     fuzz/fuzz_pdf_font.cpp
+    fuzz/fuzz_image.cpp
     fuzz/fuzz_font.cpp
     fuzz/fuzz_theme.cpp
     fuzz/fuzz_fontconf.cpp

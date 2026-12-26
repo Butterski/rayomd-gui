@@ -28,7 +28,7 @@ struct PdfData {
     std::shared_ptr<const std::string> owner;
 };
 
-enum class ImageCodec : uint8_t { None, Dct, Jpx, Jbig2, Ccitt };
+enum class ImageCodec : uint8_t { None, Flate, Dct, Jpx, Jbig2, Ccitt };  // Flate: only where it was asked for
 
 struct DecodedStream {
     PdfData data;
@@ -39,13 +39,18 @@ struct DecodedStream {
 // The data of `stream` (or a reference to one) up to an image filter, at most `limit` bytes: more is
 // cut, and what comes before damage is kept. A stream without a filter is a view of the file. False,
 // with `reason` when given, for no stream ("stream"), a filter not known ("filter:<name>"), data
-// that gives nothing ("damaged") and a page out of work ("budget").
+// that gives nothing ("damaged") and a page out of work ("budget"). With `leaveFlate` a chain's last
+// filter, when it is Flate, is left to whoever reads its rows, as an image filter is.
 bool DecodeStream(const PdfFile& file, const PdfValue& stream, size_t limit, PageWork& work, DecodedStream& out,
-                  std::string* reason);
+                  std::string* reason, bool leaveFlate = false);
 // The same for an inline image, whose dictionary may abbreviate: `data` through the /Filter or /F
 // and /DecodeParms or /DP of `dict`. Without a filter `out` views `data`.
 bool DecodeInline(const PdfFile& file, const PdfValue& dict, std::string_view data, size_t limit, PageWork& work,
-                  DecodedStream& out, std::string* reason);
+                  DecodedStream& out, std::string* reason, bool leaveFlate = false);
+
+// Undoes TIFF's predictor (2) in a row, each sample the difference to the one of its colour before it.
+// False for a shape no image has: 1 to 32 colours, samples of 1, 2, 4, 8 or 16 bits.
+bool UndoTiffRow(uint8_t* row, size_t size, int colors, int bits);
 
 // The decoded operators of forms, glyphs and patterns by PdfFile::ValueHash of their entries, so that
 // a page drawn again, in another build too, inflates nothing. Streams without a filter, as the

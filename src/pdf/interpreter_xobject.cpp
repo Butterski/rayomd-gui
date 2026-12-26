@@ -40,10 +40,9 @@ void Interpreter::DrawImage(const ImageSource& source) {
     // Wholly outside the clip (another band of a tall page): not decoded.
     if (OutsideClip(m)) return;
     // The level whose pixels are still at least as many as the device pixels it covers.
-    const int64_t w = ImageEntry(file_, source, "Width", "W").Int(0), h = ImageEntry(file_, source, "Height", "H").Int(0);
-    const int level = w > 0 && h > 0 && w <= 65535 && h <= 65535
-                          ? ImageLevel(static_cast<int>(w), static_cast<int>(h), Sqrt(m.a * m.a + m.b * m.b),
-                                       Sqrt(m.c * m.c + m.d * m.d))
+    int width = 0, height = 0;
+    const int level = ImageSize(file_, source, width, height)
+                          ? ImageLevel(width, height, Sqrt(m.a * m.a + m.b * m.b), Sqrt(m.c * m.c + m.d * m.d))
                           : 0;
     const std::shared_ptr<const gfx::Image> image = DecodedImage(source, level);
     if (!image) return;
@@ -74,7 +73,7 @@ std::shared_ptr<const gfx::Image> Interpreter::DecodedImage(const ImageSource& s
         if (DecodeImage(file_, source, *own, &reason, level, work_)) image = std::move(own);
     }
     if (work_.Stopped()) return nullptr;  // RenderPage names the limit
-    if (!image) stats_.AddUnknown("image:" + (reason.empty() ? std::string("unreadable") : reason));
+    if (!reason.empty()) stats_.AddUnknown("image:" + reason);  // the whole of it, or a part
     if (source.isInline) return image;
     // Kept for later uses on this page when the cache keeps it anyway, or while the page holds
     // little of its own.

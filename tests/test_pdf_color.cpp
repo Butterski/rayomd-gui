@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // What the preview renderer reads besides operators: streams through their filters, functions,
-// colour spaces and rows of samples in them.
+// colour spaces.
 #include "runner.h"
 
 #include "pdf_testing.h"
 
-#include "gfx/kernels.h"
 #include "pdf/approx.h"
 #include "pdf/colorspace.h"
 #include "pdf/filters.h"
@@ -23,7 +22,6 @@ using rgui::pdf::DecodedStream;
 using rgui::pdf::PageWork;
 using rgui::pdf::PdfFile;
 using rgui::pdf::PdfFunction;
-using rgui::pdf::PixelRows;
 using rgui::pdftest::Compress;
 using rgui::pdftest::PagePdf;
 using rgui::pdftest::Stream;
@@ -242,49 +240,4 @@ RGUI_TEST("pdf.colorspaces") {
     CHECK(!Space({"[/Separation /X /DeviceRGB 6 0 R]", "<< /FunctionType 9 >>"}, &reason) && reason == "colorspace:Separation");
     CHECK(!Space({"/Nameless"}, &reason) && reason == "colorspace:Nameless");
     CHECK(!Space({"42"}, &reason) && reason == "colorspace:?");
-}
-
-// Every way PixelRows has against the space's own colours, at every depth, with and without a /Decode.
-RGUI_TEST("pdf.pixel_rows") {
-    const std::vector<std::vector<std::string>> spaces = {
-        {"/DeviceGray"}, {"/DeviceRGB"}, {"/DeviceCMYK"}, {"[/Indexed /DeviceRGB 255 6 0 R]", Stream([] {
-             std::string table;
-             for (int i = 0; i < 768; i++) table += static_cast<char>(i * 7);
-             return table;
-         }())},
-        {"[/Lab << /WhitePoint [1 1 1] >>]"},
-        {"[/DeviceN [/A /B] /DeviceRGB 6 0 R]", Stream("{ 2 copy mul }", " /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]")}};
-    uint32_t state = 12345;
-    for (const auto& bodies : spaces) {
-        const auto space = Space(bodies);
-        const size_t components = static_cast<size_t>(space->Components());
-        for (const int bits : {1, 2, 4, 8, 16}) {
-            for (const bool inverted : {false, true}) {
-                std::vector<double> decode(2 * components);
-                space->DefaultDecode(bits, decode.data());
-                for (size_t i = 0; inverted && i < components; i++) std::swap(decode[2 * i], decode[2 * i + 1]);
-                constexpr size_t kPixels = 53;
-                std::vector<uint8_t> packed((kPixels * components * static_cast<size_t>(bits) + 7) / 8 + 1);
-                for (uint8_t& byte : packed) byte = static_cast<uint8_t>((state = state * 1103515245 + 12345) >> 16);
-                std::vector<uint32_t> got(kPixels);
-                PixelRows rows(space, bits, inverted ? decode.data() : nullptr);
-                rows.Row(packed.data(), kPixels, got.data());
-                int most = 0;
-                for (size_t i = 0; i < kPixels; i++) {
-                    double c[4];
-                    for (size_t j = 0; j < components; j++) {
-                        uint32_t code = 0;
-                        for (size_t bit = 0; bit < static_cast<size_t>(bits); bit++) {
-                            const size_t at = (i * components + j) * static_cast<size_t>(bits) + bit;
-                            code = code << 1 | (packed[at >> 3] >> (7 - (at & 7)) & 1u);
-                        }
-                        c[j] = decode[2 * j] + code * (decode[2 * j + 1] - decode[2 * j]) / ((1u << bits) - 1);
-                    }
-                    if (bits == 16 && space->Kind() == ColorSpace::Family::Indexed) continue;  // no such image
-                    most = std::max(most, Distance(space->Rgb(c), got[i]));
-                }
-                CHECK(most <= (bits == 16 ? 3 : 1));
-            }
-        }
-    }
 }

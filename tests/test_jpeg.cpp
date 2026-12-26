@@ -34,8 +34,10 @@ namespace {
 
 namespace fs = std::filesystem;
 using rgui::pdf::DecodeJpeg;
-using rgui::pdf::DecodeJpegGray;
+using rgui::pdf::JpegColors;
 using rgui::pdf::JpegInfo;
+using rgui::pdf::JpegUse;
+using rgui::pdf::OpenJpeg;
 using rgui::pdf::ReadJpegInfo;
 
 fs::path DataPath(const char* relative) {
@@ -185,13 +187,6 @@ RGUI_TEST("jpeg.unsupported_rejected") {
     CHECK_EQ(info.width, 16384);
     CHECK_EQ(Reason(forged), std::string("jpeg-truncated"));
 
-    // A soft mask must be one component.
-    int width = 0;
-    int height = 0;
-    std::vector<uint8_t> gray;
-    CHECK(!DecodeJpegGray(photo.data(), photo.size(), width, height, gray, &reason));
-    CHECK_EQ(reason, std::string("jpeg-not-gray"));
-
     // Not a JPEG at all.
     const uint8_t png[] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     CHECK(!ReadJpegInfo(png, sizeof(png), info, &reason));
@@ -246,24 +241,62 @@ RGUI_TEST("jpeg.progressive_matches_sequential") {
     }
 }
 
-RGUI_TEST("jpeg.gray_plane") {
-    for (const char* file : {"data/jpeg/gray.jpg", "data/jpeg/gray-progressive.jpg"}) {
+RGUI_TEST("jpeg.samples") {
+    // The rows of samples that a PDF's colour spaces take, against the pixels of the whole decoder: gray and
+    // RGB as they are, inks as the file stores them, whatever the Adobe marker says of them.
+    for (const char* file : {"data/jpeg/gray.jpg", "data/jpeg/gray-progressive.jpg", "data/jpeg/444.jpg", "data/jpeg/cmyk.jpg", "data/jpeg/ycck.jpg"}) {
         const std::vector<uint8_t> jpeg = Load(file);
-        int width = 0;
-        int height = 0;
-        std::vector<uint8_t> gray;
         std::string reason;
-        CHECK(DecodeJpegGray(jpeg.data(), jpeg.size(), width, height, gray, &reason));
-        CHECK_EQ(width, 157);
-        CHECK_EQ(height, 113);
         rgui::gfx::Image image;
         CHECK(DecodeJpeg(jpeg.data(), jpeg.size(), image, &reason));
-        CHECK_EQ(gray.size(), image.pixels.size());
-        bool same = gray.size() == image.pixels.size();
-        for (size_t i = 0; same && i < gray.size(); i++) {
-            same = image.pixels[i] == (0xFF000000u | uint32_t(gray[i]) * 0x010101u);
+        rgui::pdf::PageWork work;
+        const auto rows = OpenJpeg(jpeg.data(), jpeg.size(), JpegUse{JpegColors::Samples, 0, -1}, work, &reason);
+        CHECK(rows != nullptr);
+        if (!rows) continue;
+        CHECK(!rows->pixels && rows->bits == 8);
+        CHECK(rows->width == image.width && rows->height == image.height);
+        const size_t count = static_cast<size_t>(rows->components);
+        bool same = true;
+        for (int y = 0; y < image.height && same; y++) {
+            const uint8_t* const row = rows->Next();
+            CHECK(row != nullptr);
+            if (!row) break;
+            for (size_t x = 0; x < static_cast<size_t>(image.width); x++) {
+                const uint8_t* const s = row + x * count;
+                const auto times = [&](int i) { return static_cast<uint8_t>(rgui::gfx::Mul255(s[i], s[3])); };
+                const uint32_t pixel = count == 1   ? rgui::gfx::PackArgb(255, s[0], s[0], s[0])
+                                       : count == 3 ? rgui::gfx::PackArgb(255, s[0], s[1], s[2])
+                                                    : rgui::gfx::PackArgb(255, times(0), times(1), times(2));
+                same = same && pixel == image.pixels[static_cast<size_t>(y) * static_cast<size_t>(image.width) + x];
+            }
         }
         CHECK(same);
+        CHECK(rows->Next() == nullptr && !rows->damaged);
+    }
+}
+
+RGUI_TEST("jpeg.damaged_rows") {
+    // A file cut in the middle gives the rows before the cut; one whose scans refine the whole picture
+    // gives all rows, made of the scans there are.
+    for (const char* file : {"data/jpeg/420-restart-rows.jpg", "data/jpeg/420-jpegtran-progressive.jpg"}) {
+        const std::vector<uint8_t> jpeg = Load(file);
+        rgui::gfx::Image whole;
+        CHECK(DecodeJpeg(jpeg.data(), jpeg.size(), whole, nullptr));
+        rgui::pdf::PageWork work;
+        const auto rows = OpenJpeg(jpeg.data(), jpeg.size() * 2 / 3, {}, work, nullptr);
+        CHECK(rows != nullptr);
+        if (!rows) continue;
+        std::vector<uint32_t> row(static_cast<size_t>(whole.width));
+        int count = 0;
+        size_t equal = 0;
+        while (rows->NextPixels(row.data())) {
+            const uint32_t* const right = whole.pixels.data() + static_cast<size_t>(count++) * row.size();
+            for (size_t x = 0; x < row.size(); x++) equal += row[x] == right[x];
+        }
+        CHECK(rows->damaged);
+        const bool progressive = std::strstr(file, "progressive") != nullptr;
+        CHECK(progressive ? count == whole.height : count > whole.height / 4 && count < whole.height);
+        CHECK(progressive || equal == static_cast<size_t>(count) * row.size());
     }
 }
 
@@ -392,13 +425,6 @@ RGUI_TEST("jpeg.djpeg") {
         for (int c = 0; c < 3; c++) {
             mad[c] = static_cast<double>(sum[c]) / static_cast<double>(pixels);
             CHECK(mad[c] <= 1.5);
-        }
-        if (pnm.channels == 1) {
-            int width = 0;
-            int height = 0;
-            std::vector<uint8_t> gray;
-            CHECK(DecodeJpegGray(jpeg.data(), jpeg.size(), width, height, gray, &reason));
-            CHECK(gray == pnm.samples);
         }
         std::printf("jpeg.djpeg %-38s %4dx%-4d MAD R %.4f G %.4f B %.4f (/255), max %d, decode %.2f ms\n",
                     name.c_str(), image.width, image.height, mad[0], mad[1], mad[2], worst, best);

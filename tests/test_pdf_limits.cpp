@@ -433,7 +433,7 @@ RGUI_TEST("pdf.limits_images") {
                               1200, stats, ms, environment);
     Print("4096^2 image drawn at 600 px", stats, ms);
     CHECK(stats.unknown.empty());
-    CHECK_EQ(stats.decoded, uint64_t(8) * 4096 * 4096);
+    CHECK(stats.decoded >= 4096 * 4096 && stats.decoded < uint64_t(8) * 4096 * 4096);
     CHECK_EQ(images.Count(), size_t(1));
     CHECK(images.Bytes() <= 1024 * 1024 * 4 + 4096);  // level 2: 1024^2, not 4096^2 x 4 bytes
     CHECK((page.pixels[600 * 1200 + 600] & 0xFF) == 0x80);
@@ -449,24 +449,24 @@ RGUI_TEST("pdf.limits_images") {
     CHECK(second.pixels == page.pixels);
     std::printf("again: %.1f ms\n", ms);
 
-    // Nine distinct images of 2^27 units each: eight fit the page's 2^30.
+    // 17 distinct images of 2^26 units each, three for a byte inflated and one for a pixel made: 16 fit the page's 2^30.
     std::string content, resources = "<< /XObject <<";
     std::vector<std::string> objects;
-    for (int i = 0; i < 9; i++) {
-        content += "q 10 0 0 10 " + std::to_string(i * 10) + " 0 cm /I" + std::to_string(i) + " Do Q\n";
+    for (int i = 0; i < 17; i++) {
+        content += "q 10 0 0 10 " + std::to_string(i * 5) + " 0 cm /I" + std::to_string(i) + " Do Q\n";
         resources += " /I" + std::to_string(i) + " " + std::to_string(5 + i) + " 0 R";
         objects.push_back(GrayImage(4096, 10 + i));
     }
     resources += " >> >>";
     RenderStats many;
     Render(PagePdf(content, resources, 100, 100, objects), 1200, many, ms, environment);
-    Print("nine 4096^2 images", many, ms);
+    Print("17 4096^2 images", many, ms);
     CHECK(Has(many, "budget"));
     CHECK(many.decoded <= RenderLimits::kDecode);
-    CHECK_EQ(many.images, uint32_t(8));
+    CHECK_EQ(many.images, uint32_t(16));
     CHECK(ms < 10000 * kSlow);
 
-    // DecodeImage itself: not begun when the page cannot pay for it.
+    // DecodeImage itself: every row is paid for, and nothing comes of an image that is not paid whole.
     const auto file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100, {GrayImage(64, 1)}), nullptr);
     CHECK(file != nullptr);
     if (file) {
@@ -479,13 +479,14 @@ RGUI_TEST("pdf.limits_images") {
         CHECK_EQ(reason, std::string("budget"));
         CHECK(work.stop == rgui::pdf::PageWork::Stop::Decode && out.pixels.empty());
         rgui::pdf::PageWork enough;
-        enough.decode = 8 * 64 * 64;
+        enough.decode = 4 * 64 * 64;
         CHECK(rgui::pdf::DecodeImage(*file, source, out, &reason, 3, enough));
         CHECK_EQ(enough.decode, uint64_t(0));
         CHECK(out.width == 8 && out.height == 8 && (out.pixels[0] & 0xFF) == 1);
     }
 
-    // A JPEG soft mask whose header claims 8192 x 8192 fails on its size, before decoding.
+    // A JPEG soft mask whose header claims 8192 x 8192, more blocks than its data can code, is refused before
+    // room is made for them; the image is drawn without it.
     std::string gray;
     CHECK(RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(std::string(rgui::test::SourceDir()) + "/tests/data/jpeg/gray.jpg"), 1u << 20, gray));
     for (size_t i = 2; i + 9 < gray.size(); i++) {
@@ -502,7 +503,8 @@ RGUI_TEST("pdf.limits_images") {
                     Stream(gray, " /Type /XObject /Subtype /Image /Width 8192 /Height 8192 /ColorSpace /DeviceGray "
                                  "/BitsPerComponent 8 /Filter /DCTDecode")}),
            100, masked, ms, environment);
-    CHECK(Has(masked, "image:size"));
+    CHECK(Has(masked, "image:smask"));
+    CHECK_EQ(masked.images, uint32_t(1));
 }
 
 // A JPEG drawn small is decoded at 1/2, 1/4 or 1/8 of its size: the mean of each square.

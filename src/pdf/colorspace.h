@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Colour spaces (ISO 32000-1 section 8.6), and the rows of images in them as pixels.
+// Colour spaces (ISO 32000-1 section 8.6). Rows of images in them become pixels in pdf/pixel_rows.h.
 //
 // - DeviceGray, DeviceRGB, and CalGray and CalRGB read as them.
 // - DeviceCMYK as the colours that inks have on paper (gfx/kernels.h, cmyk_to_bgra).
@@ -63,43 +63,6 @@ private:
     std::vector<uint32_t> palette_;             // Indexed
     std::shared_ptr<const ColorSpace> base_;
     std::shared_ptr<const PdfFunction> tint_;
-};
-
-// Turns the packed rows of an image into opaque pixels.
-class PixelRows {
-public:
-    // Samples of `bits` (1, 2, 4, 8 or 16), `decode` a pair a component, nullptr for the default one.
-    // `space` is no Pattern.
-    PixelRows(std::shared_ptr<const ColorSpace> space, int bits, const double* decode);
-
-    // The `pixels` pixels of `packed`, samples most significant bit first.
-    void Row(const uint8_t* packed, size_t pixels, uint32_t* out);
-    // Units of PageWork::Decode that a pixel takes at most.
-    uint32_t Cost() const;
-
-private:
-    enum class Way : uint8_t { Table, Rgb, Cmyk, Any };
-
-    void Unpack(const uint8_t* packed, size_t samples);
-    uint32_t Color(const uint8_t* codes);
-
-    // The last colours met by the hash of their codes, for spaces that take long.
-    struct Known {
-        uint64_t codes = ~uint64_t(0);
-        uint32_t pixel = 0;
-    };
-    static constexpr size_t kKnown = 1024;
-
-    std::shared_ptr<const ColorSpace> space_;
-    size_t components_;
-    int bits_;
-    Way way_ = Way::Any;
-    bool plain_ = false;               // codes are the bytes the kernels take
-    std::vector<double> decode_;       // a pair a component
-    std::vector<uint32_t> table_;      // Table: the pixel of each code
-    std::vector<uint8_t> bytes_;       // Rgb, Cmyk: the byte of each code, a table a component
-    std::vector<uint8_t> codes_;       // a row unpacked
-    std::vector<Known> known_;
 };
 
 } // namespace rgui::pdf

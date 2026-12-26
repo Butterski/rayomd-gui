@@ -10,7 +10,6 @@
 #include "pdf/numeric.h"
 
 #include <algorithm>
-#include <cstring>
 
 namespace rgui::pdf {
 namespace {
@@ -243,104 +242,6 @@ uint32_t ColorSpace::Cost() const {
         case Family::Tint: return tint_->Cost() + base_->Cost();
         default: return 4;
     }
-}
-
-PixelRows::PixelRows(std::shared_ptr<const ColorSpace> space, int bits, const double* decode)
-    : space_(std::move(space)), components_(static_cast<size_t>(space_->Components())), bits_(bits), decode_(2 * components_) {
-    using Family = ColorSpace::Family;
-    std::vector<double> usual(2 * components_);
-    space_->DefaultDecode(bits, usual.data());
-    decode_ = decode ? std::vector<double>(decode, decode + 2 * components_) : usual;
-    // Of 16 bits the upper 8 are read: a step of them is a step of a pixel's.
-    const size_t count = size_t(1) << std::min(bits, 8);
-    const double most = static_cast<double>(count - 1);
-    const auto value = [&](size_t component, size_t code) {
-        const double* const pair = &decode_[2 * component];
-        return pair[0] + static_cast<double>(code) * (pair[1] - pair[0]) / most;
-    };
-    if (components_ == 1) {
-        way_ = Way::Table;
-        table_.resize(count);
-        for (size_t code = 0; code < count; code++) {
-            const double v = value(0, code);
-            table_[code] = space_->Rgb(&v);
-        }
-    } else if (space_->Kind() == Family::Rgb || space_->Kind() == Family::Cmyk) {
-        way_ = space_->Kind() == Family::Rgb ? Way::Rgb : Way::Cmyk;
-        plain_ = bits >= 8 && decode_ == usual;
-        bytes_.resize(plain_ ? 0 : components_ * count);
-        for (size_t i = 0; i < bytes_.size(); i++) bytes_[i] = ToByte(value(i / count, i % count));
-    } else {
-        known_.resize(components_ <= sizeof(Known::codes) ? kKnown : 0);
-    }
-}
-
-uint32_t PixelRows::Cost() const {
-    return way_ == Way::Any ? space_->Cost() + 4 * static_cast<uint32_t>(components_) : 4;
-}
-
-// The row's samples as bytes, 16-bit ones as their upper half.
-void PixelRows::Unpack(const uint8_t* packed, size_t samples) {
-    codes_.resize(samples);
-    if (bits_ == 16) {
-        for (size_t i = 0; i < samples; i++) codes_[i] = packed[2 * i];
-        return;
-    }
-    const unsigned bits = static_cast<unsigned>(bits_), mask = (1u << bits) - 1;
-    for (size_t i = 0; i < samples; i++) {
-        const size_t bit = i * bits;
-        codes_[i] = static_cast<uint8_t>(packed[bit >> 3] >> (8 - bits - (bit & 7)) & mask);
-    }
-}
-
-// A colour that no kernel knows, or the one kept since its codes were last seen.
-uint32_t PixelRows::Color(const uint8_t* codes) {
-    Known* known = nullptr;
-    uint64_t key = 0;
-    if (!known_.empty()) {
-        std::memcpy(&key, codes, components_);
-        // Fewer than eight bytes never have the codes an empty entry has; of eight, all full.
-        known = &known_[key * 0x9E3779B97F4A7C15ull >> 54];
-        if (known->codes == key && key != ~uint64_t(0)) return known->pixel;
-    }
-    const double most = static_cast<double>((1 << std::min(bits_, 8)) - 1);
-    double c[ColorSpace::kMaxComponents];
-    for (size_t j = 0; j < components_; j++) c[j] = decode_[2 * j] + codes[j] * (decode_[2 * j + 1] - decode_[2 * j]) / most;
-    const uint32_t pixel = space_->Rgb(c);
-    if (known) *known = {key, pixel};
-    return pixel;
-}
-
-void PixelRows::Row(const uint8_t* packed, size_t pixels, uint32_t* out) {
-    const uint8_t* codes = packed;
-    if (way_ == Way::Table && bits_ == 1) {
-        const uint32_t colors[2] = {table_[0], table_[1]};
-        for (size_t i = 0; i < pixels; i++) out[i] = colors[packed[i >> 3] >> (7 - (i & 7)) & 1];
-        return;
-    }
-    if (bits_ != 8) {
-        Unpack(packed, pixels * components_);
-        codes = codes_.data();
-    }
-    if (way_ == Way::Table) {
-        for (size_t i = 0; i < pixels; i++) out[i] = table_[codes[i]];
-        return;
-    }
-    if (way_ == Way::Any) {
-        for (size_t i = 0; i < pixels; i++) out[i] = Color(codes + i * components_);
-        return;
-    }
-    if (!plain_) {
-        const size_t count = bytes_.size() / components_;
-        codes_.resize(pixels * components_);
-        for (size_t component = 0; component < components_; component++) {
-            const uint8_t* const bytes = &bytes_[component * count];
-            for (size_t i = component; i < codes_.size(); i += components_) codes_[i] = bytes[codes[i]];
-        }
-        codes = codes_.data();
-    }
-    const gfx::Kernels& kernels = gfx::ActiveKernels();
-    (way_ == Way::Rgb ? kernels.rgbToBgra : kernels.cmykToBgra)(codes, out, pixels);
 }
 
 } // namespace rgui::pdf

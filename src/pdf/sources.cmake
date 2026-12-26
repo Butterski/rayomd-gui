@@ -18,11 +18,13 @@ list(APPEND RGUI_CORE_SOURCES
     pdf/interpreter.cpp
     pdf/interpreter_xobject.cpp
     pdf/jpeg.cpp
+    pdf/pixel_rows.cpp
     pdf/reader.cpp
     pdf/renderer.cpp
+    pdf/stream_rows.cpp
     pdf/syntax.cpp)
 
-# Read once a page or a font; their loops are the kernels'.
+# Read once a page, a font or an image; their loops are the kernels'.
 list(APPEND RGUI_SMALL_SOURCES
     pdf/cmap.cpp
     pdf/encodings.cpp
@@ -31,4 +33,6 @@ list(APPEND RGUI_SMALL_SOURCES
     pdf/font_type1.cpp
     pdf/font_type3.cpp
     pdf/fonts.cpp
-    pdf/function.cpp)
+    pdf/function.cpp
+    pdf/images.cpp
+    pdf/stream_rows.cpp)

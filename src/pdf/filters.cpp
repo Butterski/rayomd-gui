@@ -2,6 +2,7 @@
 #include "pdf/filters.h"
 
 #include "core/pdf_read/filters.h"
+#include "gfx/kernels.h"
 
 #include <algorithm>
 #include <limits>
@@ -45,39 +46,14 @@ Filters::Params ReadParams(const PdfFile& file, const PdfValue& parms) {
     return out;
 }
 
-// Undoes TIFF's predictor (2), each sample the difference to the one before it in its row; the
-// engine leaves it to images. False for a shape no image has.
+// Undoes TIFF's predictor, which the engine leaves to images. False for a shape no image has.
 bool UndoTiffPredictor(const Filters::Params& params, std::string& data) {
-    const int bits = params.bitsPerComponent;
-    if (params.colors < 1 || params.colors > 32 || params.columns < 1 ||
-        (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16)) {
-        return false;
-    }
-    const size_t colors = static_cast<size_t>(params.colors), columns = static_cast<size_t>(params.columns);
-    const size_t samples = colors * columns, rowBytes = (samples * static_cast<size_t>(bits) + 7) / 8;
+    if (params.colors < 1 || params.colors > 32 || params.columns < 1 || params.bitsPerComponent < 1 || params.bitsPerComponent > 16) return false;
+    const size_t samples = static_cast<size_t>(params.colors) * static_cast<size_t>(params.columns);
+    const size_t rowBytes = (samples * static_cast<size_t>(params.bitsPerComponent) + 7) / 8;
     uint8_t* const bytes = reinterpret_cast<uint8_t*>(&data[0]);
     for (size_t start = 0; start < data.size(); start += rowBytes) {
-        uint8_t* const row = bytes + start;
-        const size_t size = std::min(rowBytes, data.size() - start);
-        if (bits == 8) {
-            for (size_t i = colors; i < size; i++) row[i] = static_cast<uint8_t>(row[i] + row[i - colors]);
-        } else if (bits == 16) {
-            for (size_t i = 2 * colors; i + 1 < size; i += 2) {
-                const size_t left = i - 2 * colors;
-                const unsigned sum = ((row[i] + row[left]) << 8) + row[i + 1] + row[left + 1];
-                row[i] = static_cast<uint8_t>(sum >> 8);
-                row[i + 1] = static_cast<uint8_t>(sum);
-            }
-        } else {
-            const unsigned depth = static_cast<unsigned>(bits), mask = (1u << depth) - 1;
-            const auto shift = [&](size_t i) { return 8 - depth - static_cast<unsigned>(i * depth & 7); };
-            for (size_t i = colors; i < std::min(samples, size * 8 / depth); i++) {
-                const unsigned left = row[(i - colors) * depth >> 3] >> shift(i - colors);
-                uint8_t& byte = row[i * depth >> 3];
-                const unsigned sum = ((byte >> shift(i)) + left) & mask;
-                byte = static_cast<uint8_t>((byte & ~(mask << shift(i))) | sum << shift(i));
-            }
-        }
+        if (!UndoTiffRow(bytes + start, std::min(rowBytes, data.size() - start), params.colors, params.bitsPerComponent)) return false;
     }
     return true;
 }
@@ -97,7 +73,7 @@ bool Undo(Filters::Kind kind, Filters::Params params, std::string_view in, size_
 
 // `filters`, a name or an array of names, over the data `out` holds.
 bool UndoAll(const PdfFile& file, const PdfValue& filters, const PdfValue& parms, size_t limit, PageWork& work,
-             DecodedStream& out, std::string* reason) {
+             DecodedStream& out, std::string* reason, bool leaveFlate) {
     const bool list = filters.IsArray();
     const size_t count = list ? filters.Array().size() : filters.IsNull() ? 0 : 1;
     if (count > kMaxFilters) return Fail(reason, "filter:chain");
@@ -112,6 +88,11 @@ bool UndoAll(const PdfFile& file, const PdfValue& filters, const PdfValue& parms
             return i + 1 == count || Fail(reason, "filter:chain");
         }
         const Filters::Kind kind = Filters::KindOf(name);
+        if (leaveFlate && kind == Filters::Kind::Flate && i + 1 == count) {
+            out.codec = ImageCodec::Flate;
+            out.parms = own;
+            return true;
+        }
         if (kind == Filters::Kind::Unknown || kind == Filters::Kind::Crypt) {
             return Fail(reason, "filter:" + std::string(name.empty() ? std::string_view("?") : name));
         }
@@ -127,24 +108,50 @@ bool UndoAll(const PdfFile& file, const PdfValue& filters, const PdfValue& parms
 } // namespace
 
 bool DecodeStream(const PdfFile& file, const PdfValue& stream, size_t limit, PageWork& work, DecodedStream& out,
-                  std::string* reason) {
+                  std::string* reason, bool leaveFlate) {
     out = DecodedStream();
     PdfRawStream raw;
     if (!file.RawStream(stream, raw)) return Fail(reason, "stream");
     static const PdfValue kNone{};
     out.data.bytes = raw.data;
-    return UndoAll(file, raw.filter ? *raw.filter : kNone, raw.decodeParms ? *raw.decodeParms : kNone, limit, work, out, reason);
+    return UndoAll(file, raw.filter ? *raw.filter : kNone, raw.decodeParms ? *raw.decodeParms : kNone, limit, work, out, reason, leaveFlate);
 }
 
 bool DecodeInline(const PdfFile& file, const PdfValue& dict, std::string_view data, size_t limit, PageWork& work,
-                  DecodedStream& out, std::string* reason) {
+                  DecodedStream& out, std::string* reason, bool leaveFlate) {
     const auto either = [&](std::string_view full, std::string_view brief) -> const PdfValue& {
         const PdfValue& value = file.Get(dict, full);
         return value.IsNull() ? file.Get(dict, brief) : value;
     };
     out = DecodedStream();
     out.data.bytes = data;
-    return UndoAll(file, either("Filter", "F"), either("DecodeParms", "DP"), limit, work, out, reason);
+    return UndoAll(file, either("Filter", "F"), either("DecodeParms", "DP"), limit, work, out, reason, leaveFlate);
+}
+
+bool UndoTiffRow(uint8_t* row, size_t size, int colors, int bits) {
+    if (colors < 1 || colors > 32) return false;
+    const size_t left = static_cast<size_t>(colors);
+    if (bits == 8) {
+        gfx::ActiveKernels().image.addLeft(row, size, left);
+    } else if (bits == 16) {
+        for (size_t i = 2 * left; i + 1 < size; i += 2) {
+            const unsigned sum = ((row[i] + row[i - 2 * left]) << 8) + row[i + 1] + row[i + 1 - 2 * left];
+            row[i] = static_cast<uint8_t>(sum >> 8);
+            row[i + 1] = static_cast<uint8_t>(sum);
+        }
+    } else if (bits == 1 || bits == 2 || bits == 4) {
+        const unsigned depth = static_cast<unsigned>(bits), mask = (1u << depth) - 1;
+        const auto shift = [&](size_t i) { return 8 - depth - static_cast<unsigned>(i * depth & 7); };
+        for (size_t i = left; i < size * 8 / depth; i++) {
+            const unsigned before = row[(i - left) * depth >> 3] >> shift(i - left);
+            uint8_t& byte = row[i * depth >> 3];
+            const unsigned sum = ((byte >> shift(i)) + before) & mask;
+            byte = static_cast<uint8_t>((byte & ~(mask << shift(i))) | sum << shift(i));
+        }
+    } else {
+        return false;
+    }
+    return true;
 }
 
 bool StreamCache::Load(const PdfFile& file, const PdfValue& entry, PageWork& work, PdfData& out, std::string* reason) {

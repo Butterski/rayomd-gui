@@ -18,6 +18,7 @@ int FuzzPdf(const uint8_t* data, size_t size);
 int FuzzJpeg(const uint8_t* data, size_t size);
 int FuzzColor(const uint8_t* data, size_t size);
 int FuzzPdfFont(const uint8_t* data, size_t size);
+int FuzzImage(const uint8_t* data, size_t size);
 int FuzzFont(const uint8_t* data, size_t size);
 int FuzzTheme(const uint8_t* data, size_t size);
 int FuzzFontconf(const uint8_t* data, size_t size);

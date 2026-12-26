@@ -7,9 +7,11 @@
 #include "pdf/colorspace.h"
 #include "pdf/filters.h"
 #include "pdf/function.h"
+#include "pdf/pixel_rows.h"
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 
 namespace rgui::fuzz {
 
@@ -55,7 +57,8 @@ int FuzzColor(const uint8_t* data, size_t size) {
     for (const int bits : {1, 2, 4, 8, 16}) {
         uint32_t pixels[kPixels];
         pdf::PixelRows rows(space, bits, nullptr);
-        rows.Row(reinterpret_cast<const uint8_t*>(samples.data()), kPixels, pixels);
+        work = fresh();
+        if (!rows.Row(reinterpret_cast<const uint8_t*>(samples.data()), kPixels, pixels, work)) continue;
         for (const uint32_t pixel : pixels) {
             if (pixel >> 24 != 255) Fail("a pixel that is not opaque");
         }
