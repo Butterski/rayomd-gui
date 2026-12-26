@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "app/pageeditor.h"
-#include "app/pagemarkdown.h"
 
 #include "ui/markdownedit.h"
 
@@ -244,7 +243,7 @@ void PageEditor::Join(const Paragraph& first, const Paragraph& second) {
     }
     // Nor may the first begin a link that a picture's brackets end, or both be the words of a listing beside them.
     const bool captioned = first.caption == Caption::None && IsCaption(head + tail) && (BesideCode(second) || (!IsCaption(TrimmedEnd(head)) && BesideCode(first)));
-    if (!first.code && (marks || captioned || (head.find('[') != std::string::npos && tail.find("![") != std::string::npos) || (Blocks(first, head + tail) && !Blocks(first, head)) || Reading(first, lead + head + tail + rest) != Plain(Shown(lead + AsRead(head), first.Place()) + Shown(AsRead(tail) + rest, second.Place())))) {
+    if (!first.code && (marks || captioned || (role == doc::Role::Heading && ClosesHeading(head + tail)) || (head.find('[') != std::string::npos && tail.find("![") != std::string::npos) || (Blocks(first, head + tail) && !Blocks(first, head)) || Reading(first, lead + head + tail + rest) != Plain(Shown(lead + AsRead(head), first.Place()) + Shown(AsRead(tail) + rest, second.Place())))) {
         size_t caret = 0;
         Paragraph both = first;
         both.followed = second.followed;
@@ -310,7 +309,7 @@ void PageEditor::EraseNow(bool forward, bool word) {
         // The page has one of the spaces side by side: the one before the caret goes.
         const size_t at = editor_.Caret(), size = editor_.Buffer().Size();
         const auto blank = [&](size_t i) { return i < size && Blank(editor_.Buffer().At(i)); };
-        if (at > p.begin + 1 && at <= LineEnd(p.end) && blank(at - 1) && (blank(at - 2) || blank(at)) && !AllBlank(Copy(LineStart(at), at))) {
+        if (at > p.begin + 1 && at <= LineEnd(p.end) && blank(at - 1) && (blank(at - 2) || blank(at)) && Copy(LineStart(at), at).find_first_not_of(" \t>") != std::string::npos) {
             Apply({{at - 1, 1, ""}}, at - 1);
             return;
         }

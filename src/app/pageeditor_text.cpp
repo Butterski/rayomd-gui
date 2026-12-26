@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "app/pageeditor.h"
-#include "app/pagemarkdown.h"
 
 #include "core/dialect.h"
 #include "core/inline_trace.h"
@@ -16,6 +15,8 @@
 
 namespace rgui {
 
+using doc::kNone;
+using doc::kNoSource;
 using namespace pagemarkdown;
 
 // ---- what Markdown shows ------------------------------------------------------------------------------------
@@ -218,7 +219,7 @@ std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpa
             switch (text[at]) {
             case '(': if (part && at > 0 && text[at - 1] == ']') return "&#40;";
                 return at == 0 && k > 0 && IsReference(spans[k - 1]) ? "&#40;" : at == 0 && k > 0 && spans[k - 1].raw && spans[k - 1].text.compare(0, 2, "[^") == 0 ? "&#40;" : "";   // no link's target
-            case '!': return at + 1 == text.size() && k + 1 < spans.size() && IsNoteLink(spans[k + 1]) ? "\\!" : "";   // nor is the note embedded
+            case '!': return at + 1 == text.size() && k + 1 < spans.size() && IsNoteLink(spans[k + 1]) ? "&#33;" : "";   // nor is the note embedded, for which a backslash is no help
             case '[': return before || caption == Caption::Figure ? "\\[" : "";   // the link a reference becomes would begin there
             case ']':
                 if (caption == Caption::Figure && (at + 1 == text.size() || text[at + 1] == '(')) return kBracket;
@@ -642,7 +643,8 @@ bool PageEditor::Rewritten(const Paragraph& p, uint32_t from, uint32_t to, const
 bool PageEditor::KeepsComments(const Paragraph& p, uint32_t from, uint32_t to, const Rewrite& out) const {
     const std::string had = Copy(out.begin, out.end);
     // Nor does an embedded note or a formula go that has no place on the page.
-    if (from == to && ((obsidian_ && had.find("![[") != std::string::npos && out.text.find("[[") == std::string::npos) ||
+    const size_t note = obsidian_ ? had.find("[[") : std::string::npos;
+    if (from == to && ((note != std::string::npos && DialectMarks(had)[note] != 0 && out.text.find("[[") == std::string::npos) ||
                        (had.find("$$") != std::string::npos && out.text.find('$') == std::string::npos))) return false;
     for (size_t at = had.find("<!--"); at != std::string::npos; at = had.find("<!--", at + 1)) {
         const size_t end = had.find("-->", at);

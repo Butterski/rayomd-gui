@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "app/pageeditor.h"
-#include "app/pagemarkdown.h"
 
 #include "core/label.h"
 #include "core/markdown_parser.h"
@@ -12,6 +11,8 @@
 
 namespace rgui {
 
+using doc::kNone;
+using doc::kNoSource;
 using namespace pagemarkdown;
 
 void PageEditor::Type(std::string_view text) {
@@ -72,6 +73,8 @@ void PageEditor::Around(size_t at, size_t& begin, size_t& end) const {
     end = lineEnd;
 }
 
+namespace {
+
 // Whether `text` between `before` and `after` on a line of text is certain to show as it is and to leave the
 // rest as it was, without reading the line as Markdown.
 static bool Certain(std::string_view text, std::string_view before, std::string_view after) {
@@ -113,6 +116,8 @@ static bool CertainCode(std::string_view text, std::string_view before, std::str
     if (((first || last) && AllBlank(text)) || (first && after[0] == ' ') || (last && before.back() == ' ')) return false;
     return text[0] != '|' || before.back() != '\\';
 }
+
+} // namespace
 
 // The Markdown that shows `text` at `at`, in place of the `back` bytes before it. False when the page has to
 // show the text as it is now first.
@@ -555,7 +560,11 @@ void PageEditor::TypeNow(std::string_view text) {
         TypeBeside(here, doc::InlineMarkdown(span, doc::InlinePlace::Line, obsidian_));
         return;
     }
-    if (obsidian_ && Current() && Find(caret_, here) && InNoteName(at) && text.find_first_of("[]|`\\") != std::string_view::npos) return;   // no name
+    if (obsidian_ && Current() && Find(caret_, here) && InNoteName(at)) {
+        // Nothing that ends a name, or hides or marks a part of it.
+        const auto beside = [&](size_t i) { return i < editor_.Buffer().Size() && editor_.Buffer().At(i) == text[0]; };
+        if (text.find_first_of("[]|`\\") != std::string_view::npos || ((text[0] == '%' || text[0] == '=') && (beside(at) || beside(at - 1)))) return;
+    }
     if (Current() && caret_.Valid() && !Find(caret_, here)) return;   // its place is not known
     if (OpenCode() || (!Current() && !inCodeBlock_ && AtThing(at))) {
         Again(std::string(text), Event::Kind::Text);

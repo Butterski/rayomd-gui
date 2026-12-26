@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "app/pageeditor.h"
-#include "app/pagemarkdown.h"
 
 #include "ui/markdownedit.h"
 
@@ -10,6 +9,8 @@
 
 namespace rgui {
 
+using doc::kNone;
+using doc::kNoSource;
 using namespace pagemarkdown;
 
 // Where a paragraph ends with the marks that end a heading's line, or the line under it.

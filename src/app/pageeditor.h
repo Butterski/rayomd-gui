@@ -14,6 +14,7 @@
 // the text as it is now waits for it, in order.
 #pragma once
 
+#include "app/pagemarkdown.h"
 #include "doc/markdown.h"
 #include "doc/pagemap.h"
 #include "ui/texteditor.h"
@@ -29,7 +30,7 @@ namespace rgui {
 
 class PageEditor {
 public:
-    enum class Style : uint8_t { Bold, Italic, Underline, Strike, Code };
+    using Style = pagemarkdown::Style;
     enum class Block : uint8_t { Body, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Quote, Code, Bullets, Numbers, Tasks };
     // What the toolbar shows of the text at the caret, or of all the selected text.
     struct State {
@@ -51,7 +52,7 @@ public:
     bool Current() const { return map_ && revision_ == editor_.Revision(); }
     // What the text to be built needs at the caret so that the page has a place for it: an empty paragraph
     // or list item is no text of a Markdown document. ZERO WIDTH SPACE, which the page does not show.
-    static constexpr std::string_view kGhost = "\xE2\x80\x8B";
+    static constexpr std::string_view kGhost = pagemarkdown::kGhost;
     doc::Ghost GhostOf() const;
 
     // ---- the caret and the selection, on the page ----

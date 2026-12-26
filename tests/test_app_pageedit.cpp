@@ -412,6 +412,17 @@ RGUI_TEST("app.pageedit.spaces_erased") {
     CHECK_EQ(Rig("```\na\x01 b\n```").Type(" ").Press(Key::Backspace).Markdown(), "```\na b\n```");
 }
 
+// What a key would make of the text around it is written as text, and what shows nothing there stays.
+RGUI_TEST("app.pageedit.around_a_key") {
+    CHECK_EQ(Rig("![](x.jpg) a \x01*d* e<!-- b -->").Type("*").Markdown(), "![](x.jpg) a \\**d* e<!-- b -->");
+    CHECK_EQ(Rig("a \x01" "b $$ y $$ {#eq:e} c `d` e").Type("`").Markdown(), "a \\`b $$ y $$ {#eq:e} c `d` e");   // the sentence goes on
+    CHECK_EQ(Rig("a **b**  \n&gt;\x01*c* d").Type(">").Page(), "a b/>>|c d");   // no quote on a later line
+    CHECK_EQ(Rig("a **b**  \n\\#\x01*c* d").Type("*").Page(), "a b/#*|c d");
+    CHECK_EQ(Rig("# On\x01" "e {x}\n\nt").Press(Key::Enter).Markdown(), "# On\n\ne {x}\n\nt");   // no name
+    CHECK_EQ(Rig("# On\x01" "e {#sec:x}\n\nt").Press(Key::Enter).Markdown(), "# On {#sec:x}\n\ne\n\nt");
+    CHECK_EQ(Rig("*a* \x01 *b*").Type("`").Page(), "a `|b");
+}
+
 // What is only Obsidian's stays as it is written when its paragraph is written anew.
 RGUI_TEST("app.pageedit.note_links") {
     const auto entered = [](const std::string& markdown) { return Rig(markdown, true).Press(Key::Enter).Markdown(); };

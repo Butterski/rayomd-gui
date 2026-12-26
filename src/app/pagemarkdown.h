@@ -4,19 +4,22 @@
 // spans of a text on one line, with delimiters in pairs or only what of them shows nothing.
 #pragma once
 
-#include "app/pageeditor.h"
 #include "doc/markdown_inline.h"
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace rgui::pagemarkdown {
 
-using doc::kNoSource;
-using doc::kNone;
+// ZERO WIDTH SPACE, which gives a paragraph without text a place on the page (PageEditor::GhostOf).
+constexpr std::string_view kGhost = "\xE2\x80\x8B";
+
+// The styles a key gives to text.
+enum class Style : uint8_t { Bold, Italic, Underline, Strike, Code };
 
 // What keeps "@fig:rig" from being a reference, in a heading too, where the engine looks for them in the text it shows;
 // and "{#fig:rig}" from being a name.
@@ -153,8 +156,8 @@ inline bool EndsText(const std::string& line) { return StartsBlock(line + " ") |
 // rest of it stays in `gap`.
 std::vector<doc::InlineSpan> Hidden(std::string& gap, int& anchors);
 
-const char* Delimiter(PageEditor::Style style, bool close);
+const char* Delimiter(Style style, bool close);
 
-bool& Flag(doc::InlineSpan& span, PageEditor::Style style);
+bool& Flag(doc::InlineSpan& span, Style style);
 
 } // namespace rgui::pagemarkdown

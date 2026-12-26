@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "app/pageeditor.h"
-#include "app/pagemarkdown.h"
 
 #include "core/label.h"
 #include "core/markdown_parser.h"
@@ -12,6 +11,8 @@
 
 namespace rgui {
 
+using doc::kNone;
+using doc::kNoSource;
 using namespace pagemarkdown;
 
 // ---- the page and the editor ------------------------------------------------------------------------------

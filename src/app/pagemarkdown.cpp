@@ -19,8 +19,8 @@ std::string Plain(std::string_view text) {
     out.reserve(text.size());
     bool space = false;
     for (size_t i = 0; i < text.size(); i++) {
-        if (text.compare(i, PageEditor::kGhost.size(), PageEditor::kGhost) == 0) {
-            i += PageEditor::kGhost.size() - 1;
+        if (text.compare(i, kGhost.size(), kGhost) == 0) {
+            i += kGhost.size() - 1;
             continue;
         }
         if (text[i] == ' ' || text[i] == '\n' || text[i] == '\t') {
@@ -474,24 +474,24 @@ std::vector<doc::InlineSpan> Hidden(std::string& gap, int& anchors) {
     return hidden;
 }
 
-const char* Delimiter(PageEditor::Style style, bool close) {
+const char* Delimiter(Style style, bool close) {
     switch (style) {
-    case PageEditor::Style::Bold: return "**";
-    case PageEditor::Style::Italic: return "*";
-    case PageEditor::Style::Underline: return close ? "</u>" : "<u>";
-    case PageEditor::Style::Strike: return "~~";
-    case PageEditor::Style::Code: return "`";
+    case Style::Bold: return "**";
+    case Style::Italic: return "*";
+    case Style::Underline: return close ? "</u>" : "<u>";
+    case Style::Strike: return "~~";
+    case Style::Code: return "`";
     }
     return "";
 }
 
-bool& Flag(doc::InlineSpan& span, PageEditor::Style style) {
+bool& Flag(doc::InlineSpan& span, Style style) {
     switch (style) {
-    case PageEditor::Style::Bold: return span.bold;
-    case PageEditor::Style::Italic: return span.italic;
-    case PageEditor::Style::Underline: return span.underline;
-    case PageEditor::Style::Strike: return span.strike;
-    case PageEditor::Style::Code: break;
+    case Style::Bold: return span.bold;
+    case Style::Italic: return span.italic;
+    case Style::Underline: return span.underline;
+    case Style::Strike: return span.strike;
+    case Style::Code: break;
     }
     return span.code;
 }
