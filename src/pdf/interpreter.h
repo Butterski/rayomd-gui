@@ -126,8 +126,10 @@ public:
                 const gfx::Matrix& base, uint64_t maskLimit, const Band* band);
 
     bool Stopped() const { return halt_ == kStopped; }
-    // Stopped at a blend mode that the paper would change: the page is to be drawn again, as the isolated
-    // group it is (ISO 32000-1 section 11.4.7), with RunAsGroup.
+    // Whether `resources`, the page's, name a blend mode that the paper would change: then the page is to be
+    // drawn as the isolated group it is (ISO 32000-1 section 11.4.7), with RunAsGroup.
+    bool WantsGroup(const PdfValue& resources);
+    // Stopped at such a mode that WantsGroup did not find: the page is to be drawn again as a group.
     bool NeedsGroup() const { return needsGroup_; }
     void RunAsGroup(std::string_view content, const PdfValue& resources);
 
@@ -185,6 +187,15 @@ private:
     void Paint(bool close, bool fill, gfx::FillRule rule, bool stroke);
     void PathOperator(char op, const Operands& ops);
     void SetCurrent(double x, double y, bool start);
+    // The path under construction with all that belongs to it.
+    struct PathState {
+        gfx::Path path;
+        bool hasCurrent = false;
+        double curX = 0, curY = 0, startX = 0, startY = 0;
+        bool pendingClip = false;
+        gfx::FillRule clipRule = gfx::FillRule::NonZero;
+    };
+    void SwapPath(PathState& other);
 
     // ---- text
     static bool Upright(const Matrix& m);
@@ -223,12 +234,15 @@ private:
     RectI TextBox(std::string_view op, const Operands& ops);
     std::shared_ptr<const gfx::MaskPlane> PlaneOf(SoftMask* mask, const RectI& box, int depth);
     void MakePlane(const SoftMask& mask, gfx::MaskPlane& plane, const RectI& within, int depth);
-    bool NamesBlend(const PdfValue& resources, int depth);
+    uint32_t ModesOf(const PdfValue& resources, int depth);
+    uint32_t ModesIn(const PdfValue& resources, int depth);
     // A group while it is drawn.
     struct Group {
         bool begun = false;
         bool layered = false;
-        bool isolated = false;  // isolated_ around it
+        bool isolated = false;  // isolated_ and blind_ around it
+        bool blind = false;
+        uint32_t clips = 0;     // clipDepth_ around it
         gfx::BlendMode blend = gfx::BlendMode::Normal;
         uint8_t opacity = 255;
         std::shared_ptr<const gfx::MaskPlane> mask;
@@ -281,6 +295,7 @@ private:
     enum Halt : uint8_t { kRunning, kEffects, kStopped };
     Halt halt_ = kRunning;
     bool isolated_ = false;    // what is drawn on is a layer that began with nothing, or the page as a group
+    bool blind_ = false;       // it is such a layer though its group should see what is under it
     bool needsGroup_ = false;
     gfx::Path path_;
     bool hasCurrent_ = false;
@@ -300,7 +315,7 @@ private:
     struct Effects {
         std::map<PlaceKey, SoftMask> masks;
         uint64_t planeBytes = 0;  // of `masks`
-        std::unordered_map<const PdfValue*, bool> namesBlend;  // by resources
+        std::unordered_map<const PdfValue*, uint32_t> modes;  // ModesOf, by resources
     };
     std::unique_ptr<Effects> effects_;
     Effects& TheEffects() {

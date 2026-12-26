@@ -148,10 +148,12 @@ bool RenderRows(const PdfFile& file, int page, const PdfRect& box, int widthPx, 
         std::string_view content;
         std::string error;
         const bool read = file.PageContent(page, content, &error);
+        const PdfValue& resources = file.PageResources(page);
+        asGroup = asGroup || (read && interpreter.WantsGroup(resources));
         if (read && asGroup) {
-            interpreter.RunAsGroup(content, file.PageResources(page));
+            interpreter.RunAsGroup(content, resources);
         } else if (read) {
-            interpreter.Run(content, file.PageResources(page), 0);
+            interpreter.Run(content, resources, 0);
         } else {
             st.AddUnknown(error.empty() ? "contents" : error);
         }

@@ -149,7 +149,7 @@ private:
     // inks: what its components are times in MeshPoint::c, to be about levels. Else 0, and so for more inks
     // than MeshPoint holds, whose colours are mixed as they are seen.
     static double PartScale(const ShadingColors::Steps* steps, const ColorSpace& space) {
-        if (steps || space.Components() > 4) return 0;
+        if (steps || space.Components() > kMeshInks) return 0;
         return space.Kind() == ColorSpace::Family::Lab ? 1 : space.Kind() == ColorSpace::Family::Tint ? 255 : 0;
     }
 

@@ -318,7 +318,9 @@ void Interpreter::SetDash(const PdfValue& array, double phase) {
 
 void Interpreter::SetLineWidth(double w) { gs_.line.width = ToFloat(w < 0 ? -w : w); }
 
-void Interpreter::SetCap(int64_t v) { gs_.line.cap = v == 1 ? gfx::LineCap::Round : v == 2 ? gfx::LineCap::Square : gfx::LineCap::Butt; }
+void Interpreter::SetCap(int64_t v) {
+    gs_.line.cap = v == 1 ? gfx::LineCap::Round : v == 2 ? gfx::LineCap::Square : gfx::LineCap::Butt;
+}
 
 void Interpreter::SetJoin(int64_t v) {
     gs_.line.join = v == 1 ? gfx::LineJoin::Round : v == 2 ? gfx::LineJoin::Bevel : gfx::LineJoin::Miter;
@@ -418,6 +420,17 @@ void Interpreter::Paint(bool close, bool fill, gfx::FillRule rule, bool stroke) 
     pendingClip_ = false;
     path_.Clear();
     hasCurrent_ = false;
+}
+
+void Interpreter::SwapPath(PathState& other) {
+    std::swap(other.path, path_);
+    std::swap(other.hasCurrent, hasCurrent_);
+    std::swap(other.curX, curX_);
+    std::swap(other.curY, curY_);
+    std::swap(other.startX, startX_);
+    std::swap(other.startY, startY_);
+    std::swap(other.pendingClip, pendingClip_);
+    std::swap(other.clipRule, clipRule_);
 }
 
 void Interpreter::PathOperator(char op, const Operands& ops) {

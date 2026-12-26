@@ -260,6 +260,32 @@ RGUI_TEST("pdf.shading_mesh_spaces") {
     }
 }
 
+// More inks than a corner holds are mixed as they are seen, and named.
+RGUI_TEST("pdf.shading_mesh_inks") {
+    const auto drawn = [](const std::string& space, int inks, const std::string& program, RenderStats& stats) {
+        Mesh lattice;
+        std::string decode;
+        for (int i = 0; i < inks; i++) decode += " 0 1";
+        for (const double y : {0.0, 100.0}) {
+            for (const double x : {0.0, 100.0}) {
+                lattice.Point(x, y);
+                for (int i = 0; i < inks; i++) lattice.Byte(x > 0 ? 255 : 0);
+            }
+        }
+        const std::string named = " /VerticesPerRow 2 /ColorSpace [/DeviceN [" + space + "] /DeviceGray 6 0 R]";
+        const std::string mesh = lattice.Object(5, named, decode);
+        std::string domain;
+        for (int i = 0; i < inks; i++) domain += "0 1 ";
+        const std::string function = Stream(program, " /FunctionType 4 /Domain [" + domain + "] /Range [0 1]");
+        return Render(PagePdf("/S sh", "<< /Shading << /S 5 0 R >> >>", 100, 100, {mesh, function}), 100, stats);
+    };
+    RenderStats stats;
+    const Image five = drawn("/A /B /C /D /E", 5, "{ pop pop pop pop dup mul 1 exch sub }", stats);
+    CHECK(stats.unknown == std::vector<std::string>{"shading:inks"} && Near(At(five, 50, 50), 0x7E7E7E));
+    const Image four = drawn("/A /B /C /D", 4, "{ pop pop pop dup mul 1 exch sub }", stats);
+    CHECK(stats.unknown.empty() && Near(At(four, 50, 50), Gray(1 - 0.505 * 0.505)));
+}
+
 // The corners of a mesh in many colours, whose triangles are cut differently, leave no gap between them.
 RGUI_TEST("pdf.shading_mesh_cuts") {
     uint32_t seed = 5;

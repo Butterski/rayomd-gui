@@ -118,7 +118,7 @@ template <BlendMode kMode>
 void TogetherRow(uint32_t* dst, const uint32_t* src, size_t n) {
     for (size_t i = 0; i < n; i++) {
         const uint32_t sa = src[i] >> 24, da = dst[i] >> 24;
-        if (sa == 0 && src[i] == 0) continue;
+        if (src[i] == 0) continue;
         Color3 s, d;
         for (int c = 0; c < 3; c++) {
             s.c[c] = std::min(static_cast<float>(src[i] >> 8 * c & 255) / static_cast<float>(std::max(sa, 1u)), 1.0f);

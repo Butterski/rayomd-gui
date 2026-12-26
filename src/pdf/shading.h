@@ -66,6 +66,7 @@ class Shading {
 public:
     // The shading `entry` is, a dictionary or stream or a reference to one, in the colour space `space`,
     // which must outlive it. nullptr, with `reason`, for one that cannot be drawn: "shading:<what>".
+    // A mesh of more inks than kMeshInks is drawn, and says so there too.
     static std::unique_ptr<const Shading> Read(const PdfFile& file, const PdfValue& entry, const ColorSpace& space,
                                                StreamCache* streams, PageWork& work, std::string* reason);
     virtual ~Shading() = default;
@@ -85,6 +86,9 @@ private:
     bool boxed_ = false;
     PdfRect box_;
 };
+
+// Components a corner of a mesh holds, to be mixed in their space.
+inline constexpr int kMeshInks = 4;
 
 // The meshes, types 4 to 7 (shading_mesh.cpp); nullptr for a dictionary that is none.
 std::unique_ptr<Shading> ReadMesh(const PdfFile& file, const PdfValue& dict, int type, PdfData data, const ColorSpace& space,

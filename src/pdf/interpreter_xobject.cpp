@@ -193,14 +193,12 @@ void Interpreter::DrawForm(const PdfValue& form, const PdfValue& entry, const Pd
     }
     Group layer;
     if (group && file_.Get(*group, "S").IsName("Transparency")) BeginGroup(*group, *inner, depth, layer);
-    gfx::Path path;
-    std::swap(path, path_);
-    const bool pendingClip = pendingClip_;
-    pendingClip_ = false;
+    // So is the path under construction, with the clip that it is to become.
+    PathState path;
+    SwapPath(path);
     Run(content.bytes, *inner, depth + 1);
     if (layer.begun) EndGroup(layer);
-    std::swap(path, path_);
-    pendingClip_ = pendingClip;
+    SwapPath(path);
     // Back to the state before the form: past every save the form left open, then its own.
     while (stack_.size() >= floor_) {
         gs_ = stack_.back();
@@ -230,7 +228,7 @@ const Shading* Interpreter::ShadingOf(const PdfValue* entry, const PdfValue& res
     if (space && space->Components() > 0 && space->Kind() != ColorSpace::Family::Pattern) {
         std::string reason;
         shading = Shading::Read(file_, *entry, *space, env_.streams, work_, &reason);
-        if (!shading) stats_.AddUnknown(reason);
+        if (!reason.empty()) stats_.AddUnknown(reason);
     }
     return shadings_.emplace(dict, std::move(shading)).first->second.get();
 }

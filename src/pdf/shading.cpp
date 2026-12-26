@@ -370,6 +370,7 @@ std::unique_ptr<const Shading> Shading::Read(const PdfFile& file, const PdfValue
             const bool read = streams ? streams->Load(file, entry, work, data, nullptr)
                                       : DecodeContent(file, entry, work, data, nullptr);
             if (!read) return fail("data");
+            if (!values && space.Components() > kMeshInks) fail("inks");  // drawn, with their colours mixed as seen
             out = ReadMesh(file, dict, static_cast<int>(type), std::move(data), space, std::move(values));
             if (!out) return fail("mesh");
             break;

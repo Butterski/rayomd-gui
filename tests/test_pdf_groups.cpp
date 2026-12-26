@@ -152,6 +152,8 @@ RGUI_TEST("pdf.blend_operators") {
         "BT /F1 24 Tf 5 40 Td (Aggregate) Tj ET",
         "BT /F1 20 Tf 0.8 0.3 -0.3 0.8 10 20 Tm 3 Tc 5 Tw 14 TL [(Wj) -500 (g y)] TJ (Qf) ' 2 1 (jj) \" ET",
         "BT /F1 40 Tf 1 Tr 4 w 60 Tz 8 Ts 10 30 Td (fjM) Tj ET",
+        "BT /F1 10 Tf 1 Tr 34 w 50 40 Td (I) Tj ET",
+        "BT /F1 20 Tf 5 40 Td [(A) -3000 (B)] TJ ET",
     };
     const bool noText = NoHelvetica("the text of pdf.blend_operators");
     for (const char* const content : contents) {
@@ -218,6 +220,58 @@ RGUI_TEST("pdf.groups") {
     CHECK(Near(At(image, 30, 20), 0x808080) && Near(At(image, 10, 20), 0xBFBFBF) && Near(At(image, 30, 39), 0xBFBFBF));
     CHECK(At(image, 9, 20) == 0xFFFFFF && At(image, 30, 41) == 0xFFFFFF && At(image, 60, 20) == 0xFFFFFF);
     Page("/F Do", half, {Form(shapes, "", "/K true")}, "group:knockout ");
+    // What one leaves open, saves and clips, ends with it: the clip around it stays.
+    for (const char* const open : {"q 10 10 60 60 re W n 0 0 1 rg 0 0 100 100 re f",
+                                   "0 0 90 90 re W n q 5 5 60 60 re W n q 20 20 60 60 re W n"}) {
+        image = Page(std::string("0 0 50 100 re W n /H gs /F Do /M gs 1 0 0 rg 0 0 100 100 re f"), half, {Form(open)});
+        CHECK(At(image, 5, 95) != 0xFFFFFF && At(image, 70, 50) == 0xFFFFFF && At(image, 70, 95) == 0xFFFFFF);
+    }
+    // A mode deeper than the page's resources are searched for one is met while drawing: it starts again, as a group.
+    std::vector<std::string> chain = {Form("1 g 0 0 1 1 re f", "", "/I true")};
+    for (int next = 7; next <= 12; next++) {
+        const std::string inner = "/Resources << /XObject << /F " + std::to_string(next) + " 0 R >> >>";
+        chain.push_back(Form("/F Do", inner, nullptr));
+    }
+    chain.push_back(Form("/S gs 0 0 1 rg 0 0 100 100 re f", "/Resources << /ExtGState << /S << /BM /Screen >> >> >>",
+                         nullptr));
+    image = Page("/I Do 1 0 0 rg 0 0 50 100 re f /F Do", "<< /XObject << /I 5 0 R /F 6 0 R >> >>", chain);
+    CHECK(At(image, 20, 50) == 0xFF00FF && At(image, 80, 50) == 0x0000FF);
+    // The mode and the mask it is drawn with are its own, not of what it draws under other states.
+    const std::string states = "<< /ExtGState << /M << /BM /Multiply >> /A << /SMask << /S /Alpha /G 6 0 R >> >> >> "
+                               "/XObject << /F 5 0 R >> >>";
+    const std::string mist = Form("/H gs 0 0 100 100 re f", "/Resources << /ExtGState << /H << /ca 0.5 >> >> >>");
+    image = Page(yellow + "/M gs /F Do", states,
+                 {Form("/A gs 1 0 0 rg 0 0 100 100 re f 0 1 0 rg 0 0 100 100 re f", "", "/I true"),
+                  Form("0 0 100 100 re f")});
+    CHECK(Near(At(image, 50, 50), 0x00FF00));
+    image = Page("/A gs /F Do", states, {Form("/M gs 0 g 0 0 100 100 re f", "", "/I true"), mist});
+    CHECK(Near(At(image, 50, 50), 0x7F7F7F));
+    // A path that is under way when a form is drawn goes on after it.
+    const std::string bow = "10 10 m 50 10 l ", rest = "90 10 90 90 v h W* f 1 0 0 rg 0 0 100 100 re f";
+    const Image path = Page(bow + rest, half), across = Page(bow + "/F Do " + rest, half, {Form("0 0 m 5 90 l W n")});
+    CHECK(path.pixels == across.pixels && At(path, 80, 40) == 0xFF0000);
+    // Another kind of /Group says nothing.
+    const std::string other = Stream(shapes, " /Subtype /Form /BBox [0 0 100 100] /Group << /S /Other >>");
+    CHECK(Near(At(Page("/H gs /F Do", half, {other}), 50, 50), Rgb(0.5, 0.25, 0.75)));
+    // One with a mode of its own that is not isolated, with a mode within, is drawn as if it were, and named.
+    Page(yellow + "/M gs /F Do", half, {Form(multiplied, own)}, "group:modes ");
+    Page(yellow + "/M gs /F Do", half, {Form(multiplied, own, "/I true")});
+    Page(yellow + "/M gs /F Do", half, {Form(shapes)});
+}
+
+// The page is an isolated group on white paper: a mode sees the colours below as they are, not the paper that
+// shows through them.
+RGUI_TEST("pdf.blend_on_paper") {
+    const double b[3] = {0.2, 0.9, 0.4}, s[3] = {0.6, 0.5, 0.7};
+    for (const std::string mode : {"Multiply", "Darken", "Lighten", "Screen", "ColorBurn", "Exclusion"}) {
+        const std::string states = "<< /ExtGState << /H << /ca 0.5 >> /G << /ca 1 /BM /" + mode + " >> >> >>";
+        const Image image = Page("/H gs 0.2 0.9 0.4 rg 0 0 100 100 re f /G gs 0.6 0.5 0.7 rg 0 0 50 100 re f", states);
+        double c[3];
+        for (int i = 0; i < 3; i++) c[i] = 0.5 * s[i] + 0.5 * Blend(mode, b[i], s[i]);  // over nothing, and over b
+        const bool ok = Near(At(image, 20, 50), Rgb(c[0], c[1], c[2])) && Near(At(image, 80, 50), Rgb(0.6, 0.95, 0.7));
+        if (!ok) std::printf("  mode %s\n", mode.c_str());
+        CHECK(ok);
+    }
 }
 
 RGUI_TEST("pdf.soft_masks") {
@@ -272,6 +326,10 @@ RGUI_TEST("pdf.soft_masks") {
     image = masked("/S /Luminosity", Form(shapes), "/G gs 100 0 0 100 0 0 cm /X Do",
                    {Stream(std::string(1, '\0'), data + " /SMask 7 0 R"), Stream("\x80", data)});
     CHECK(Near(At(image, 20, 20), 0x7F7F7F) && Near(At(image, 20, 80), 0x7F7F7F));
+    // Its own clips are not the page's: an even-odd clip set by the operator that asks for the mask stays one.
+    const std::string rings = "/G gs 1 1 0 rg 10 10 80 80 re 30 30 40 40 re W* f* 1 0 0 rg 0 0 100 100 re f";
+    image = masked("/S /Alpha", Form("0 0 100 100 re W n 0 g 0 0 100 100 re f"), rings);
+    CHECK(At(image, 20, 20) == 0xFF0000 && At(image, 50, 50) == 0xFFFFFF && At(image, 5, 5) == 0xFFFFFF);
     // Within itself, and without a group to draw: something, and an end.
     const std::string itself = "<< /ExtGState << /G << /SMask << /S /Alpha /G 5 0 R >> >> >> >>";
     masked("/S /Luminosity", Form("/G gs 1 g 0 0 50 50 re f", "/Resources " + itself));
@@ -373,6 +431,14 @@ RGUI_TEST("pdf.limits_groups") {
     CHECK(draw("a mask for many shapes", PagePdf(shapes, masked, 100, 100, {Form(fill)}), "") < 20 * 1440000);
     const std::string unused = times(1 << 18, "1 0 0 1 0.001 0 cm /G gs ");
     draw("masks set and not used", PagePdf(unused, masked, 100, 100, {Form(fill)}), "gs:SMask ");
+    // Past so many places a new one is refused; one that is known is not.
+    std::string places;
+    for (int i = 0; i < 5000; i++) places += "q 1 0 0 1 " + std::to_string(i) + " 0 cm /G gs Q ";
+    Image known;
+    const std::string drawn = "/G gs " + places + "/G gs 0 g 0 0 100 100 re f";
+    const auto file = PdfFile::Parse(PagePdf(drawn, masked, 100, 100, {Form("1 g 0 0 50 100 re f")}), nullptr);
+    CHECK(file && rgui::pdf::RenderPage(*file, 0, 100, known, nullptr, TestEnvironment()));
+    CHECK(At(known, 20, 50) == 0 && At(known, 80, 50) == 0xFFFFFF);
     std::vector<std::string> chain;
     for (int i = 0; i < 20; i++) {
         const std::string next = std::to_string(5 + (i + 1) % 20);

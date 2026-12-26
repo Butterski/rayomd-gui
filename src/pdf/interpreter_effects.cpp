@@ -13,8 +13,11 @@ namespace {
 
 using RayoMd::ExactMath::Floor;
 
-// How deep forms are searched for blend modes; one that lies deeper is taken to have some.
+// How deep forms are searched for blend modes.
 constexpr int kMaxSearch = 4;
+// The modes as a set of bits, and one for forms that lie deeper than they are searched.
+constexpr uint32_t Bit(gfx::BlendMode mode) { return uint32_t(1) << static_cast<int>(mode); }
+constexpr uint32_t kDeeper = uint32_t(1) << gfx::kBlendModes;
 
 struct ModeName {
     std::string_view name;
@@ -80,11 +83,11 @@ struct Reached {
 
 void Interpreter::SetBlend(const PdfValue& mode) {
     if (!ModeOf(file_, mode, gs_.blend)) stats_.AddUnknown("gs:BM");
+    if (blind_ && gs_.blend != gfx::BlendMode::Normal) stats_.AddUnknown("group:modes");
     if (gs_.HasEffects()) halt_ = kEffects;
-    // Only these leave a colour on white paper as it is where nothing was drawn before.
-    const bool same = gs_.blend == gfx::BlendMode::Normal || gs_.blend == gfx::BlendMode::Multiply ||
-                      gs_.blend == gfx::BlendMode::Darken;
-    if (same || isolated_) return;
+    // Only Multiply gives on white paper what it gives over nothing with the paper put under it, however much
+    // of what lies there shows through.
+    if (gs_.blend == gfx::BlendMode::Normal || gs_.blend == gfx::BlendMode::Multiply || isolated_) return;
     needsGroup_ = true;
     halt_ = kStopped;
 }
@@ -95,8 +98,9 @@ void Interpreter::SetMask(const PdfValue& mask) {
     const Matrix& m = gs_.ctm;
     if (!Finite(m.a + m.b + m.c + m.d + m.e + m.f) || !work_.Pay(1000)) return;
     auto& masks = TheEffects().masks;
-    if (masks.size() >= RenderLimits::kSoftMasks) return stats_.AddUnknown("gs:SMask");
-    SoftMask& placed = masks[KeyOf(mask, m)];
+    const PlaceKey key = KeyOf(mask, m);
+    if (masks.size() >= RenderLimits::kSoftMasks && masks.count(key) == 0) return stats_.AddUnknown("gs:SMask");
+    SoftMask& placed = masks[key];
     placed.dict = &mask;
     placed.ctm = m;
     gs_.mask = &placed;
@@ -168,8 +172,8 @@ gfx::RectI Interpreter::PathBox(bool stroke) {
     return points.Pixels(1 + (stroke ? Reach() : 0), canvas_.ClipBounds());
 }
 
-// The strings of a text operator, from where each starts to where its last glyph stands: an em around
-// their em boxes.
+// The strings of a text operator, from where each starts to where its last glyph stands, and three ems
+// around: tall brackets hang as far down.
 gfx::RectI Interpreter::TextBox(std::string_view op, const Operands& ops) {
     const Matrix tm = tm_, tlm = tlm_;
     const double word = gs_.wordSpacing, character = gs_.charSpacing;
@@ -192,7 +196,7 @@ gfx::RectI Interpreter::TextBox(std::string_view op, const Operands& ops) {
             Advance(glyph, down);
         }
         for (int i = 0; i < 4 && origins.x0 <= origins.x1; i++) {
-            const double x = i & 1 ? 2 : -1, y = i & 2 ? 2 : -1, dx = em.a * x + em.c * y, dy = em.b * x + em.d * y;
+            const double x = i & 1 ? 3 : -3, y = i & 2 ? 3 : -3, dx = em.a * x + em.c * y, dy = em.b * x + em.d * y;
             reached.Add(origins.x0 + dx, origins.y0 + dy);
             reached.Add(origins.x1 + dx, origins.y1 + dy);
         }
@@ -229,6 +233,7 @@ std::shared_ptr<const gfx::MaskPlane> Interpreter::PlaneOf(SoftMask* mask, const
     MakePlane(*mask, *plane, mask->known, depth);
     mask->making = false;
     Effects& effects = TheEffects();
+    if (mask->plane) effects.planeBytes -= mask->plane->alpha.size();
     if (effects.planeBytes + plane->alpha.size() > RenderLimits::kHeldMaskBytes) {
         // The others are made again, and paid again, when they are drawn through again.
         for (auto& [key, other] : effects.masks) other.plane.reset();
@@ -290,7 +295,7 @@ void Interpreter::MakePlane(const SoftMask& mask, gfx::MaskPlane& plane, const R
         return;
     }
     // The group in a state of its own, as a page's.
-    const bool isolated = std::exchange(isolated_, true);
+    const bool isolated = std::exchange(isolated_, true), blind = std::exchange(blind_, false);
     GState state = std::move(gs_);
     gs_ = GState();
     gs_.ctm = mask.ctm;
@@ -299,6 +304,7 @@ void Interpreter::MakePlane(const SoftMask& mask, gfx::MaskPlane& plane, const R
     DrawForm(form, *entry, file_.Get(form, "Resources"), depth + 1);
     gs_ = std::move(state);
     isolated_ = isolated;
+    blind_ = blind;
     canvas_.EndLayerAsMask(luminosity, ground, curve ? transfer : nullptr, plane);
 }
 
@@ -313,28 +319,40 @@ void Interpreter::RunAsGroup(std::string_view content, const PdfValue& resources
     if (layered) canvas_.EndLayer(gfx::BlendMode::Normal, 255, nullptr);
 }
 
-// Whether something drawn with `resources` may set a blend mode, looked up once.
-bool Interpreter::NamesBlend(const PdfValue& resources, int depth) {
-    if (depth > kMaxSearch) return true;
-    std::unordered_map<const PdfValue*, bool>& known = TheEffects().namesBlend;
-    const auto [found, isNew] = known.emplace(&resources, false);
+// The modes other than Normal that something drawn with `resources` may set, looked up once.
+uint32_t Interpreter::ModesOf(const PdfValue& resources, int depth) {
+    std::unordered_map<const PdfValue*, uint32_t>& known = TheEffects().modes;
+    const auto [found, isNew] = known.emplace(&resources, 0);  // what names itself adds nothing
     if (!isNew) return found->second;
+    const uint32_t modes = ModesIn(resources, depth);
+    return known[&resources] = modes;
+}
+
+uint32_t Interpreter::ModesIn(const PdfValue& resources, int depth) {
     const auto states = file_.Get(resources, "ExtGState").Entries();
     const auto objects = file_.Get(resources, "XObject").Entries();
-    if (!work_.Pay(50 * (states.size() + objects.size()))) return false;
-    bool names = false;
+    if (states.empty() && objects.empty()) return 0;
+    if (depth > kMaxSearch) return kDeeper;
+    constexpr size_t kFew = 200;  // entries, for nothing: each dictionary is looked at once
+    const size_t entries = states.size() + objects.size();
+    if (entries > kFew && !work_.Pay(50 * entries)) return 0;
+    uint32_t modes = 0;
     for (const PdfDictEntry& state : states) {
         gfx::BlendMode mode = gfx::BlendMode::Normal;
-        ModeOf(file_, file_.Get(file_.Resolve(state.value), "BM"), mode);
-        names = names || mode != gfx::BlendMode::Normal;
+        const PdfValue& named = file_.Get(file_.Resolve(state.value), "BM");
+        if (!named.IsNull()) ModeOf(file_, named, mode);
+        if (mode != gfx::BlendMode::Normal) modes |= Bit(mode);
     }
     for (const PdfDictEntry& object : objects) {
-        if (names) break;
         const PdfValue& inner = file_.Get(file_.Resolve(object.value), "Resources");
-        names = inner.IsDict() && NamesBlend(inner, depth + 1);
+        if (inner.IsDict()) modes |= ModesOf(inner, depth + 1);
     }
-    known[&resources] = names;
-    return names;
+    return modes;
+}
+
+// Asked of every page, so the page's own resources are not kept in mind: most have no form.
+bool Interpreter::WantsGroup(const PdfValue& resources) {
+    return (ModesIn(resources, 0) & ~(Bit(gfx::BlendMode::Multiply) | kDeeper)) != 0;
 }
 
 // Starts the group `dict` of a form, whose box is the clip now: what the graphics state asks of drawing it
@@ -343,7 +361,9 @@ void Interpreter::BeginGroup(const PdfValue& dict, const PdfValue& resources, in
     const bool isolated = file_.Get(dict, "I").Bool();
     if (file_.Get(dict, "K").Bool()) stats_.AddUnknown("group:knockout");
     group.begun = true;
+    group.clips = clipDepth_;
     group.isolated = isolated_;
+    group.blind = blind_;
     group.blend = gs_.blend;
     group.opacity = gs_.fill.alpha;
     group.mask = PlaneOf(gs_.mask, canvas_.ClipBounds(), depth);
@@ -352,7 +372,10 @@ void Interpreter::BeginGroup(const PdfValue& dict, const PdfValue& resources, in
     gs_.blend = gfx::BlendMode::Normal;
     gs_.mask = nullptr;
     isolated_ = isolated_ || isolated || group.blend != gfx::BlendMode::Normal;
-    const bool alone = group.blend != gfx::BlendMode::Normal || (isolated && NamesBlend(resources, 0));
+    // One with a mode of its own is drawn as if isolated, which is right unless modes are set within (SetBlend).
+    const bool own = group.blend != gfx::BlendMode::Normal;
+    blind_ = !isolated && (blind_ || own);
+    const bool alone = own || (isolated && ModesOf(resources, 0) != 0);
     if (!alone && group.opacity == 255 && !group.mask) return;
     const RectI box = canvas_.ClipBounds();
     if (box.Empty() || work_.Stopped()) return;  // nothing of it shows
@@ -363,8 +386,10 @@ void Interpreter::BeginGroup(const PdfValue& dict, const PdfValue& resources, in
 }
 
 void Interpreter::EndGroup(const Group& group) {
+    PopClipsTo(group.clips);  // those it left open are the layer's
     if (group.layered) canvas_.EndLayer(group.blend, group.opacity, group.mask.get());
     isolated_ = group.isolated;
+    blind_ = group.blind;
 }
 
 } // namespace rgui::pdf

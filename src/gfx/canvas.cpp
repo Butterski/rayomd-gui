@@ -121,7 +121,7 @@ inline int RunEnd(const uint8_t* c, int i, int n, uint8_t v) {
 }
 
 // Whether p[0..n) is nothing.
-inline bool Empty(const uint32_t* p, int n) {
+inline bool Blank(const uint32_t* p, int n) {
     int i = 0;
     __m128i any = _mm_setzero_si128();
     for (; i + 8 <= n; i += 8) {
@@ -966,6 +966,7 @@ bool Canvas::BeginLayer(const RectI& bounds, Layer kind) {
     if (!c.Spend(Impl::Area(r) + Impl::kLayerRow * static_cast<uint64_t>(r.Height()))) return false;
     if (c.layerPixels.size() == c.layers.size()) c.layerPixels.emplace_back();
     PixelVector& held = c.layerPixels[c.layers.size()];
+    held.clear();  // nothing of the last layer is copied when it grows
     held.resize(static_cast<size_t>(pixels));
     const Surface layer{held.data(), width, r.Height(), width};
     for (int y = r.y0; y < r.y1; ++y) {
@@ -1037,8 +1038,10 @@ void Canvas::EndLayer(BlendMode mode, uint8_t opacity, const MaskPlane* mask) {
     const size_t n = static_cast<size_t>(w);
     const BlendKernels& blend = *c.k.blend;
     for (int y = r.y0; y < r.y1; ++y) {
+        // Hue and its like take 40 ns a pixel: the cancel flag cannot wait for a page of them.
+        if (c.budget && !c.budget->Poll()) return;
         const uint32_t* row = pixels.Row(y - r.y0) + r.x0;
-        if (layer.kind == Layer::Isolated && Empty(row, w)) continue;
+        if (layer.kind == Layer::Isolated && Blank(row, w)) continue;
         const uint8_t* const share = c.Share(y, r, opacity, mask);
         const bool whole = share == c.full.data();
         uint32_t* const dst = c.Dst(y, r.x0);

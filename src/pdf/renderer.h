@@ -38,8 +38,9 @@ struct RenderStats {
     // What the page uses that the renderer does not draw, each once, in the order met:
     // "op:<operator>", "font:<what>", "image:<reason>", "shading:<what>", "pattern:<what>",
     // "colorspace:<name>", "filter:<name>", "contents", "form-depth", "operators",
-    // "gs:<key>", "clip-depth", "group:knockout", "group-budget" (a layer more than gfx::Canvas holds;
-    // drawn without); and where the page's limits stopped it: "budget" (glyphs,
+    // "gs:<key>", "clip-depth", "group:knockout", "group:modes" (a group with a blend mode, not isolated,
+    // whose content has modes: they do not see what is under it), "group-budget" (a layer more than
+    // gfx::Canvas holds; drawn without); and where the page's limits stopped it: "budget" (glyphs,
     // pixels, dashes or decoding), "geometry" (segments and outline points).
     std::vector<std::string> unknown;
     uint32_t operators = 0;      // operators run, form contents included
