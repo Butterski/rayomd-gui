@@ -11,6 +11,7 @@
 #include "core/label.h"
 #include "ui/markdownedit.h"
 #include "ui/markdownnames.h"
+#include "ui/textbuffer.h"
 #include "ui/texteditor.h"
 
 #include <algorithm>
@@ -84,17 +85,18 @@ int FuzzMarkdown(const uint8_t* data, size_t size) {
         if (kind != md::Completion::None && md::TriggerText(kind).size() > line.size()) Fail("trigger bounds");
         (void)md::FilterValid(md::Completion::Fence, line);
         (void)md::MatchRank(line, text.substr(0, 8));
-        const size_t sign = std::min(line.find('@'), line.size());
-        const std::vector<std::string> proposed = md::ProposeNames("fig", line, "figure", names);
+        const std::string written = ui::NormalizeEditorText(line);   // as the editor has it
+        const size_t sign = std::min(written.find('@'), written.size());
+        const std::vector<std::string> proposed = md::ProposeNames("fig", written, "figure", names);
         if (proposed.empty()) Fail("no name is proposed");
         for (const std::string& name : proposed) {
             if (name.size() > 4 + md::kMaxProposedBytes + 6) Fail("a proposed name's length");
             if (std::any_of(names.begin(), names.end(), [&](const md::DocumentName& other) { return other.name == name; })) Fail("a name is taken");
             const std::string label = "{#" + name + "}";
             if (TinyPdf::Internal::LabelAt(label, 0).name != name) Fail("a proposed name is none");
-            const std::string before(line.substr(0, sign)), written = md::ReferenceBetween("@" + name, before, line.substr(sign));
-            const std::string all = before + written + std::string(line.substr(sign));
-            const size_t at = before.size() + (written[0] == '[' ? 1 : 0);
+            const std::string before = written.substr(0, sign), after = written.substr(sign), reference = md::ReferenceBetween("@" + name, before, after);
+            const std::string all = before + reference + after;
+            const size_t at = before.size() + (reference[0] == '[' ? 1 : 0);
             if (md::ReferenceNameAt(all, at + 1 + name.size()) != name) Fail("a reference is not read as its name");
         }
         start = end + 1;
