@@ -266,6 +266,7 @@ RGUI_TEST("doc.layout.from_right_tables_and_tabs") {
     }
     CHECK_EQ(part.spans.size(), 5u);
     // A ligature takes two letters of one style; of two styles each shows its own, the second at the left.
+    if (Index().Find("DejaVu Sans", 400, false) == nullptr) return;   // which has their forms
     const auto shown = [](const std::string& body) { return SheetsOf(Chapter(body, ""))->parts[0]->shown; };
     CHECK_EQ(shown("<p>\xD9\x84\xD8\xA7</p>"), "\xEF\xBB\xBB\xE2\x80\x8B");
     CHECK_EQ(shown("<p>\xD9\x84<b>\xD8\xA7</b></p>"), "\xEF\xBA\x8E\xEF\xBB\x9F");
