@@ -119,6 +119,13 @@ struct ObjectText {
     std::string text;
 };
 
+// An emoji of the text that is shown as one picture (text/emoji.h): a step of the caret, whole in one line and one span.
+struct PlacedEmoji {
+    uint32_t begin = 0;        // Chunk::text
+    uint32_t end = 0;
+    float advance = 0;         // em
+};
+
 struct ChunkLayout {
     std::shared_ptr<const Chunk> chunk;
     std::vector<Span> spans;
@@ -129,11 +136,19 @@ struct ChunkLayout {
     std::vector<NoteMark> marks;           // by line
     std::vector<PlacedFormula> formulas;   // by object
     std::vector<ObjectText> texts;         // by object
+    std::vector<PlacedEmoji> emoji;        // in the order of the text
     std::string shown;                     // of spans from the right
     std::vector<uint32_t> listItems;       // the paragraphs with Paragraph::item: the n-th's label is the part's n-th
 
     const Formula* FormulaOf(uint32_t object) const;
     std::string_view TextOf(uint32_t object) const;   // empty for none
+    // The first emoji that ends behind `at`; emoji.data() + emoji.size() for none.
+    const PlacedEmoji* EmojiFrom(uint32_t at) const;
+    // The emoji text[at] belongs to; nullptr for none.
+    const PlacedEmoji* EmojiAt(uint32_t at) const {
+        const PlacedEmoji* const from = EmojiFrom(at);
+        return from != emoji.data() + emoji.size() && from->begin <= at ? from : nullptr;
+    }
     // What it was made with besides the chunk.
     float width = 0;
     uint64_t numbers = 0;                  // of what moved its text besides: note numbers, list markers, pictures that give their own size
@@ -181,6 +196,7 @@ struct Layout {
     std::unordered_map<uint32_t, uint32_t> noteNumbers;   // by id
     std::vector<uint32_t> noteIds;           // of the notes' parts
     uint32_t chunks = 0;                     // parts [0, chunks) are the chunks'
+    bool emoji = false;                      // whether it has pictures for emoji (ChunkLayout::emoji)
 
     const Typeface& FaceOf(const Span& span) const { return *faces[span.face]; }
     // Of a list item's marker, by its style.
@@ -204,9 +220,9 @@ public:
     // Nullptr when `cancel` was set.
     std::shared_ptr<const Layout> LayOut(const std::shared_ptr<const Flow>& flow, const LayoutParams& params,
                                          const std::atomic<bool>* cancel = nullptr);
-    // Band `band` (Flow::bands) of `flow` in `width`, with its page's numbers: a Layout of that one part,
-    // without pages.
-    std::shared_ptr<const Layout> LayOutBand(const std::shared_ptr<const Flow>& flow, uint32_t band, float width, int page, int pages);
+    // Band `band` (Flow::bands) of `body`, a layout of LayOut's, in `width`, with its page's numbers: a Layout of
+    // that one part, without pages.
+    std::shared_ptr<const Layout> LayOutBand(const Layout& body, uint32_t band, float width, int page, int pages);
 
 private:
     struct Impl;
@@ -218,7 +234,8 @@ private:
 // The text a span shows.
 std::string_view TextOf(const ChunkLayout& part, const Span& span);
 // Calls each(at, length, cp, advance) for the characters of a text span in the text's order, `cp` what is shown for
-// the one at `at`; until it returns false.
+// the one at `at`; until it returns false. An emoji shown as a picture is one of them, `cp` then kPicture.
+constexpr uint32_t kPicture = 0xFFFFFFFF;
 template <class Each>
 void Walk(const ChunkLayout& part, const Span& span, const Typeface& face, Each&& each);
 // Sets `stretches` to where [begin, end) of the text is on `line`: from and to of each stretch, from left to right.
@@ -236,7 +253,17 @@ template <class Each>
 void Walk(const ChunkLayout& part, const Span& span, const Typeface& face, Each&& each) {
     const std::string_view text = part.chunk->text, shown = part.shown;
     size_t other = span.shown;
+    const PlacedEmoji* emoji = part.EmojiFrom(span.begin);
+    const PlacedEmoji* const last = part.emoji.data() + part.emoji.size();
     for (uint32_t i = span.begin; i < span.end;) {
+        if (emoji != last && emoji->begin == i) {
+            const uint32_t bytes = emoji->end - i;
+            if (!each(i, bytes, kPicture, emoji->advance * span.size)) return;
+            i += bytes;
+            other += bytes;   // shown as it is written
+            emoji++;
+            continue;
+        }
         size_t length = 1;
         uint32_t cp = CharacterAt(text, i, length);
         const bool space = cp == ' ';

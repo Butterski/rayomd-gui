@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doc/fonts.h"
 
+#include "text/emoji.h"
 #include "text/mapped_file.h"
 
 #include <algorithm>
@@ -159,6 +160,10 @@ struct FontLibrary::Impl {
     std::vector<Candidate> candidates;
     bool candidatesRead = false;
     Face none;
+    std::atomic<bool> emoji{false};
+    std::mutex emojiMutex;
+    std::unique_ptr<text::EmojiFace> emojiFace;   // guarded by emojiMutex, as is whether it was sought
+    bool emojiSought = false;
 
     const OpenFont* Open(const text::FontEntry& entry) {
         const auto key = std::make_pair(entry.path, entry.faceIndex);
@@ -339,6 +344,17 @@ const Typeface& FontLibrary::Get(std::string_view families, bool bold, bool ital
     }
     typeface->ownFaces_ = typeface->faceCount_;
     return *impl.typefaces.emplace(std::move(key), std::move(typeface)).first->second;
+}
+
+void FontLibrary::SetEmoji(bool on) { impl_->emoji.store(on, std::memory_order_relaxed); }
+bool FontLibrary::Emoji() const { return impl_->emoji.load(std::memory_order_relaxed); }
+
+float FontLibrary::EmojiAdvance(std::string_view emoji) {
+    Impl& impl = *impl_;
+    const std::lock_guard<std::mutex> lock(impl.emojiMutex);
+    if (!impl.emojiSought) impl.emojiFace = text::EmojiFace::Open();
+    impl.emojiSought = true;
+    return impl.emojiFace ? impl.emojiFace->Advance(emoji) : 0;
 }
 
 // ---- Typeface ---------------------------------------------------------------------------------------

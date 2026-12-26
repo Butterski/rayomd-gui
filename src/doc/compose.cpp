@@ -3,6 +3,7 @@
 
 #include "doc/pictures.h"
 #include "doc/xml.h"
+#include "text/emoji.h"
 
 #include <algorithm>
 #include <charconv>
@@ -179,11 +180,25 @@ void AddBox(std::vector<Rect>& rects, size_t at, const Box& box, const PlacedBox
 
 // ---- measuring ----------------------------------------------------------------------------------------
 
-// Of the character at `at` as it is shown.
+// Of the character, or the emoji, at `at` as it is shown.
 float Composer::AdvanceAt(const ComposeStyles::Font& font, uint32_t at, size_t& length) const {
+    if (const PlacedEmoji* const emoji = out_->EmojiAt(at)) {
+        length = emoji->end - at;
+        return emoji->advance;
+    }
     uint32_t cp = CharacterAt(c_->text, at, length);
     if (mixed_) cp = direction_.Shown(cp, at);
     return font.face->Find(cp).advance;
+}
+
+const PlacedEmoji* Composer::TakeEmoji(uint32_t at, uint32_t end) {
+    const std::string_view text = c_->Text(0, end);
+    const size_t length = text::EmojiLength(text, at);
+    if (length == 0) return nullptr;
+    const float advance = emoji_->EmojiAdvance(text.substr(at, length));
+    if (advance <= 0) return nullptr;
+    out_->emoji.push_back({at, at + static_cast<uint32_t>(length), advance});
+    return &out_->emoji.back();
 }
 
 // The words of a run of text; `end` is where the paragraph's text ends.
@@ -193,6 +208,7 @@ void Composer::MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32
     const Typeface& face = *font.face;
     const Glyph* const latin = face.Latin();
     const float space = latin[' '].advance * font.size;
+    const bool pictures = emoji_ && text::MayHaveEmoji(text.substr(r.begin, r.end - r.begin));
     const size_t firstSegment = segments_.size();
     uint32_t i = r.begin;
     while (i < r.end) {
@@ -206,7 +222,10 @@ void Composer::MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32
             if (byte == ' ') break;
             size_t length = 1;
             uint32_t cp = byte;
-            if (byte < 0x80) {
+            if (const PlacedEmoji* const emoji = pictures ? TakeEmoji(i, r.end) : nullptr) {
+                length = emoji->end - i;
+                width += emoji->advance;
+            } else if (byte < 0x80) {
                 width += latin[byte].advance;
             } else {
                 cp = CharacterAt(text, i, length);
@@ -862,10 +881,11 @@ void Composer::ContentWidths(uint32_t begin, uint32_t end, float& least, float& 
             const Paragraph& p = c_->paragraphs[node.index];
             const ParagraphStyle& style = flow_->styles->paragraphs[p.style];
             const float sides = style.left + style.right + std::max(0.0f, style.first);
-            const size_t formulas = out_->formulas.size(), texts = out_->texts.size();
+            const size_t formulas = out_->formulas.size(), texts = out_->texts.size(), emoji = out_->emoji.size();
             Measure(p, kUnbounded);
             out_->formulas.resize(formulas);
             out_->texts.resize(texts);
+            out_->emoji.resize(emoji);
             float line = 0, word = 0, spaces = 0;
             for (const Segment& segment : segments_) {
                 if (segment.kind == Segment::Kind::Break) {

@@ -4,6 +4,7 @@
 #include "common/text_utils.h"
 #include "doc/compose.h"
 #include "doc/hash.h"
+#include "text/emoji.h"
 
 #include <algorithm>
 #include <charconv>
@@ -33,6 +34,10 @@ std::string_view ChunkLayout::TextOf(uint32_t object) const {
     return found != texts.end() && found->object == object ? std::string_view(found->text) : std::string_view();
 }
 
+const PlacedEmoji* ChunkLayout::EmojiFrom(uint32_t at) const {
+    return std::upper_bound(emoji.data(), emoji.data() + emoji.size(), at, [](uint32_t a, const PlacedEmoji& b) { return a < b.end; });
+}
+
 struct Layouter::Impl {
     // A chunk's layout with what it depends on, and what numbering needs of the chunk.
     struct Kept {
@@ -53,6 +58,10 @@ struct Layouter::Impl {
     std::vector<Kept> kept;                 // the last flow's chunks
     std::unordered_map<const Chunk*, Kept> keptNotes;
 
+    bool emoji = false;                     // Layout::emoji of the last
+
+    void SetEmoji(bool on);
+    void MeasureBands(const Flow& flow);
     void TakeStyles(const Flow& flow, Layout& layout);
     static Kept Facts(const std::shared_ptr<const Chunk>& chunk);
     void Number(const Flow& flow, const std::vector<Kept>& parts, size_t chunks, Layout& layout, std::vector<std::vector<float>>& pushes);
@@ -627,6 +636,28 @@ void Paginator::Sheets(const LayoutParams& params) {
 
 } // namespace
 
+// ---- emoji ------------------------------------------------------------------------------------------------
+
+// What was composed the other way is forgotten.
+void Layouter::Impl::SetEmoji(bool on) {
+    if (on == emoji) return;
+    emoji = on;
+    kept.clear();
+    keptNotes.clear();
+    composer.SetEmoji(on ? &fonts : nullptr);
+}
+
+// The emoji of headers and footers, so that the UI thread, which lays those out, has their advances at hand.
+void Layouter::Impl::MeasureBands(const Flow& flow) {
+    for (const std::shared_ptr<const Chunk>& band : flow.bands) {
+        for (size_t at = 0; at < band->text.size();) {
+            const size_t length = text::EmojiLength(band->text, at);
+            if (length != 0) fonts.EmojiAdvance(std::string_view(band->text).substr(at, length));
+            at += std::max<size_t>(length, 1);
+        }
+    }
+}
+
 // ---- numbers ----------------------------------------------------------------------------------------------
 
 void Layouter::Impl::TakeStyles(const Flow& flow, Layout& layout) {
@@ -785,6 +816,9 @@ std::shared_ptr<const Layout> Layouter::LayOut(const std::shared_ptr<const Flow>
     std::shared_ptr<Layout> layout = std::make_shared<Layout>();
     layout->flow = flow;
     layout->chunks = static_cast<uint32_t>(flow->chunks.size());
+    r.SetEmoji(r.fonts.Emoji());
+    layout->emoji = r.emoji;
+    if (r.emoji) r.MeasureBands(*flow);
     r.TakeStyles(*flow, *layout);
 
     // The chunks of the flow, with what is kept of them from the last one: the same ones at its start, then
@@ -880,9 +914,12 @@ std::shared_ptr<const Layout> Layouter::LayOut(const std::shared_ptr<const Flow>
     return layout;
 }
 
-std::shared_ptr<const Layout> Layouter::LayOutBand(const std::shared_ptr<const Flow>& flow, uint32_t band, float width, int page, int pages) {
+std::shared_ptr<const Layout> Layouter::LayOutBand(const Layout& body, uint32_t band, float width, int page, int pages) {
+    const std::shared_ptr<const Flow>& flow = body.flow;
     std::shared_ptr<Layout> layout = std::make_shared<Layout>();
     layout->flow = flow;
+    layout->emoji = body.emoji;
+    impl_->SetEmoji(body.emoji);
     impl_->TakeStyles(*flow, *layout);
     ChunkNumbers numbers;
     numbers.page = page;

@@ -3,6 +3,7 @@
 #include "doc/epub_reader.h"
 #include "doc/fonts.h"
 #include "doc/layout.h"
+#include "emoji_font.h"
 #include "runner.h"
 
 #include <algorithm>
@@ -41,10 +42,10 @@ doc::Package Chapter(const std::string& body, const std::string& css) {
 }
 
 // A book as the EPUB view lays it out, in a sheet `width` wide.
-std::shared_ptr<const doc::Layout> SheetsOf(doc::Package package, float width = 552) {
+std::shared_ptr<const doc::Layout> SheetsOf(doc::Package package, float width = 552, doc::FontLibrary* library = nullptr) {
     doc::EpubReader reader;
     static doc::FontLibrary fonts(Index());
-    doc::Layouter layouter(fonts);
+    doc::Layouter layouter(library ? *library : fonts);
     doc::LayoutParams params;
     params.sheetWidth = width;
     const auto layout = layouter.LayOut(reader.Read(package, false, nullptr), params);
@@ -270,4 +271,67 @@ RGUI_TEST("doc.layout.from_right_tables_and_tabs") {
     const auto shown = [](const std::string& body) { return SheetsOf(Chapter(body, ""))->parts[0]->shown; };
     CHECK_EQ(shown("<p>\xD9\x84\xD8\xA7</p>"), "\xEF\xBB\xBB\xE2\x80\x8B");
     CHECK_EQ(shown("<p>\xD9\x84<b>\xD8\xA7</b></p>"), "\xEF\xBA\x8E\xEF\xBB\x9F");
+}
+
+// Emoji shown as pictures: noted with the font's advance, whole in a line, one step for whoever walks a line, in tables whose
+// columns are measured first and in text from the right too; without the switch the layout knows none.
+RGUI_TEST("doc.layout.emoji") {
+    const test::UseEmojiFont font(test::UseEmojiFont::Kind::Layers);
+    doc::FontLibrary fonts(Index());
+    if (fonts.Get("Arial", false, false).Find('a').id == 0) {
+        std::printf("skip doc.layout.emoji: no fonts installed\n");
+        return;
+    }
+    const std::string coder = test::kCoder, thumb = test::kThumb, keycap = test::kKeycap;
+    std::string markdown = "Text " + coder + " and " + keycap + " and " + test::kLacking + ".\n\n| a | b |\n|---|---|\n| " + coder + " x | " + thumb + " |\n\n";
+    for (int i = 0; i < 40; i++) markdown += coder;
+    markdown += "\n\n\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D " + coder + " \xD7\xA2\xD7\x95\xD7\x9C\xD7\x9D\n";
+    CHECK_EQ(SheetsOf(PackageOf(markdown), 300, &fonts)->parts[0]->emoji.size(), size_t(0));
+    fonts.SetEmoji(true);
+    const auto layout = SheetsOf(PackageOf(markdown), 300, &fonts);
+    CHECK(layout->emoji);
+    size_t emoji = 0, walked = 0, places = 0;
+    for (const auto& part : layout->parts) {
+        const std::string_view text = part->chunk->text;
+        uint32_t last = 0;
+        for (const doc::PlacedEmoji& e : part->emoji) {
+            CHECK(e.begin >= last);
+            last = e.end;
+            const std::string_view shown = text.substr(e.begin, e.end - e.begin);
+            CHECK_NEAR(e.advance, shown == thumb ? 2.4 : 1.2, 1e-6);
+            CHECK(shown == coder || shown == thumb || shown == keycap);
+            emoji++;
+        }
+        for (const doc::Line& line : part->lines) {
+            for (const uint32_t at : {line.begin, line.end}) {
+                const doc::PlacedEmoji* const around = part->EmojiAt(at);
+                CHECK(!around || around->begin == at);
+            }
+            for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
+                const doc::Span& span = part->spans[i];
+                if (span.object != doc::kNone) continue;
+                float width = 0;
+                doc::Walk(*part, span, layout->FaceOf(span), [&](uint32_t at, uint32_t length, uint32_t cp, float advance) {
+                    width += advance;
+                    if (cp != doc::kPicture) return true;
+                    walked++;
+                    const doc::PlacedEmoji* const e = part->EmojiAt(at);
+                    CHECK(e && e->begin == at && e->end == at + length);
+                    // A point on it is the place before or behind it.
+                    const float a = doc::XOf(*layout, *part, line, at), b = doc::XOf(*layout, *part, line, at + length);
+                    if (!line.mixed) {
+                        places++;
+                        CHECK_NEAR(b - a, e->advance * span.size, 0.01);
+                        CHECK_EQ(doc::PositionAt(*layout, *part, line, a + (b - a) * 0.3f), at);
+                        CHECK_EQ(doc::PositionAt(*layout, *part, line, a + (b - a) * 0.7f), at + length);
+                    }
+                    return true;
+                });
+                CHECK_NEAR(width, span.width, 0.05);
+            }
+        }
+    }
+    CHECK_EQ(emoji, size_t(45));
+    CHECK_EQ(walked, emoji);
+    CHECK_EQ(places, emoji - 1);
 }

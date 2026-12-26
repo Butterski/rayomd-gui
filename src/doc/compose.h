@@ -54,6 +54,8 @@ private:
 class Composer {
 public:
     Composer(const ComposeStyles& styles, FormulaCache& formulas) : styles_(styles), formulas_(formulas) {}
+    // Whose emoji are pictures (FontLibrary::EmojiAdvance) in what is composed from now on; nullptr, as at first: none.
+    void SetEmoji(FontLibrary* fonts) { emoji_ = fonts; }
 
     // Lays `chunk` out in `width`; pictures are at most `maxHeight` high.
     std::shared_ptr<ChunkLayout> Compose(const Flow& flow, const std::shared_ptr<const Chunk>& chunk, float width, float maxHeight,
@@ -101,6 +103,8 @@ private:
 
     void Measure(const Paragraph& paragraph, float width);
     void MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32_t end);
+    // Notes the emoji at `at` of a run that ends at `end` (ChunkLayout::emoji); nullptr for other text, and for one without a picture.
+    const PlacedEmoji* TakeEmoji(uint32_t at, uint32_t end);
     void MeasureObject(uint32_t run, const ComposeStyles::Font& font, float width);
     float AdvanceAt(const ComposeStyles::Font& font, uint32_t at, size_t& length) const;
     void Order(float start, bool last);
@@ -109,6 +113,7 @@ private:
 
     const ComposeStyles& styles_;
     FormulaCache& formulas_;
+    FontLibrary* emoji_ = nullptr;
     const Flow* flow_ = nullptr;
     const Chunk* c_ = nullptr;
     const ChunkNumbers* numbers_ = nullptr;

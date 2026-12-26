@@ -20,8 +20,10 @@ bool Extends(uint32_t cp) {
     return cp >= 0x300 && cp != 0x3000 && (text::CellWidth(cp) == 0 || cp == 0x200D) && cp != 0x200B;
 }
 
-// The end of the character at `at`, what it carries included.
-uint32_t CharacterEnd(std::string_view text, uint32_t at, uint32_t end) {
+// The end of the character at `at`, what it carries included, or of the emoji it begins.
+uint32_t CharacterEnd(const ChunkLayout& part, uint32_t at, uint32_t end) {
+    if (const PlacedEmoji* const emoji = part.EmojiAt(at)) return emoji->end;
+    const std::string_view text = part.chunk->text;
     uint32_t length = 1;
     uint32_t cp = Decode(text, at, length);
     at += length;
@@ -34,10 +36,12 @@ uint32_t CharacterEnd(std::string_view text, uint32_t at, uint32_t end) {
     return at;
 }
 
-uint32_t CharacterStart(std::string_view text, uint32_t begin, uint32_t at) {
+uint32_t CharacterStart(const ChunkLayout& part, uint32_t begin, uint32_t at) {
+    const std::string_view text = part.chunk->text;
     for (;;) {
         do at--;
         while (at > begin && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80);
+        if (const PlacedEmoji* const emoji = part.EmojiAt(at)) return emoji->begin;
         uint32_t length = 1;
         if (at <= begin || !Extends(Decode(text, at, length))) return at;
     }
@@ -235,9 +239,10 @@ TextPosition PageMap::Last() const {
 
 TextPosition PageMap::Next(const TextPosition& p) const {
     if (!p.Valid()) return First();
-    const Chunk& chunk = ChunkOf(p);
+    const ChunkLayout& laid = *layout_->parts[p.part];
+    const Chunk& chunk = *laid.chunk;
     const Paragraph& paragraph = chunk.paragraphs[p.paragraph];
-    if (p.at < paragraph.textEnd) return {p.part, p.paragraph, CharacterEnd(chunk.text, p.at, paragraph.textEnd)};
+    if (p.at < paragraph.textEnd) return {p.part, p.paragraph, CharacterEnd(laid, p.at, paragraph.textEnd)};
     uint32_t next = p.paragraph + 1;
     for (uint32_t part = p.part; part < layout_->parts.size(); part++, next = 0) {
         const Chunk& c = *layout_->parts[part]->chunk;
@@ -250,9 +255,10 @@ TextPosition PageMap::Next(const TextPosition& p) const {
 
 TextPosition PageMap::Previous(const TextPosition& p) const {
     if (!p.Valid()) return First();
-    const Chunk& chunk = ChunkOf(p);
+    const ChunkLayout& laid = *layout_->parts[p.part];
+    const Chunk& chunk = *laid.chunk;
     const Paragraph& paragraph = chunk.paragraphs[p.paragraph];
-    if (p.at > paragraph.textBegin) return {p.part, p.paragraph, CharacterStart(chunk.text, paragraph.textBegin, p.at)};
+    if (p.at > paragraph.textBegin) return {p.part, p.paragraph, CharacterStart(laid, paragraph.textBegin, p.at)};
     size_t before = p.paragraph;
     for (size_t part = p.part + size_t(1); part-- > 0;) {
         const Chunk& c = *layout_->parts[part]->chunk;
@@ -267,14 +273,15 @@ TextPosition PageMap::Previous(const TextPosition& p) const {
 
 TextPosition PageMap::NextWord(const TextPosition& p) const {
     if (!p.Valid()) return First();
-    const Chunk& chunk = ChunkOf(p);
+    const ChunkLayout& laid = *layout_->parts[p.part];
+    const Chunk& chunk = *laid.chunk;
     const Paragraph& paragraph = chunk.paragraphs[p.paragraph];
     if (p.at >= paragraph.textEnd) return Next(p);
     TextPosition to = p;
     uint32_t length = 1;
     const auto here = [&] { return Decode(chunk.text, to.at, length); };
     const auto skip = [&](auto&& like) {
-        while (to.at < paragraph.textEnd && like(here())) to.at = CharacterEnd(chunk.text, to.at, paragraph.textEnd);
+        while (to.at < paragraph.textEnd && like(here())) to.at = CharacterEnd(laid, to.at, paragraph.textEnd);
     };
     const uint32_t first = here();
     if (WordCharacter(first)) skip(WordCharacter);
@@ -285,12 +292,13 @@ TextPosition PageMap::NextWord(const TextPosition& p) const {
 
 TextPosition PageMap::PreviousWord(const TextPosition& p) const {
     if (!p.Valid()) return First();
-    const Chunk& chunk = ChunkOf(p);
+    const ChunkLayout& laid = *layout_->parts[p.part];
+    const Chunk& chunk = *laid.chunk;
     const Paragraph& paragraph = chunk.paragraphs[p.paragraph];
     if (p.at <= paragraph.textBegin) return Previous(p);
     TextPosition to = p;
     uint32_t length = 1;
-    const auto before = [&] { return CharacterStart(chunk.text, paragraph.textBegin, to.at); };
+    const auto before = [&] { return CharacterStart(laid, paragraph.textBegin, to.at); };
     const auto skip = [&](auto&& like) {
         while (to.at > paragraph.textBegin && like(Decode(chunk.text, before(), length))) to.at = before();
     };
@@ -302,26 +310,27 @@ TextPosition PageMap::PreviousWord(const TextPosition& p) const {
 }
 
 void PageMap::Word(const TextPosition& p, TextPosition& begin, TextPosition& end) const {
-    const Chunk& chunk = ChunkOf(p);
+    const ChunkLayout& laid = *layout_->parts[p.part];
+    const Chunk& chunk = *laid.chunk;
     const Paragraph& paragraph = chunk.paragraphs[p.paragraph];
     begin = end = p;
     if (paragraph.textBegin == paragraph.textEnd) return;
     uint32_t length = 1;
     uint32_t from = p.at;
     if (from == paragraph.textEnd || (from > paragraph.textBegin && text::IsWhiteSpace(Decode(chunk.text, from, length)))) {
-        from = CharacterStart(chunk.text, paragraph.textBegin, from);
+        from = CharacterStart(laid, paragraph.textBegin, from);
     }
     const uint32_t at = Decode(chunk.text, from, length);
     const bool word = WordCharacter(at), space = text::IsWhiteSpace(at);
     const auto alike = [&](uint32_t cp) { return WordCharacter(cp) == word && text::IsWhiteSpace(cp) == space; };
     begin.at = from;
-    end.at = CharacterEnd(chunk.text, from, paragraph.textEnd);
+    end.at = CharacterEnd(laid, from, paragraph.textEnd);
     while (begin.at > paragraph.textBegin) {
-        const uint32_t before = CharacterStart(chunk.text, paragraph.textBegin, begin.at);
+        const uint32_t before = CharacterStart(laid, paragraph.textBegin, begin.at);
         if (!alike(Decode(chunk.text, before, length))) break;
         begin.at = before;
     }
-    while (end.at < paragraph.textEnd && alike(Decode(chunk.text, end.at, length))) end.at = CharacterEnd(chunk.text, end.at, paragraph.textEnd);
+    while (end.at < paragraph.textEnd && alike(Decode(chunk.text, end.at, length))) end.at = CharacterEnd(laid, end.at, paragraph.textEnd);
 }
 
 TextPosition PageMap::LineStart(const TextPosition& p) const {
@@ -337,7 +346,7 @@ TextPosition PageMap::LineEnd(const TextPosition& p) const {
     const Paragraph& paragraph = ParagraphOf(p);
     uint32_t end = line.end;
     // Before the space or line break a wrapped line ends with, which belongs to the caret's next line.
-    if (end < paragraph.textEnd && end > line.begin) end = CharacterStart(ChunkOf(p).text, paragraph.textBegin, end);
+    if (end < paragraph.textEnd && end > line.begin) end = CharacterStart(*layout_->parts[p.part], paragraph.textBegin, end);
     return {p.part, p.paragraph, end};
 }
 
@@ -378,7 +387,7 @@ TextPosition PageMap::Vertical(const TextPosition& p, float x, int down) const {
                     bestAcross = across;
                     best = {placed.part, l.paragraph, PositionAt(*layout_, part, l, left)};
                     if (best.at == l.end && l.end < part.chunk->paragraphs[l.paragraph].textEnd && l.end > l.begin) {
-                        best.at = CharacterStart(part.chunk->text, l.begin, l.end);
+                        best.at = CharacterStart(part, l.begin, l.end);
                     }
                     bestPlace = {static_cast<uint32_t>(page), k, top};
                 }

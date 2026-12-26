@@ -142,6 +142,13 @@ public:
     // `embedded` before the system's. Waits for the font index's scan. Any thread.
     const Typeface& Get(std::string_view families, bool bold, bool italic, const std::vector<EmbeddedFont>* embedded = nullptr);
 
+    // Whether what is laid out from now on has pictures for emoji (text/emoji.h); at first not. Any thread.
+    void SetEmoji(bool on);
+    bool Emoji() const;
+    // The advance in em of `emoji` (all of text::EmojiLength), 0 for one that stays text. The first call reads the system's
+    // emoji font, and each new emoji is measured: for a thread nobody waits for. Any thread.
+    float EmojiAdvance(std::string_view emoji);
+
 private:
     friend class Typeface;
     struct Impl;
