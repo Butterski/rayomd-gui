@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // CFF font programs: the 'CFF ' table of an OpenType font, or a bare CFF (a PDF's FontFile3
 // /Type1C or /CIDFontType0C). The tables are checked by the engine's TinyPdf::Internal::Cff
-// reader; each glyph is desubroutinized there and run through our Type 2 interpreter here.
+// reader; each glyph runs through our Type 2 interpreter here.
 // Every read is bounds-checked: font programs are untrusted.
 #pragma once
 
@@ -13,7 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <utility>
+#include <string_view>
 #include <vector>
 
 namespace rgui::text {
@@ -24,13 +24,14 @@ class CffCharset {
 public:
     bool Read(const uint8_t* data, size_t size, uint32_t offset, uint16_t glyphCount);
     // The first glyph whose SID or CID is `id`, or 0 (.notdef) when none has it.
-    uint16_t GlyphFor(uint16_t id) const;
+    uint16_t GlyphFor(uint16_t id) const { return id < glyphs_.size() ? glyphs_[id] : 0; }
     // The SID or CID of `glyph`, or 0 when it is out of range.
     uint16_t IdOf(uint16_t glyph) const { return glyph < ids_.size() ? ids_[glyph] : 0; }
+    size_t Bytes() const { return (ids_.size() + glyphs_.size()) * sizeof(uint16_t); }
 
 private:
-    std::vector<uint16_t> ids_;                          // glyph -> SID or CID
-    std::vector<std::pair<uint16_t, uint16_t>> byId_;    // (id, glyph), sorted by id then glyph
+    std::vector<uint16_t> ids_;     // glyph -> SID or CID
+    std::vector<uint16_t> glyphs_;  // SID or CID -> glyph, up to the highest that a glyph has
 };
 
 // The encoding of a name-keyed font: code -> glyph, formats 0 and 1 with their supplements, or
@@ -71,7 +72,13 @@ public:
     // or defaultWidthX without one. False for a malformed glyph.
     bool Advance(uint16_t glyph, double& width) const;
 
+    // What it holds beside the font's bytes, itself not counted.
+    size_t TableBytes() const { return charset_.Bytes() + fds_.size() * sizeof(FdInfo); }
+
     const CffCharset& Charset() const { return charset_; }
+    // The font's own string of an SID from 391 on, which a name-keyed charset names glyphs by; a view of
+    // its bytes, empty below 391 (the standard strings) and past the last.
+    std::string_view String(uint16_t sid) const;
     // Name-keyed fonts only; a CID-keyed font's encoding maps nothing.
     const CffEncoding& Encoding() const { return encoding_; }
 
@@ -80,6 +87,9 @@ public:
     gfx::Matrix UnitsToEm(uint16_t glyph) const override { return GlyphMatrix(glyph); }
 
 private:
+    // Outline and Advance, for `part` of an accented letter; without `out` only the advance.
+    bool Draw(uint16_t glyph, gfx::Path* out, const gfx::Matrix& m, double* advance, bool part) const;
+
     struct FdInfo {
         double defaultWidthX = 0;
         double nominalWidthX = 0;
@@ -93,6 +103,7 @@ private:
     bool hasTopMatrix_ = false;
     CffCharset charset_;
     CffEncoding encoding_;
+    TinyPdf::Internal::Cff::Index strings_;
     uint32_t id_ = 0;
 };
 

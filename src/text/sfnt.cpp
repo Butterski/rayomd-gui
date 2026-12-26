@@ -3,6 +3,7 @@
 // cmap formats 4 and 12, the table directory and the collection header).
 #include "text/sfnt.h"
 
+#include <algorithm>
 #include <atomic>
 
 namespace rgui::text {
@@ -210,6 +211,11 @@ uint32_t FaceCount(const uint8_t* data, size_t size) {
     return tag == 0x00010000u || tag == Tag('O', 'T', 'T', 'O') || tag == Tag('t', 'r', 'u', 'e') ? 1 : 0;
 }
 
+TableSpan FindCffTable(const uint8_t* data, size_t size) {
+    Directory dir;
+    return ReadDirectory(data, size, 0, dir) ? dir.cff : TableSpan();
+}
+
 bool ReadFaceInfo(const uint8_t* data, size_t size, uint32_t faceIndex, FaceInfo& info) {
     info = FaceInfo();
     Directory dir;
@@ -341,103 +347,132 @@ bool FontFace::Open(const uint8_t* data, size_t size, uint32_t faceIndex) {
     if (dir.post.length >= 16) face.fixedPitch_ = U32(data + dir.post.offset + 12) != 0;
     face.lines_ = ReadLineMetrics(data, dir, unitsPerEm);
 
-    if (dir.cmap.length >= 4) {
-        const uint8_t* const cmap = data + dir.cmap.offset;
-        size_t records = U16(cmap + 2);
-        if (4 + records * 8 > dir.cmap.length) records = (dir.cmap.length - 4) / 8;
-        static constexpr struct {
-            uint16_t platform, encoding;
-        } kPreference[] = {{3, 10}, {0, 4}, {0, 6}, {3, 1}, {0, 3}};
-        const uint32_t cmapEnd = dir.cmap.offset + dir.cmap.length;
-        for (const auto& want : kPreference) {
-            for (size_t i = 0; i < records && face.cmapFormat_ == 0; i++) {
-                const uint8_t* const r = cmap + 4 + i * 8;
-                if (U16(r) != want.platform || U16(r + 2) != want.encoding) continue;
-                const uint32_t offset = U32(r + 4);
-                if (offset > dir.cmap.length || dir.cmap.length - offset < 16) continue;
-                const uint32_t at = dir.cmap.offset + offset;
-                const uint16_t format = U16(data + at);
-                if (format == 4) {
-                    const uint32_t segCount = U16(data + at + 6) / 2u;
-                    if (segCount == 0 || static_cast<uint64_t>(at) + 16 + 8ull * segCount > cmapEnd) continue;
-                    face.cmapCount_ = segCount;
-                } else if (format == 12) {
-                    const uint32_t groups = U32(data + at + 12);
-                    if (static_cast<uint64_t>(at) + 16 + 12ull * groups > cmapEnd) continue;
-                    face.cmapCount_ = groups;
-                } else {
-                    continue;
-                }
-                face.cmapFormat_ = format;
-                face.cmapOffset_ = at;
-                face.cmapEnd_ = cmapEnd;
-            }
-            if (face.cmapFormat_ != 0) break;
-        }
+    face.cmap_ = dir.cmap;
+    face.post_ = dir.post;
+    static constexpr struct {
+        uint16_t platform;
+        int encoding;
+    } kPreference[] = {{3, 10}, {0, 4}, {0, 6}, {3, 1}, {0, 3}};
+    for (const auto& want : kPreference) {
+        const CharMap map = face.FindCharMap(want.platform, want.encoding);
+        if (map.format != 4 && map.format != 12) continue;
+        face.unicode_ = map;
+        break;
     }
     face.id_ = NewGlyphSourceId();
     *this = face;
     return true;
 }
 
-uint16_t FontFace::GlyphForCodePoint(uint32_t cp) const {
-    const uint8_t* const base = data_ + cmapOffset_;
+namespace {
+
+// The subtable at `at` of `data`, which it may read up to `end`; none when that is not enough for it.
+CharMap ReadCharMap(const uint8_t* data, uint32_t at, uint32_t end) {
+    CharMap map;
+    map.offset = at;
+    map.end = end;
+    const uint32_t room = end - at;
+    if (room < 10) return {};
+    const uint16_t format = U16(data + at);
+    if (format == 0) {
+        map.count = 256;
+        if (room < 6 + 256) return {};
+    } else if (format == 4) {
+        map.count = U16(data + at + 6) / 2u;
+        if (map.count == 0 || room < 16 + 8 * map.count) return {};
+    } else if (format == 6) {
+        map.count = U16(data + at + 8);
+        if (room < 10 + 2 * map.count) return {};
+    } else if (format == 12) {
+        if (room < 16) return {};
+        map.count = U32(data + at + 12);
+        if (map.count > (room - 16) / 12) return {};
+    } else {
+        return {};
+    }
+    map.format = format;
+    return map;
+}
+
+} // namespace
+
+CharMap FontFace::FindCharMap(uint16_t platform, int encoding) const {
+    if (cmap_.length < 4) return {};
+    const uint8_t* const cmap = data_ + cmap_.offset;
+    const size_t records = std::min<size_t>(U16(cmap + 2), (cmap_.length - 4) / 8);
+    for (size_t i = 0; i < records; i++) {
+        const uint8_t* const record = cmap + 4 + i * 8;
+        if (U16(record) != platform || (encoding >= 0 && U16(record + 2) != encoding)) continue;
+        const uint32_t offset = U32(record + 4);
+        if (offset > cmap_.length) continue;
+        if (const CharMap map = ReadCharMap(data_, cmap_.offset + offset, cmap_.offset + cmap_.length)) return map;
+    }
+    return {};
+}
+
+uint16_t FontFace::GlyphFor(const CharMap& map, uint32_t code) const {
+    const uint8_t* const base = data_ + map.offset;
     uint32_t glyph = 0;
-    if (cmapFormat_ == 4) {
-        if (cp > 0xFFFF) return 0;
-        const uint32_t segs = cmapCount_;
+    if (map.format == 4) {
+        if (code > 0xFFFF) return 0;
+        const uint32_t segs = map.count;
         const uint8_t* const ends = base + 14;
         uint32_t low = 0, high = segs;
         while (low < high) {
             const uint32_t mid = (low + high) / 2;
-            if (U16(ends + 2 * mid) < cp) low = mid + 1;
+            if (U16(ends + 2 * mid) < code) low = mid + 1;
             else high = mid;
         }
         if (low == segs) return 0;
         const uint32_t start = U16(base + 16 + 2 * segs + 2 * low);
-        if (start > cp) return 0;
+        if (start > code) return 0;
         const uint16_t delta = U16(base + 16 + 4 * segs + 2 * low);
-        const uint32_t rangeAt = cmapOffset_ + 16 + 6 * segs + 2 * low;
+        const uint32_t rangeAt = map.offset + 16 + 6 * segs + 2 * low;
         const uint16_t rangeOffset = U16(data_ + rangeAt);
         if (rangeOffset == 0) {
-            glyph = (cp + delta) & 0xFFFF;
+            glyph = (code + delta) & 0xFFFF;
         } else {
-            const uint64_t at = static_cast<uint64_t>(rangeAt) + rangeOffset + 2ull * (cp - start);
-            if (at + 2 > cmapEnd_) return 0;
+            const uint64_t at = static_cast<uint64_t>(rangeAt) + rangeOffset + 2ull * (code - start);
+            if (at + 2 > map.end) return 0;
             const uint16_t value = U16(data_ + at);
             glyph = value == 0 ? 0 : (value + delta) & 0xFFFF;
         }
-    } else if (cmapFormat_ == 12) {
+    } else if (map.format == 12) {
         const uint8_t* const groups = base + 16;
-        uint32_t low = 0, high = cmapCount_;
+        uint32_t low = 0, high = map.count;
         while (low < high) {
             const uint32_t mid = low + (high - low) / 2;
-            if (U32(groups + 12ull * mid + 4) < cp) low = mid + 1;
+            if (U32(groups + 12ull * mid + 4) < code) low = mid + 1;
             else high = mid;
         }
-        if (low == cmapCount_) return 0;
+        if (low == map.count) return 0;
         const uint8_t* const g = groups + 12ull * low;
         const uint32_t start = U32(g);
-        if (start > cp) return 0;
-        const uint64_t value = static_cast<uint64_t>(U32(g + 8)) + (cp - start);
+        if (start > code) return 0;
+        const uint64_t value = static_cast<uint64_t>(U32(g + 8)) + (code - start);
         glyph = value > 0xFFFF ? 0 : static_cast<uint32_t>(value);
+    } else if (map.format == 0) {
+        glyph = code < 256 ? base[6 + code] : 0;
+    } else if (map.format == 6) {
+        const uint32_t first = U16(base + 6);
+        glyph = code >= first && code - first < map.count ? U16(base + 10 + 2 * (code - first)) : 0;
     }
     return glyph < glyphCount_ ? static_cast<uint16_t>(glyph) : 0;
 }
 
 void FontFace::CodePages(uint64_t (&pages)[kCodePageWords]) const {
-    const uint8_t* const base = data_ + cmapOffset_;
+    const uint8_t* const base = data_ + unicode_.offset;
     const auto add = [&](uint32_t first, uint32_t last) {
         if (last > 0x10FFFF) last = 0x10FFFF;
         for (uint32_t page = first >> 8; first <= last && page <= last >> 8; page++) pages[page / 64] |= 1ull << (page % 64);
     };
-    if (cmapFormat_ == 4) {
-        for (uint32_t i = 0; i < cmapCount_; i++) {
-            const uint16_t start = U16(base + 16 + 2 * cmapCount_ + 2 * i);
+    if (unicode_.format == 4) {
+        for (uint32_t i = 0; i < unicode_.count; i++) {
+            const uint16_t start = U16(base + 16 + 2 * unicode_.count + 2 * i);
             if (start != 0xFFFF) add(start, U16(base + 14 + 2 * i));
         }
-    } else if (cmapFormat_ == 12) {
-        for (uint32_t i = 0; i < cmapCount_; i++) add(U32(base + 16 + 12ull * i), U32(base + 20 + 12ull * i));
+    } else if (unicode_.format == 12) {
+        for (uint32_t i = 0; i < unicode_.count; i++) add(U32(base + 16 + 12ull * i), U32(base + 20 + 12ull * i));
     }
 }
 

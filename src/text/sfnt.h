@@ -44,6 +44,20 @@ struct TableSpan {
     uint32_t length = 0;
 };
 
+// The 'CFF ' table of the font in `data`, which needs no other; an empty span when it has none.
+TableSpan FindCffTable(const uint8_t* data, size_t size);
+
+// A subtable of a face's cmap, of format 0, 4, 6 or 12; format 0xFFFF for none.
+struct CharMap {
+    static constexpr uint16_t kNone = 0xFFFF;
+    uint16_t format = kNone;
+    uint32_t offset = 0;   // in the font's bytes
+    uint32_t end = 0;      // of what it may read
+    uint32_t count = 0;    // format 4: segments; 12: groups; else codes
+
+    explicit operator bool() const { return format != kNone; }
+};
+
 // What lines of a font's text are made of, in font units (y up, descender and lineGap as the table
 // has them).
 struct LineMetrics {
@@ -84,8 +98,12 @@ public:
 
     // The glyph cmap maps `codePoint` to, or 0. The subtable is the first of (3,10), (0,4),
     // (0,6), (3,1), (0,3) that is format 4 or 12.
-    uint16_t GlyphForCodePoint(uint32_t codePoint) const;
-    bool HasCmap() const { return cmapFormat_ != 0; }
+    uint16_t GlyphForCodePoint(uint32_t codePoint) const { return GlyphFor(unicode_, codePoint); }
+    bool HasCmap() const { return static_cast<bool>(unicode_); }
+    // The first readable subtable of a platform and, but for -1, an encoding, whatever codes it is for;
+    // and the glyph it maps `code` to, or 0.
+    CharMap FindCharMap(uint16_t platform, int encoding) const;
+    uint16_t GlyphFor(const CharMap& map, uint32_t code) const;
     // Sets bit p of `pages` for every p for which the cmap may map a code point of [256 p, 256 p + 255].
     static constexpr size_t kCodePageWords = 0x1100 / 64;
     void CodePages(uint64_t (&pages)[kCodePageWords]) const;
@@ -98,6 +116,7 @@ public:
     TableSpan Glyf() const { return glyf_; }
     TableSpan Loca() const { return loca_; }
     bool LongLoca() const { return longLoca_; }
+    TableSpan Post() const { return post_; }
     // The CFF program of an OpenType CFF face (closed for TrueType outlines).
     const CffOutlines& Cff() const { return cff_; }
 
@@ -126,10 +145,9 @@ private:
     TableSpan hmtx_;
     TableSpan glyf_;
     TableSpan loca_;
-    uint16_t cmapFormat_ = 0;     // 4, 12, or 0 when there is no usable subtable
-    uint32_t cmapOffset_ = 0;     // of the subtable, in data_
-    uint32_t cmapEnd_ = 0;        // the end of what the subtable may read
-    uint32_t cmapCount_ = 0;      // format 4: segCount; format 12: numGroups
+    TableSpan cmap_;
+    TableSpan post_;
+    CharMap unicode_;
     CffOutlines cff_;
 };
 
