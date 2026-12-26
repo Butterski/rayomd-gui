@@ -20,7 +20,7 @@ struct DocumentName {
 
 // The names a document gives, in its order, each once: at most kMaxNames, their captions cut to
 // kMaxCaptionBytes, kMaxNamesTotal bytes in all. Those in fenced code, inline code and the front matter are
-// none. Linear; a text without names is only searched for braces.
+// none. Linear; a text without names is only searched for '#'.
 constexpr size_t kMaxNames = 1000;
 constexpr size_t kMaxCaptionBytes = 100;
 constexpr size_t kMaxNamesTotal = 64 * 1024;

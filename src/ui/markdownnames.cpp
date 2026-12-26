@@ -33,6 +33,14 @@ Label NextLabel(std::string_view text, size_t at) {
     return {};
 }
 
+// Whether "#fig:" or the like stands anywhere: a document without one gives no name, whatever braces its formulas have.
+bool MayName(std::string_view text) {
+    for (size_t at = text.find('#'); at != kNpos; at = text.find('#', at + 1)) {
+        if (engine::KindAt(text, at + 1) != Label::None) return true;
+    }
+    return false;
+}
+
 // Whether `line` under a text makes a heading of it.
 bool Underlines(std::string_view line) {
     line = Trimmed(line);
@@ -76,7 +84,7 @@ constexpr std::string_view kSmallWords[] = {"a", "an", "the", "of", "in", "on", 
 
 std::vector<DocumentName> DocumentNames(std::string_view text) {
     std::vector<DocumentName> names;
-    if (NextLabel(text, 0).kind == Label::None) return names;
+    if (!MayName(text)) return names;
     std::unordered_set<std::string_view> given;
     size_t total = 0;
     FenceTracker fence;
