@@ -131,6 +131,15 @@ private:
         }
     };
 
+    // [begin, end) of the Markdown written anew as `text`, in the document then: where the text put in begins and ends.
+    struct Rewrite {
+        size_t begin = 0;
+        size_t end = 0;
+        std::string text;
+        size_t first = 0;
+        size_t last = 0;
+    };
+
     void Do(Event event, ui::Context* ctx);
     void Settle();
     bool Waiting(Event event);      // puts it in the queue when it cannot be done now
@@ -139,16 +148,25 @@ private:
     void MoveTo(Position to, bool extend, float x = -1);
     uint32_t FirstAt(const Position& p) const;
     bool SourceBetween(const Position& from, const Position& to, size_t& begin, size_t& end) const;
+    bool FormulaBeside(const Paragraph& p, bool below) const;
     bool Find(const Position& p, Paragraph& out) const;
     bool FindCaption(const Position& p, Paragraph& out) const;
+    // What stands before and behind `p` in the sentence it is a piece of.
+    void Beside(const Paragraph& p, std::string& before, std::string& after) const;
     Position ParagraphStart(const Position& p) const;
     bool NextParagraph(const Position& p, Position& next) const;
     bool PreviousParagraph(const Position& p, Position& previous) const;
     bool BelowItem(const Paragraph& p) const;
+    bool InItem(const Paragraph& p) const { return p.item || BelowItem(p); }
 
     void TypeNow(std::string_view text);
     bool AtFence(const Paragraph& p, size_t& mark) const;
+    size_t WidenFence(const Paragraph& p, std::string_view content, std::vector<Replacement>& edits) const;
+    std::string CodeInside(const Paragraph& p) const;
+    void PutCode(const Paragraph& p, size_t begin, size_t end, const std::string& text);
     bool OpenCode();
+    bool AtThing(size_t at) const;
+    void TypeApart(std::string_view text);
     void TypeBeside(const Paragraph& p, std::string_view line);
     bool TypeStyled(std::string_view text);
     bool GoesOn(size_t lineStart) const;
@@ -160,27 +178,45 @@ private:
     bool Written(size_t at, std::string_view text, std::string& written, size_t& back, size_t& behind);
     void EnterNow(bool soft);
     void EraseNow(bool forward, bool word);
-    bool EraseSelection();
+    bool EraseSelection(bool& refused);
+    std::vector<Replacement> NoBlock(const Paragraph& p, size_t at) const;
+    bool EraseBeside(const Position& from, const Position& to, size_t begin, size_t end);
+    void EraseText(const Paragraph& p, size_t begin, size_t end, uint32_t upTo, bool more);
     void EraseRange(const Position& from, const Position& to);
     bool TakesPicture(const Position& picture, const Position& to) const;
-    std::string ContentIn(const Paragraph& p, doc::InlinePlace place, bool& anew) const;
+    bool ContentIn(const Paragraph& p, doc::InlinePlace place, bool item, std::string& content, bool& anew) const;
+    void KeepDash(size_t line, bool item, std::vector<Replacement>& edits) const;
     bool RemoveMarker(const Paragraph& p);
+    bool LoneBox(const Paragraph& p) const;
+    static std::string Hashes(const Paragraph& p);
     void Join(const Paragraph& first, const Paragraph& second);
     bool Blocks(const Paragraph& p, std::string_view text) const;
-    void SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits = {});
+    bool AllText(const Paragraph& p) const;
+    std::string HeadingEnd(const Paragraph& p, std::vector<Replacement>& edits) const;
+    void SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits = {}, const std::string& first = {}, const std::string& last = {});
     void PasteNow(std::string text);
     void PasteSpans(const Paragraph& p, std::vector<doc::InlineSpan> copied);
     void PasteBlocks(const Paragraph& p, std::string_view text);
     static std::string Paragraphs(std::string_view text);
     void CopySelection(ui::Context& ctx);
     void ToggleNow(Style style);
+    void MoveInside(size_t line, const Paragraph& item, const std::string& inside, std::vector<Replacement>& edits) const;
     void SetNow(Block block);
     void SetLinkNow(std::string_view target);
     bool Indent(bool outdent);
+    static bool Linked(const Paragraph& p);
+    static bool TakesPictures(const Paragraph& p);
+    static bool IsTitle(const Paragraph& p);
+    bool HasPicture(const Paragraph& p) const;
+    bool WholeCode(std::vector<Paragraph>& lines) const;
+    bool AsCode(const Paragraph& p, uint32_t from, uint32_t to, std::string& code) const;
 
     // ---- what Markdown shows, with the references of the document ----
     std::string Shown(std::string_view content, doc::InlinePlace place) const;
-    size_t BehindLetters(std::string_view content, size_t letters, doc::InlinePlace place) const;
+    std::string Shown(const std::vector<doc::InlineSpan>& spans, doc::InlinePlace place) const;
+    std::string Reading(const Paragraph& p, std::string_view content) const;
+    bool Ambiguous(std::string_view content) const;
+    size_t BehindLetters(std::string_view content, size_t letters, doc::InlinePlace place, bool item = false) const;
     // Where the caret is, by what is known around it.
     doc::InlinePlace Here() const { return inCell_ ? doc::InlinePlace::Cell : inHeading_ ? doc::InlinePlace::Heading : doc::InlinePlace::Line; }
     // Whether text at a place may belong to a reference, or make one: '@' in its word.
@@ -190,20 +226,34 @@ private:
     std::string Escaped(std::string_view text) const;
     // Whether a caption's place can hold `content`.
     static bool Holds(Caption caption, std::string_view content);
+    static bool ShowsPicture(const doc::InlineSpan& span);
     static bool IsReference(const doc::InlineSpan& span);
     // `spans` with what the writer of inline Markdown does not know of: names that would be taken for references, references
     // beside letters, what a caption's place does not take.
-    std::vector<doc::InlineSpan> Placed(const std::vector<doc::InlineSpan>& spans, Caption caption, doc::InlinePlace place) const;
+    // `part`: of a sentence, in the rest of which a mark in them could end.
+    std::vector<doc::InlineSpan> Placed(const std::vector<doc::InlineSpan>& spans, Caption caption, doc::InlinePlace place, bool part) const;
 
     size_t EndOf(const Paragraph& p) const;
+    size_t BehindBlanks(const Paragraph& p) const;
     std::string TextOf(const Paragraph& p, uint32_t from, uint32_t to) const;
+    doc::CharStyle Base(const Paragraph& p) const;
     std::string PieceSource(const Paragraph& p, const doc::Piece& piece) const;
-    std::vector<doc::InlineSpan> Spans(const Paragraph& p, uint32_t from, uint32_t to) const;
+    std::vector<doc::InlineSpan> Spans(const Paragraph& p, uint32_t from, uint32_t to, bool behind = true, bool marks = false) const;
     // The Markdown of a paragraph's content with [from, to) of its text replaced by nothing or styled anew.
-    std::string Written(const std::vector<doc::InlineSpan>& spans, Caption caption, doc::InlinePlace place) const;
+    std::string Written(const std::vector<doc::InlineSpan>& spans, Caption caption, doc::InlinePlace place, bool part = false) const;
     std::string Written(const std::vector<doc::InlineSpan>& spans, const Paragraph& p) const;
     std::string NoCaption(std::string text, const Paragraph& p) const;
-    std::string Written(std::vector<doc::InlineSpan> before, std::vector<doc::InlineSpan> after, const Paragraph& p, size_t& caret) const;
+    std::string Written(std::vector<doc::InlineSpan> before, const std::vector<doc::InlineSpan>& after, const Paragraph& p, size_t& caret) const;
+    size_t Behind(const std::string& shown, std::string_view text, const Paragraph& p) const;
+    static std::vector<doc::InlineSpan> Begun(std::vector<doc::InlineSpan> spans, const Paragraph& p);
+    bool Seam(const Paragraph& p, uint32_t at, bool before) const;
+    static bool Parts(std::string_view content);
+    bool InSentence(const Paragraph& p, const std::string& content) const;
+    static std::string Marker(const Paragraph& p);
+    bool Says(const Paragraph& p, const std::string& content, const std::string& wanted) const;
+    bool KeepsComments(const Paragraph& p, uint32_t from, uint32_t to, const Rewrite& out) const;
+    bool Rewritten(const Paragraph& p, uint32_t from, uint32_t to, const std::vector<doc::InlineSpan>& with, bool marks, Rewrite& out) const;
+    bool Rewritten(const Paragraph& p, uint32_t from, uint32_t to, const std::vector<doc::InlineSpan>& with, Rewrite& out) const;
     bool Styled(const Position& p, uint32_t at, Style style) const;
     std::string Copy(size_t begin, size_t end) const { return editor_.Buffer().Copy(begin, end - begin); }
     size_t LineStart(size_t at) const;
@@ -212,6 +262,7 @@ private:
     void Around(size_t at, size_t& begin, size_t& end) const;
     void Apply(std::vector<Replacement> replacements, size_t caret) { Apply(std::move(replacements), caret, caret); }
     void Apply(std::vector<Replacement> replacements, size_t anchor, size_t caret);
+    void Put(const Rewrite& anew, size_t caret) { Apply({{anew.begin, anew.end - anew.begin, anew.text}}, caret); }
 
     ui::TextEditor& editor_;
     bool obsidian_ = false;

@@ -521,8 +521,9 @@ TextPosition PageMap::InBlock(const Source& block, uint32_t firstPart, size_t ma
     uint32_t bestEnd = 0, bestSize = kNone;   // where the content of `best` ends, its size when it has the offset
     for (uint32_t part = firstPart; part < layout_->parts.size(); part++) {
         const Chunk& chunk = *layout_->parts[part]->chunk;
+        if (!note && part >= layout_->chunks) break;   // the notes come behind the text
         const size_t base = note ? markupBase : layout_->flow->chunkMarkup[part];
-        if (!note && (part >= layout_->chunks || base >= block.end)) break;
+        if (!note && base >= block.end) break;
         auto paragraph = std::partition_point(chunk.paragraphs.begin(), chunk.paragraphs.end(),
                                               [&](const Paragraph& p) { return !note && base + p.markup < block.begin; });
         for (; paragraph != chunk.paragraphs.end() && (note || base + paragraph->markup < block.end); ++paragraph) {
@@ -558,13 +559,17 @@ TextPosition PageMap::PositionOf(size_t source) const {
         const size_t relative = std::min(source - std::min(source, s.source), s.sourceEnd - s.source);
         return InBlock(s, first, 0, false, static_cast<uint32_t>(relative));
     };
-    if (block && source < block->sourceEnd) return inBody(*block);
-    // A note's definition lies between the blocks.
+    // A note's definition lies between the blocks or, behind a list, in the lines of one. Its end is its own unless
+    // something else begins there.
+    const std::pair<const uint32_t, Source>* found = nullptr;
     for (const auto& note : flow.noteSources) {
-        if (source < note.second.source || source >= note.second.sourceEnd) continue;
-        const auto number = layout_->noteNumbers.find(note.first);
-        if (number == layout_->noteNumbers.end()) break;
-        return InBlock(note.second, layout_->chunks + number->second - 1, 0, true, static_cast<uint32_t>(source - note.second.source));
+        if (source >= note.second.source && source <= note.second.sourceEnd && (!found || note.second.source > found->second.source)) found = &note;
+    }
+    if (found && (!block || block->source < found->second.source)) {
+        const auto number = layout_->noteNumbers.find(found->first);
+        if (number != layout_->noteNumbers.end()) {
+            return InBlock(found->second, layout_->chunks + number->second - 1, 0, true, static_cast<uint32_t>(source - found->second.source));
+        }
     }
     if (block) return inBody(*block);
     return !flow.sources.empty() ? inBody(flow.sources.front()) : TextPosition();

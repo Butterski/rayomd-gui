@@ -221,7 +221,8 @@ void InlineWriter::Collect(const Piece* pieces, size_t count) {
                 text_ += c;
                 escaped = c == '\\' && !escaped;
             }
-            AddSegment(begin, style & (kUnderline | kMark), number, true, true);
+            // Emphasis ends before a line's end and begins again behind it: the engine does not read all of it over one.
+            AddSegment(begin, style & (kUnderline | kMark), number, true, piece.text.find('\n') == std::string_view::npos);
             continue;
         }
         // Up to each control character: a line break is one, a tab is text, others are nothing.
@@ -542,20 +543,28 @@ void InlineWriter::FindDollars() {
     dollars_ = dollars_ || doubles > 1 || (foreign && any);
 }
 
-// What of the line's start would make a block of it: [forcedBegin_, forcedEnd_) is escaped.
-void InlineWriter::FindLineStart() {
+// Whether a token is Markdown that ends a line, with what the next one begins with.
+bool InlineWriter::EndsLine(const Token& token) const {
+    const std::string_view text = TokenText(token);
+    return token.kind == Token::Kind::Raw && text.find('\n') != std::string_view::npos && text.find_first_not_of(" \t\n>") == std::string_view::npos;
+}
+
+// What of a line's start, that of token `index`, would make a block of it: [forcedBegin_, forcedEnd_) is escaped.
+void InlineWriter::FindLineStart(size_t index) {
     forcedBegin_ = forcedEnd_ = 0;
-    if (options_.place != InlinePlace::Line || tokens_.empty() || tokens_[0].kind != Token::Kind::Text || tokens_[0].script) return;
-    const std::string_view text = TokenText(tokens_[0]);
-    const bool whole = tokens_.size() == 1;
+    const Token& token = tokens_[index];
+    if (token.script || (index == 0 ? options_.place != InlinePlace::Line : !EndsLine(tokens_[index - 1]))) return;
+    const std::string_view text = TokenText(token);
+    const bool whole = index + 1 == tokens_.size() || EndsLine(tokens_[index + 1]);
     size_t at = 0;
     while (at < text.size() && IsSpace(text[at])) at++;
     if (at == text.size()) return;
-    const std::string_view s = text.substr(at, whole ? visibleEnd_ - tokens_[0].begin - at : std::string_view::npos);
-    const char last = !whole ? '*' : visibleEnd_ < text_.size() ? ' ' : '\0';
+    const uint32_t end = std::min(token.end, visibleEnd_);
+    const std::string_view s = text.substr(at, whole ? end - token.begin - at : std::string_view::npos);
+    const char last = !whole ? '*' : end < token.end ? ' ' : '\0';
     const auto after = [&](size_t i) { return i < s.size() ? s[i] : i == s.size() ? last : '\0'; };
     const auto force = [&](size_t from, size_t count) {
-        forcedBegin_ = static_cast<uint32_t>(tokens_[0].begin + at + from);
+        forcedBegin_ = static_cast<uint32_t>(token.begin + at + from);
         forcedEnd_ = static_cast<uint32_t>(forcedBegin_ + count);
     };
     const auto run = [&](char c) {
@@ -582,8 +591,11 @@ void InlineWriter::FindLineStart() {
     case '+':
     case '*':
     case '_':
-        // A '-' alone is an item below another.
-        if ((s[0] != '_' && IsSpace(after(1))) || (s[0] != '+' && rule()) || (whole && s == "-")) force(0, 1);
+        // A '-' alone is an item below another, and under text a heading's line.
+        if ((s[0] != '_' && IsSpace(after(1))) || (s[0] != '+' && rule()) || (whole && (index > 0 ? run('-') : 1) == s.size() && s[0] == '-')) force(0, 1);
+        break;
+    case '=':
+        if (whole && index > 0 && run('=') == s.size()) force(0, 1);
         break;
     case '`':
     case '~':
@@ -653,7 +665,6 @@ void InlineWriter::FindEdits() {
     syntax_ = tokens_.size() > 1 || (!tokens_.empty() && tokens_[0].kind != Token::Kind::Text);
     greater_ = made_.find('>') != std::string::npos || text_.find('>') != std::string::npos;
     FindDollars();
-    FindLineStart();
     Later later;
     char next = '\0';   // the first character of what follows
     for (size_t t = tokens_.size(); t-- > 0;) {
@@ -691,6 +702,7 @@ void InlineWriter::FindEdits() {
 }
 
 void InlineWriter::ScanText(size_t index, Later& later, char& next) {
+    FindLineStart(index);
     const Token& token = tokens_[index];
     const uint32_t begin = token.begin, end = token.end;
     const std::string_view text = std::string_view(text_).substr(0, end);
@@ -706,6 +718,11 @@ void InlineWriter::ScanText(size_t index, Later& later, char& next) {
     for (uint32_t p = end; p-- > begin;) {
         const char c = text[p];
         const bool forced = p < forcedEnd_ && p >= forcedBegin_;
+        if (p == begin && ((c >= '0' && c <= '9') || c == '$') && left == '$' && tokens_[index - 1].kind == Token::Kind::Raw) {   // a formula does not end before one
+            syntax_ = true;
+            Escape(p, true);
+            continue;
+        }
         if (!kSyntax[static_cast<unsigned char>(c)] && !forced) continue;
         syntax_ = true;
         uint32_t cp = 0;
@@ -1100,7 +1117,15 @@ std::string InlineText(std::string_view markdown, const ReferenceWriter* referen
             end = from;
         }
     }
-    if (references && heading && text.find('@') != std::string::npos) text = references->Write(text, true);
+    if (!references || !heading || text.find('@') == std::string::npos) return text;
+    // Of a formula the engine has the dollar signs there, behind which a reference may begin.
+    static constexpr std::string_view kFormula = "\x02$";
+    const auto replace = [&text](std::string_view from, std::string_view to) {
+        for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) text.replace(at, from.size(), to);
+    };
+    replace(kObject, kFormula);
+    text = references->Write(text, true);
+    replace(kFormula, kObject);
     return text;
 }
 

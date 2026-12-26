@@ -102,7 +102,8 @@ private:
     void AddMade(uint32_t begin, Token::Kind kind);
     void AddTextToken(const Segment& segment, bool script);
     void FindDollars();
-    void FindLineStart();
+    bool EndsLine(const Token& token) const;
+    void FindLineStart(size_t index);
     void FindEdits();
     void ScanText(size_t token, Later& later, char& next);
     void Absorb(std::string_view markup, Later& later, bool code) const;
@@ -126,7 +127,7 @@ private:
     bool greater_ = false;                   // a '>' may follow a '<'
     bool dollars_ = false;                   // a '$' could open a formula
     bool syntax_ = false;                    // something the parser might take for syntax
-    uint32_t forcedBegin_ = 0;               // of the line's start, to be escaped whatever follows
+    uint32_t forcedBegin_ = 0;               // of a line's start, to be escaped whatever follows
     uint32_t forcedEnd_ = 0;
     uint32_t visibleEnd_ = 0;                // of text_, without the white space at its end
     std::string rewritten_;

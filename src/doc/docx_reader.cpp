@@ -325,16 +325,11 @@ private:
         p.textEnd = static_cast<uint32_t>(c_.text.size());
         p.runEnd = static_cast<uint32_t>(c_.runs.size());
         p.pieceEnd = static_cast<uint32_t>(c_.pieces.size());
+        mark_ = false;
         // The engine writes a task's box as the first text of a list paragraph without a marker.
         if (entry_->taskStyle && p.runEnd > p.runBegin && c_.runs[p.runBegin].kind == Run::Kind::Text) {
             const std::string_view text = c_.Text(p);
             p.task = text.substr(0, 3) == "\xE2\x98\x90" || text.substr(0, 3) == "\xE2\x98\x91";
-        }
-        // A picture that is not there shows its words, which the engine gives no place: they stand for all of it.
-        const uint32_t words = p.textBegin + (p.task ? static_cast<uint32_t>(sizeof("\xE2\x98\x90 ") - 1) : 0);
-        if (p.sourced && p.source < p.sourceEnd && p.pieceBegin == p.pieceEnd && words < p.textEnd) {
-            AddPiece(words, p.textEnd, p.source, p.sourceEnd, false);
-            p.pieceEnd++;
         }
         inParagraph_ = false;
     }
@@ -551,7 +546,6 @@ private:
                 RunContent(*run, link, name);
             }
         });
-        mark_ = false;
     }
 
     // A field whose result is not to be shown as text: its own object is.
@@ -603,8 +597,11 @@ private:
         const uint32_t end = static_cast<uint32_t>(c_.text.size());
         if (end == begin) return;
         AddRun(Run::Kind::Text, begin, end, run.style, LinkOf(link), kNone);
+        if (copied) mark_ = false;
         if (copied && !run.caps) {
             AddPiece(begin, end, source, one ? sourceEnd : source + (end - begin), !one);
+        } else if (mark_ && !run.caps) {
+            AddPiece(begin, end, markBegin_, markEnd_, false);   // in place of a missing picture, all of it
         }
     }
 
@@ -1168,7 +1165,7 @@ private:
     bool sourced_ = false;
     uint32_t source_ = 0;
     uint32_t sourceEnd_ = 0;
-    bool mark_ = false;            // a w:src before the object to come
+    bool mark_ = false;            // a w:src before the object, or the text in place of one, to come
     uint32_t markBegin_ = 0;
     uint32_t markEnd_ = 0;
     std::vector<std::pair<size_t, size_t>>* textBoxes_ = nullptr;
