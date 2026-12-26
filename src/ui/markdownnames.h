@@ -18,8 +18,8 @@ struct DocumentName {
     std::string caption;   // a figure's, table's or listing's words, a section's heading; empty for an equation
 };
 
-// The names a document gives, in its order, each once: at most kMaxNames, their captions cut to
-// kMaxCaptionBytes, kMaxNamesTotal bytes in all. Those in fenced code, inline code and the front matter are
+// The names a document gives, in its order, each once. The first kMaxNames have their captions, cut to
+// kMaxCaptionBytes, kMaxNamesTotal bytes in all; the others are only not to be given again. Those in fenced code, inline code and the front matter are
 // none. Linear; a text without names is only searched for '#'.
 constexpr size_t kMaxNames = 1000;
 constexpr size_t kMaxCaptionBytes = 100;

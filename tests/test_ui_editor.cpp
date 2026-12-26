@@ -1283,9 +1283,13 @@ RGUI_TEST("ui.markdown_names") {
     size_t total = 0;
     for (const md::DocumentName& name : md::DocumentNames(many)) {
         CHECK(name.caption.size() <= md::kMaxCaptionBytes);
-        total += name.name.size() + name.caption.size();
+        total += name.caption.size();
     }
     CHECK(total > md::kMaxNamesTotal / 2 && total <= md::kMaxNamesTotal);
+    // The captions end, the names do not: a new one is never one that is given.
+    CHECK_EQ(md::DocumentNames(many).size(), 3000u);
+    const std::vector<std::string> free = md::ProposeNames("fig", "2999", "figure", md::DocumentNames(many));
+    CHECK(free.size() == 1 && free[0] == "fig:2999-2");
     for (const char* piece : {"{", "{#fig:a", "{#fig:a}", "$${#eq:a}", "`{#fig:a}"}) {
         std::string line;
         while (line.size() < (1u << 20)) line += piece;

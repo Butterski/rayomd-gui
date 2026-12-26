@@ -1959,6 +1959,7 @@ void MainWindow::OnPreview(PreviewReady ready) {
         }
     } else {
         faults_ = TinyPdf::ReferenceFaults();
+        editor_.SetFaults({}, {});   // those of a build before
         SetStatus("Preview failed: " + ready.error, StatusKind::Error, true);
     }
     // Typed while it built: the next build starts now.

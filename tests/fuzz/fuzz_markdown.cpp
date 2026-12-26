@@ -60,13 +60,12 @@ int FuzzMarkdown(const uint8_t* data, size_t size) {
         if (files.Count() != found || files.Changed()) Fail("the same text shows other files");
     }
     const std::vector<md::DocumentName> names = md::DocumentNames(text);
-    if (names.size() > md::kMaxNames) Fail("too many names");
     total = 0;
     for (const md::DocumentName& name : names) {
         if (name.name.empty() || name.caption.size() > md::kMaxCaptionBytes || name.caption.find('\n') != std::string::npos) Fail("a name");
-        total += name.name.size() + name.caption.size();
+        total += name.caption.size();
     }
-    if (total > md::kMaxNamesTotal) Fail("names over their total");
+    if (total > md::kMaxNamesTotal) Fail("captions over their total");
 
     for (size_t start = 0; start < text.size();) {
         size_t end = text.find('\n', start);

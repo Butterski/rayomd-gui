@@ -117,7 +117,7 @@ std::vector<DocumentName> DocumentNames(std::string_view text) {
             if (!given.insert(label.name).second) continue;
             caption = caption.substr(0, CutAt(caption, kMaxCaptionBytes));
             total += label.name.size() + caption.size();
-            if (names.size() == kMaxNames || total > kMaxNamesTotal) return names;
+            if (names.size() >= kMaxNames || total > kMaxNamesTotal) caption = {};
             names.push_back({std::string(label.name), std::string(caption)});
         }
     }
@@ -152,13 +152,15 @@ std::vector<std::string> ProposeNames(std::string_view kind, std::string_view ca
     std::string all;
     for (size_t k = 0; k < telling.size() && k < 4 && all.size() + telling[k].size() < kMaxProposedBytes; k++) all += (k > 0 ? "-" : "") + telling[k];
 
+    std::unordered_set<std::string_view> given;
+    given.reserve(taken.size());
+    for (const DocumentName& other : taken) given.insert(other.name);
     std::vector<std::string> names;
     for (const std::string* slug : {&all, &telling.back(), &telling.front()}) {
         if (slug->empty()) continue;
         const std::string name = std::string(kind) + ":" + slug->substr(0, CutAt(*slug, kMaxProposedBytes));
         std::string free = name;
-        const auto same = [&](const DocumentName& other) { return other.name == free; };
-        for (int n = 2; std::any_of(taken.begin(), taken.end(), same); n++) free = name + "-" + std::to_string(n);
+        for (int n = 2; given.count(free) != 0; n++) free = name + "-" + std::to_string(n);
         if (std::find(names.begin(), names.end(), free) == names.end()) names.push_back(std::move(free));
     }
     return names;

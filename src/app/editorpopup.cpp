@@ -115,8 +115,9 @@ void EditorPopup::SetNames(std::vector<md::DocumentName> names) {
 
 void EditorPopup::NameCandidates() {
     all_.clear();
-    all_.reserve(names_.size());
-    for (const md::DocumentName& name : names_) all_.push_back(name.name);
+    const size_t count = std::min(names_.size(), md::kMaxNames);   // the first ones
+    all_.reserve(count);
+    for (size_t i = 0; i < count; i++) all_.push_back(names_[i].name);
 }
 
 void EditorPopup::WikiLinkCandidates() {
