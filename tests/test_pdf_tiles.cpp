@@ -174,6 +174,37 @@ RGUI_TEST("pdf.type3_glyphs") {
     CHECK(At(image, 15, 15) == 0 && At(image, 28, 12) == 0xFFFFFF);
 }
 
+// Glyphs that are pictures: a bitmap font's stencils, and the images of a font of coloured emoji.
+RGUI_TEST("pdf.type3_images") {
+    const std::string resources = "/FontBBox [0 0 1000 1000] /Resources << /XObject << /E 9 0 R >> /ColorSpace << /P "
+                                  "[/Indexed /DeviceRGB 1 <0000FFFF0000>] >> >>";
+    const auto glyph = [](const std::string& start, const std::string& image) {
+        return Stream(start + " q 1000 0 0 1000 0 0 cm " + image + " Q");
+    };
+    const std::vector<std::string> extra = {
+        Font(3, resources),
+        glyph("1000 0 0 0 1000 1000 d1", "BI /IM true /W 8 /H 1 ID \x0F EI"),     // the left half in the text's colour
+        glyph("1000 0 d0", "BI /W 8 /H 1 /CS /P /BPC 1 ID \x0F EI"),             // blue, then red
+        glyph("1000 0 d0", "/E Do"),                                             // the same, its lower half not there
+        Stream("\x0F\x0F", " /Subtype /Image /Width 8 /Height 2 /BitsPerComponent 1 /ColorSpace [/Indexed /DeviceRGB 1 "
+                           "<0000FFFF0000>] /SMask 10 0 R"),
+        Stream(std::string("\xFF\0", 2), " /Subtype /Image /Width 1 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray")};
+    // At once, from where they are kept in another colour, and too large to be kept.
+    for (const int scale : {1, 40}) {
+        const Image image = Page("0 1 0 rg BT /T 20 Tf 10 10 Td (abc) Tj 0 40 Td 0.5 g (abc) Tj ET", kFont, extra, "", 100 * scale);
+        const auto at = [&](int x, int y) { return At(image, x * scale + scale / 2, y * scale + scale / 2); };
+        CHECK(at(14, 20) == 0x00FF00 && at(26, 20) == 0xFFFFFF && at(14, 60) == 0x808080 && at(26, 60) == 0xFFFFFF);
+        for (const int y : {0, 40}) {
+            CHECK(at(34, y + 20) == 0x0000FF && at(46, y + 20) == 0xFF0000);
+            CHECK(at(54, y + 26) == 0x0000FF && at(66, y + 26) == 0xFF0000 && at(54, y + 13) == 0xFFFFFF);
+        }
+    }
+    // Through a mode as one picture.
+    const Image image = Page("1 1 0 rg 0 0 100 100 re f /M gs 0 1 1 rg BT /T 20 Tf 10 10 Td (abc) Tj ET", kFont, extra);
+    CHECK(At(image, 14, 20) == 0x00FF00 && At(image, 26, 20) == 0xFFFF00);
+    CHECK(At(image, 34, 20) == 0 && At(image, 46, 20) == 0xFF0000 && At(image, 54, 26) == 0 && At(image, 54, 13) == 0xFFFF00);
+}
+
 // A glyph is kept for every page: not one that was drawn for the place it was first shown at.
 RGUI_TEST("pdf.type3_kept") {
     const auto form = [](const std::string& content, const std::string& resources) {

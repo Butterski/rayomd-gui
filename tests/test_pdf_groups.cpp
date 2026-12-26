@@ -144,6 +144,8 @@ RGUI_TEST("pdf.blend_operators") {
         "2 J 12 w 0.8 0.2 0.8 RG 1 0 0.4 1 0 0 cm 30 30 m 50 60 l s",
         "0.9 0.5 0 rg 50 50 40 0 360 re 10 10 50 30 re 20 15 20 10 re f*",
         "q 60 20 -20 60 30 10 cm /I Do Q",
+        "q 60 20 -20 60 30 10 cm BI /W 2 /H 2 /CS /RGB /BPC 8 /F /AHx ID FF2020 20FF20 2020FF C0C020> EI Q",
+        "0.3 0.6 0.9 rg q 60 0 0 60 20 20 cm BI /IM true /W 8 /H 2 /F /AHx ID 0FF0> EI Q",
         "/F Do",
         "10 10 m 90 20 l 50 90 l h W n /S sh",
         "1 g 10 10 50 50 re W f 1 0 0 rg 40 40 50 50 re f",
