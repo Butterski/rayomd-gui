@@ -5,6 +5,7 @@
 #include "core/html.h"
 #include "core/inline_markdown.h"
 #include "core/markdown_parser.h"
+#include "doc/references.h"
 
 #include <algorithm>
 #include <cstring>
@@ -989,8 +990,13 @@ std::string InlineMarkdown(const std::vector<InlineSpan>& spans, InlinePlace pla
     return out;
 }
 
-std::string InlineText(std::string_view markdown) {
+std::string InlineText(std::string_view markdown, const ReferenceWriter* references, bool heading) {
     namespace engine = TinyPdf::Internal;
+    std::string written;
+    if (references && !heading && markdown.find('@') != std::string_view::npos) {
+        written = references->Write(markdown, false);
+        markdown = written;
+    }
     // Pictures, which the parser shows as their alternative texts, and line ends first: a space, or with two
     // spaces before it a line break.
     std::string source;
@@ -998,6 +1004,7 @@ std::string InlineText(std::string_view markdown) {
     std::unordered_map<std::string, int> labels;
     std::unordered_set<size_t> unclosed;   // lengths of runs of '`' that nothing after closes
     constexpr size_t kMaxAlternative = 8192;
+    static constexpr std::string_view kPictureEnd = "\xEE\x80\x81";   // U+E001 behind what stands for a picture's words
     engine::Html::QuoteCache quotes;
     engine::Html::TagToken tag;
     for (size_t i = 0; i < markdown.size();) {
@@ -1036,10 +1043,10 @@ std::string InlineText(std::string_view markdown) {
             size_t end = 0;
             if (c == '!' || c == '[') {
                 std::string alt;
-                engine::ImageSource picture;
+                engine::ImageSource image;
                 const std::string_view rest = markdown.substr(i, kMaxAlternative);
                 if ((rest.substr(0, 2) == "![" || rest.substr(0, 3) == "[![") && rest.find("](") != std::string_view::npos) {
-                    end = engine::ParseImageAt(markdown, i, alt, picture);
+                    end = engine::ParseImageAt(markdown, i, alt, image);
                 }
                 if (end == 0 && markdown.substr(i, 2) == "[^") {
                     const size_t close = markdown.find(']', i);
@@ -1052,7 +1059,19 @@ std::string InlineText(std::string_view markdown) {
                 if (length != 0 && tag.tag == engine::Html::Tag::Img && !tag.closing) end = i + length;
             }
             if (end != 0) {
-                source += kObject;
+                // Its brackets stay, and the delimiters in its words: one open before them would be closed by them, as the
+                // parser reads it.
+                const std::string_view picture = markdown.substr(i, end - i);
+                if (c == '<') source += kObject;
+                else {
+                    source += c == '[' ? "[![" : "![";
+                    source += kObject;
+                    for (const char mark : picture.substr(0, picture.rfind("]("))) {
+                        if (mark == '*' || mark == '_' || mark == '~') source += mark;
+                    }
+                    source += kPictureEnd;
+                    source += c == '[' ? "](x)](x)" : "](x)";
+                }
                 i = end;
             } else {
                 source += c;
@@ -1071,6 +1090,17 @@ std::string InlineText(std::string_view markdown) {
         else if (run.math == engine::InlineMath::None || engine::IsScript(run.math)) text += runs.Text(run);
         else text += kObject;
     }
+    static constexpr std::string_view kImage = "image: ";   // the parser's word before one
+    for (size_t end = text.find(kPictureEnd); end != std::string::npos; end = text.find(kPictureEnd, end)) {
+        const size_t at = text.rfind(kObject, end);
+        const size_t from = at != std::string::npos && at >= kImage.size() && text.compare(at - kImage.size(), kImage.size(), kImage) == 0 ? at - kImage.size() : at;
+        if (at == std::string::npos) end += kPictureEnd.size();
+        else {
+            text.replace(from, end + kPictureEnd.size() - from, kObject);
+            end = from;
+        }
+    }
+    if (references && heading && text.find('@') != std::string::npos) text = references->Write(text, true);
     return text;
 }
 

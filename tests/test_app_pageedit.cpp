@@ -10,12 +10,14 @@
 #include "text/emoji.h"
 #include "ui/texteditor.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <random>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -31,6 +33,7 @@ public:
     explicit Rig(std::string_view markdown, bool obsidian = false, rgui::doc::FontLibrary* emoji = nullptr)
         : page(editor), builder_(emoji ? *emoji : rgui::test::DocFonts()) {
         editor.SetEmoji(emoji != nullptr);
+        options_.sourcePath = std::string(rgui::test::SourceDir()) + "/tests/data/jpeg/page.md";   // where gray.jpg is
         if (obsidian) options_.dialect = TinyPdf::MarkdownDialect::Obsidian;
         page.SetObsidian(obsidian);
         // "|" is where the caret starts, "^" where the selection does.
@@ -148,8 +151,12 @@ public:
     // caret's paragraph and how much of its text is before the caret.
     struct Model {
         std::vector<std::string> kinds, texts;
+        std::vector<std::pair<size_t, size_t>> things;   // in the caret's paragraph, what is one thing: a reference
         size_t paragraph = 0, at = 0;
         bool caret = false, selected = false;
+        bool unplaced = false;   // some of its text has no place in the document
+        size_t first = 0;     // where the text of its paragraph begins, behind a task's box and "Figure 1: "
+        bool whole = false;   // the caret is at a rule, a picture or a formula that is a block: text goes beside it
         std::string All() const {
             std::string all;
             for (const std::string& text : texts) all += text + "\n";
@@ -167,6 +174,18 @@ public:
                 const rgui::doc::Paragraph& p = chunk.paragraphs[i];
                 const rgui::doc::ParagraphStyle& style = layout.flow->styles->paragraphs[p.style];
                 if (!p.sourced && p.textBegin == p.textEnd) continue;
+                model.unplaced = model.unplaced || !p.sourced;
+                if (caret.part == part && caret.paragraph == i) {
+                    if (p.pieceBegin < p.pieceEnd) model.first = chunk.pieces[p.pieceBegin].begin - p.textBegin;
+                    else if (p.sourced && p.source == p.sourceEnd) model.first = p.textEnd - p.textBegin;
+                    for (uint32_t k = p.pieceBegin; k < p.pieceEnd; k++) {
+                        const rgui::doc::Piece& piece = chunk.pieces[k];
+                        const size_t begin = piece.begin - p.textBegin, end = piece.end - p.textBegin;
+                        if (piece.copied) continue;
+                        if (k > p.pieceBegin && !chunk.pieces[k - 1].copied && chunk.pieces[k - 1].source == piece.source && !model.things.empty()) model.things.back().second = end;
+                        else model.things.push_back({begin, end});
+                    }
+                }
                 std::string kind = std::to_string(static_cast<int>(style.role)) + "." + std::to_string(style.level);
                 if (p.item) kind += layout.flow->lists[p.list].levels[p.listLevel].ordered ? " number" : " bullet";
                 if (p.task) kind += " task";
@@ -190,6 +209,14 @@ public:
         }
         TextPosition a, b;
         model.selected = page.Selection(a, b);
+        size_t begin = 0, end = 0;
+        if (model.caret && map.ParagraphRange(caret, begin, end)) {
+            const std::string source = editor.CopyText().substr(begin, end - begin);
+            const auto starts = [&](std::string_view with) { return source.compare(0, with.size(), with) == 0; };
+            const bool alone = model.things.size() == 1 && model.things[0].second - model.things[0].first == model.texts[model.paragraph].size();
+            model.whole = model.kinds[model.paragraph].compare(0, 2, std::to_string(static_cast<int>(rgui::doc::Role::Rule)) + ".") == 0 ||
+                          (alone && (!map.ParagraphOf(caret).item || source.back() == '}') && (starts("![") || starts("$$")));
+        }
         return model;
     }
 
@@ -237,6 +264,7 @@ RGUI_TEST("app.pageedit.blocks_typed") {
     CHECK_EQ(Rig("\x01").Type("[ ] task").Markdown(), "- [ ] task");
     CHECK_EQ(Rig("\x01").Type("- [x] done").Markdown(), "- [x] done");
     CHECK_EQ(Rig("\x01").Type("---").Press(Key::Enter).Type("x").Page(), "---\nx|");
+    CHECK_EQ(Rig("```c\n\x01```").Type("x").Paste("y\nz").Markdown(), "```c\nxy\nz\n```");
     CHECK_EQ(Rig("\x01").Type("```c").Press(Key::Enter).Type("int x;").Markdown(), "```c\nint x;\n```");
 }
 
@@ -277,6 +305,12 @@ RGUI_TEST("app.pageedit.erasing") {
     CHECK_EQ(Rig("a $$x$$ b\x01 c").Type("d").Markdown(), "a $$x$$ bd c");
     CHECK_EQ(Rig("\x01" "a $$x$$ b").Type("!").Markdown(), "!a $$x$$ b");
     CHECK_EQ(Rig("a $$x$$ \x01" "b").Press(Key::Backspace).Markdown(), "a  b");
+    // A picture that is missing shows its words, and stays a picture.
+    CHECK_EQ(Rig("a ![p q](gone.png)\x01 b").Type("x").Markdown(), "a ![p q](gone.png)x b");
+    CHECK_EQ(Rig("a ![p q](gone.png)\x01 b").Press(Key::Backspace).Markdown(), "a  b");
+    CHECK_EQ(Rig("a ![p q](gone.png)\x01 b").Press(Key::Left).Type("*").Markdown(), "a *![p q](gone.png) b");
+    CHECK_EQ(Rig("\x01![p q](gone.png)").Type("x").Markdown(), "x\n\n![p q](gone.png)");
+    CHECK_EQ(Rig("- [ ] ![p q](gone.png)\x01").Type("x").Markdown(), "- [ ] ![p q](gone.png)\n\n  x");
     CHECK_EQ(Rig("a $$x$$ b\x01 c").Press(Key::Enter).Markdown(), "a $$x$$ b\n\nc");
     CHECK_EQ(Rig("a &amp;\x01 b").Press(Key::Backspace).Markdown(), "a  b");
     CHECK_EQ(Rig("a &amp;\x01 b").Press(Key::Backspace).Page(), "a |b");   // two blanks show as one
@@ -291,6 +325,8 @@ RGUI_TEST("app.pageedit.erasing") {
     CHECK_EQ(Rig("- a\n- \x01" "b\n- c").Press(Key::Backspace).Press(Key::Backspace).Page(), "* a|b\n* c");
     CHECK_EQ(Rig("- a\n  - \x01" "b").Press(Key::Backspace).Page(), "* a\n* |b");
     CHECK_EQ(Rig("# \x01Head").Press(Key::Backspace).Markdown(), "Head");
+    CHECK_EQ(Rig("- a\n\n-.\x01").Press(Key::Backspace).Page(), "* a\n-|");
+    CHECK_EQ(Rig("# \x01- a").Press(Key::Backspace).Page(), "|- a");
     CHECK_EQ(Rig("a\n\n> \x01q").Press(Key::Backspace).Page(), "a\n|q");
     CHECK_EQ(Rig("**one**\n\n**\x01two**").Press(Key::Backspace).Page(), "one|two");
     CHECK_EQ(Rig("a\n\n---\n\n\x01" "b").Press(Key::Backspace).Page(), "a\n|b");
@@ -412,6 +448,135 @@ RGUI_TEST("app.pageedit.emoji") {
     }
 }
 
+// Names of figures and the like: "Figure 1: " and "fig. 1" are the engine's text, "~" here for the no-break space in it.
+// A build that does not tell where they come from gives them no place in the document, and nothing in them is edited.
+namespace {
+
+// The page with what a missing picture shows in its place left out.
+std::string Named(const Rig& rig) {
+    std::string page = rig.Page();
+    for (size_t at = page.find("\xC2\xA0"); at != std::string::npos; at = page.find("\xC2\xA0", at)) page.replace(at, 2, "~");
+    return page;
+}
+bool TellsNames() { return Rig("# A {#sec:a}\n").page.Map()->References() != nullptr; }
+
+constexpr std::string_view kFigure = "![The rig](gone.png){#fig:rig}\n\n";
+
+} // namespace
+
+RGUI_TEST("app.pageedit.references") {
+    const std::string figure(kFigure);
+    const auto after = [&](const Rig& rig) { return rig.Markdown().substr(figure.size()); };
+    if (!TellsNames()) {
+        // The caret has no place in it, and what is copied of it is not the document's.
+        Rig rig(figure + "See @fig:\x01rig here.");
+        rig.Type("x").Press(Key::Backspace).Press(Key::Enter).Press(Key::Delete);
+        CHECK_EQ(rig.Markdown(), figure + "See @fig:rig here.");
+        return;
+    }
+    // One thing for the caret, for Backspace and for Delete.
+    CHECK_EQ(after(Rig(figure + "See @fig:rig\x01 here.").Press(Key::Left).Type("x")), "See x[@fig:rig] here.");
+    CHECK_EQ(after(Rig(figure + "See @fig:rig\x01 here.").Press(Key::Backspace)), "See  here.");
+    CHECK_EQ(after(Rig(figure + "See \x01@fig:rig here.").Press(Key::Delete)), "See  here.");
+    CHECK_EQ(after(Rig(figure + "See [@fig:rig; @fig:rig]\x01 here.").Press(Key::Backspace)), "See  here.");
+    CHECK_EQ(after(Rig(figure + "**@fig:rig**\x01 here.").Press(Key::Backspace)), " here.");
+    // What is typed beside it stays beside it.
+    for (const std::string_view text : {"x", "s and", "2", "-a", ".b", "*", "@", ":x", "]", "\xC5\xBC"}) {
+        const std::string typed(text);
+        Rig behind(figure + "See @fig:rig\x01 here.");
+        CHECK_EQ(Named(behind.Type(text)).substr(Named(behind).rfind("See")), "See fig.~1" + typed + "| here.");
+        Rig before(figure + "See \x01@fig:rig here.");
+        CHECK_EQ(Named(before.Type(text)).substr(Named(before).rfind("See")), "See " + typed + "|fig.~1 here.");
+    }
+    // A name that is typed is text.
+    Rig typed(figure + "See \x01.");
+    CHECK_EQ(Named(typed.Type("@fig:rig")).substr(Named(typed).rfind("See")), "See @fig:rig|.");
+    CHECK_EQ(after(Rig(figure + "a \x01").Type("me@x.y")), "a me@x.y");
+    // Cut, pasted, moved between letters, styled.
+    const auto moved = [&](const std::string& from) {
+        Rig rig(figure + from);
+        rig.Press(Key::X, kCtrl).Press(Key::Home);
+        const std::string clipboard = rig.clipboard;
+        rig.Paste(clipboard);
+        return after(rig);
+    };
+    CHECK_EQ(moved("See \x02@fig:rig\x01."), "[@fig:rig]See .");
+    CHECK_EQ(moved("See \x02*a* @fig:rig, \x01" "b."), "_a_ @fig:rig, See b.");
+    CHECK_EQ(after(Rig(figure + "See \x02@fig:rig\x01.").Press(Key::B, kCtrl)), "See **@fig:rig**.");
+    CHECK_EQ(after(Rig(figure + "a @fig:rig\x01 b").Press(Key::Enter)), "a @fig:rig\n\nb");
+    CHECK_EQ(after(Rig(figure + "a @fig:rig\n\n\x01" "b").Press(Key::Backspace)), "a [@fig:rig]b");
+    CHECK_EQ(after(Rig(figure + "| @fig:rig\x01 |\n|---|\n").Type("|x")), "| @fig:rig\\|x |\n|---|\n");
+}
+
+RGUI_TEST("app.pageedit.captions") {
+    static constexpr std::string_view kTable = "\n\n| a |\n|---|\n| b |\n";
+    const std::string table(kTable);
+    if (!TellsNames()) {
+        Rig rig("Before\x01\n\n![The rig](gone.png){#fig:rig}\n\nafter");
+        rig.Press(Key::Right).Press(Key::Right).Press(Key::Right).Type("x");
+        CHECK_EQ(rig.Markdown(), "Before\n\n![The rig](gone.png){#fig:rig}\n\nxafter");
+        // Taken with what stands around it, never as text.
+        Rig all("a\n\n: Runs {#tbl:r}" + table + "\nb\x01");
+        all.Press(Key::A, kCtrl).Press(Key::C, kCtrl);
+        const std::string copied = all.clipboard;
+        all.Press(Key::End, kCtrl).Press(Key::Enter).Paste(copied);
+        CHECK(all.Markdown().find("Table") == std::string::npos);
+        return;
+    }
+    // Its words are edited where they are written.
+    CHECK_EQ(Rig("![The rig\x01](gone.png){#fig:rig}").Type("s *x*]").Markdown(), "![The rigs *x\\*\\]](gone.png){#fig:rig}");
+    CHECK_EQ(Rig("![The\x01 rig](gone.png){#fig:rig}").Press(Key::Backspace).Markdown(), "![Th rig](gone.png){#fig:rig}");
+    CHECK_EQ(Rig(": Runs\x01 {#tbl:r}" + table).Type(" of").Markdown(), ": Runs of {#tbl:r}" + table);
+    CHECK_EQ(Rig("```{#lst:x caption=\"Code\x01\"}\nx\n```").Type(" \"a\"").Markdown(), "```{#lst:x caption=\"Code &#34;a&#34;\"}\nx\n```");
+    CHECK_EQ(Rig("![The \x02rig\x01](gone.png){#fig:rig}").Press(Key::B, kCtrl).Markdown(), "![The **rig**](gone.png){#fig:rig}");
+    // The caret stands behind the number.
+    CHECK_EQ(Rig(": Runs\x01 {#tbl:r}" + table).Press(Key::Home).Type("x").Markdown(), ": xRuns {#tbl:r}" + table);
+    CHECK_EQ(Rig("a\x01\n\n: Runs {#tbl:r}" + table).Press(Key::Right).Type("x").Markdown(), "a\n\n: xRuns {#tbl:r}" + table);
+    // At their ends nothing joins them, and Enter goes on below a picture's.
+    CHECK_EQ(Rig("a\n\n: \x01Runs {#tbl:r}" + table).Press(Key::Backspace).Markdown(), "a\n\n: Runs {#tbl:r}" + table);
+    CHECK_EQ(Rig("![The rig\x01](gone.png){#fig:rig}\n\nb").Press(Key::Delete).Markdown(), "![The rig](gone.png){#fig:rig}\n\nb");
+    CHECK_EQ(Rig("![The rig\x01](gone.png){#fig:rig}").Press(Key::Enter).Type("x").Markdown(), "![The rig](gone.png){#fig:rig}\n\nx");
+    // Emptied and written again.
+    CHECK_EQ(Rig("![\x02The rig\x01](gone.png){#fig:rig}").Press(Key::Backspace).Type("A").Markdown(), "![A](gone.png){#fig:rig}");
+    CHECK_EQ(Rig("```{#lst:x caption=\"\x02" "Code\x01\"}\nx\n```").Press(Key::Backspace).Type(" A").Markdown(), "```{#lst:x caption=\" A\"}\nx\n```");
+    // A formula with a name leaves its sentence in pieces: what is typed beside it, and what is taken, leave it whole.
+    const std::string named = "# H {#sec:h}\n\n";
+    const auto sentence = [&](const std::string& text) { return Rig(named + text); };
+    const auto rest = [&](const Rig& rig) { return rig.Markdown().substr(named.size()); };
+    CHECK_EQ(rest(sentence("a $$ x $$ {#eq:e} b\x01").Type("c")), "a $$ x $$ {#eq:e} bc");
+    CHECK_EQ(rest(sentence("a $$ x $$ {#eq:e} \x01" "b").Press(Key::Backspace)), "a $$ x $$ {#eq:e} b");
+    CHECK_EQ(rest(sentence("- a $$ x $$ {#eq:e} \x01" "b").Press(Key::Backspace)), "- a $$ x $$ {#eq:e} b");
+    CHECK_EQ(rest(sentence("a $$ x $$ {#eq:e} \x01" "b").Press(Key::Left).Type("c")), "a $$ x $$ {#eq:e}\n\nc\n\nb");
+    CHECK_EQ(rest(sentence("a $$ x $$ {#eq:e} \x01" "b").Press(Key::Left).Press(Key::Left).Type("c")), "a \n\nc\n\n$$ x $$ {#eq:e} b");
+    CHECK_EQ(rest(sentence("a $$ x $$ {#eq:e} \x01" "b").Press(Key::Left).Press(Key::Backspace)), "a  b");
+    CHECK_EQ(rest(sentence("a\n\n\x01$$ x $$ {#eq:e}").Press(Key::Backspace)), "a\n\n$$ x $$ {#eq:e}");
+    CHECK_EQ(rest(sentence("a\n\n$$ x $$ {#eq:e}\x01").Paste("b")), "a\n\n$$ x $$ {#eq:e}\n\nb");
+    CHECK_EQ(rest(sentence("a $$ x $$ {#eq:e} b\x01").Press(Key::Digit1, kCtrl)), "a $$ x $$ {#eq:e} b");
+    CHECK_EQ(rest(sentence("a\x02" "a $$ x $$ {#eq:e} b\x01" "b").Press(Key::Delete)), "a  b");
+    // From a paragraph into a caption and out of it.
+    CHECK_EQ(Rig("one t\x02wo\n\n: Runs\x01 of it {#tbl:r}" + table).Press(Key::Delete).Markdown(), "one t\n\n:  of it {#tbl:r}" + table);
+    // The number is not copied, alone neither.
+    Rig alone("a\n\n![\x02" "b\x01](gone.png){#fig:x}");
+    alone.Press(Key::X, kCtrl).Press(Key::Home, kCtrl).Press(Key::Down).Press(Key::Home, kShift).Press(Key::C, kCtrl);
+    CHECK(alone.Paste(alone.clipboard.empty() ? "" : alone.clipboard).Markdown().find("Figure") == std::string::npos);
+    Rig rig("a\x01\n\n: Runs {#tbl:r}" + table);
+    rig.Press(Key::Down).Press(Key::Home).Press(Key::End, kShift).Press(Key::C, kCtrl).Press(Key::Home, kCtrl).Paste(rig.clipboard);
+    CHECK_EQ(rig.Markdown(), "Runsa\n\n: Runs {#tbl:r}" + table);
+    // Text that would be a name or a caption is text.
+    CHECK_EQ(Rig("# Method \x01").Type("{#sec:m}").Page(), "h1 Method {#sec:m}|");
+    CHECK_EQ(Rig("a $$x$$ \x01").Type("{#eq:m} b").Page().find("{#eq:m} b|") != std::string::npos, true);
+    CHECK_EQ(Rig("```{#lst:x}\nx\n```\n\n\x01").Type(": a").Page(), "` x\n: a|");
+    CHECK_EQ(Named(Rig("# A @sec:x\x01\n\n# B {#sec:x}").Type("y")), "h1 A sec.~2y|\nh1 B");
+    CHECK_EQ(Named(Rig("# A \x01\n\n# B {#sec:x}").Type("@sec:x")), "h1 A @sec:x|\nh1 B");
+    CHECK_EQ(Rig("> ```c\n> \x01```").Type("x").Paste("y\nz").Markdown(), "> ```c\n> xy\n> z\n> ```");
+    // A heading keeps its name.
+    CHECK_EQ(Rig("# Method\x01 {#sec:m}\n\nSee @sec:m").Type("s").Markdown(), "# Methods {#sec:m}\n\nSee @sec:m");
+    CHECK_EQ(Rig("# Meth\x01od {#sec:m}\n\nSee @sec:m").Press(Key::Enter).Markdown(), "# Meth {#sec:m}\n\nod\n\nSee @sec:m");
+    CHECK_EQ(Rig("# \x02Method\x01 {#sec:m}\n\nSee @sec:m").Press(Key::Backspace).Type("b").Markdown(), "# b {#sec:m}\n\nSee @sec:m");
+    CHECK_EQ(Rig("# \x02Method\x01 {#sec:m}\n\nmore").Press(Key::Backspace).Press(Key::Backspace).Markdown(), "\n\nmore");
+    CHECK_EQ(Rig("# Method\x01 {#sec:m}\n\nmore").Press(Key::Delete).Markdown(), "# Methodmore {#sec:m}");
+}
+
 // Random keys on documents of every kind of block. What a key did to the page is held against the page before
 // it: a letter typed shows where the caret was and changes nothing else, Backspace takes the character before the
 // caret, a style changes no text; undoing everything gives the document back.
@@ -424,8 +589,13 @@ RGUI_TEST("app.pageedit.random") {
         "```c\nint x;\n\nreturn;\n```\n\n- [ ] open\n- [x] done\n\n---\n\nEnd <u>under</u> x\\*y &amp; z.\n",
         "***Both*** and **a *b* c** then _d_ __e__ [f **g**](h) i.\n\nSetext\n======\n\nLast.\n",
         "- a\n\n  more of a\n\n- b\n  > in b\n\n10. ten\n11. eleven\n\n#### Deep ####\n",
+        // Captions and references.
+        "![The *rig*](gray.jpg){#fig:rig}\n\nSee @fig:rig, **@tbl:runs** and [@fig:rig; @tbl:runs].\n\n: Runs of @fig:rig {#tbl:runs}\n\n| a | b |\n|---|---|\n| @fig:rig | x |\n",
+        "The $$ E = mc^2 $$ {#eq:mass} holds.\n\nBy @eq:mass, and a@b.c.\n\n$$\nx\n$$ {#eq:x}\n\n- item @eq:x\n- two\n",
+        "# Method @lst:code {#sec:method}\n\n```{#lst:code .c caption=\"The *code*\"}\nint x;\n```\n\nSee @sec:method or @lst:code, @fig:none.\n\nListing: Words {#lst:b}\n\n```c\ny\n```\n",
+        "> ![Quoted](gray.jpg){#fig:q}\n>\n> See @fig:q.\n\n1. one @fig:q ![gone away](gone.png)\n2. [two](https://x.y) \\@fig:q\n",
     };
-    static const char* const kTyped[] = {"a", "b", "Z", "7", " ", "*", "_", "`", "[", "]", "(", ")", "<", ">", "&", "~", "#", "-", "+", ".", "!", "|", "\\", "$", ":", "=", "\xC5\xBC", "\xE4\xB8\xAD"};
+    static const char* const kTyped[] = {"a", "b", "Z", "7", " ", "*", "_", "`", "[", "]", "(", ")", "<", ">", "&", "~", "#", "-", "+", ".", "!", "|", "\\", "$", ":", "=", "@", "\"", "\xC5\xBC", "\xE4\xB8\xAD"};
     const char* env = std::getenv("RGUI_PAGEEDIT_SEEDS");
     const unsigned seeds = env ? static_cast<unsigned>(std::atoi(env)) : 300;
     const char* only = std::getenv("RGUI_PAGEEDIT_SEED");
@@ -438,7 +608,7 @@ RGUI_TEST("app.pageedit.random") {
     for (unsigned seed = only ? static_cast<unsigned>(std::atoi(only)) : 0; seed < (only ? static_cast<unsigned>(std::atoi(only)) + 1 : seeds) && failures < 10; seed++) {
         std::mt19937 rng(seed);
         const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
-        const std::string start = kDocuments[seed % std::size(kDocuments)], rule = std::to_string(static_cast<int>(rgui::doc::Role::Rule)) + ".";
+        const std::string start = kDocuments[seed % std::size(kDocuments)], heading = std::to_string(static_cast<int>(rgui::doc::Role::Heading)) + ".";
         // Each sixth with emoji shown as pictures, or all or none (RGUI_COLOR_EMOJI=1, 0).
         const bool emoji = emojiEnv ? *emojiEnv == '1' : seed % 6 == 5;
         Rig rig(start, seed % 5 == 4, emoji ? &fonts : nullptr);
@@ -452,14 +622,38 @@ RGUI_TEST("app.pageedit.random") {
             std::string out;
             for (const char c : text) {
                 const bool blank = c == ' ' || c == '\n' || c == '\t';
-                if (blank && (out.empty() || out.back() == ' ')) continue;
+                if (blank && (out.empty() || out.back() == ' ' || (out.size() >= 3 && out.compare(out.size() - 3, 3, "\xEF\xBF\xBC") == 0))) continue;
                 out += blank ? ' ' : c;
             }
             while (!out.empty() && out.back() == ' ') out.pop_back();
             return out;
         };
-        // The box of a new task is no text of the document.
+        // An empty paragraph shows only with the caret in it.
+        const auto alike = [&](const std::vector<std::string>& a, const std::vector<std::string>& b) {
+            const auto full = [&](const std::vector<std::string>& texts) {
+                std::vector<std::string> out;
+                for (const std::string& text : texts) out.push_back(collapsed(text));
+                out.erase(std::remove(out.begin(), out.end(), ""), out.end());
+                return out;
+            };
+            return full(a) == full(b);
+        };
+        // Whether a figure or the like came or went, and with it numbers and what refers to it shows.
+        const auto renamed = [](const Rig::Model& a, const Rig::Model& b) {
+            const auto made = [](const std::string& text) {
+                std::string numbers;
+                for (size_t at = text.find("\xC2\xA0"); at != std::string::npos; at = text.find("\xC2\xA0", at + 1)) numbers += text.substr(at, text.find_first_not_of("0123456789", at + 2) - at);
+                for (size_t at = text.find("{#"); at != std::string::npos; at = text.find("{#", at + 1)) numbers += '#';
+                for (size_t at = text.find("\\@"); at != std::string::npos; at = text.find("\\@", at + 1)) numbers += '@';
+                return numbers;
+            };
+            return made(a.All()) != made(b.All());
+        };
+        // The box of a new task is no text of the document, and the number of a caption.
         const auto letters = [](std::string text) {
+            for (const std::string_view word : {"Figure\xC2\xA0", "Table\xC2\xA0", "Listing\xC2\xA0"}) {
+                for (size_t at = text.find(word); at != std::string::npos; at = text.find(word, at)) text.erase(at, text.find(':', at) + 1 - at);
+            }
             for (const std::string_view box : {"\xE2\x98\x90", "\xE2\x98\x91", " ", "\t", "\n", "[]"}) {
                 for (size_t at = text.find(box); at != std::string::npos; at = text.find(box, at)) text.erase(at, box.size());
             }
@@ -469,7 +663,7 @@ RGUI_TEST("app.pageedit.random") {
             const Rig::Model before = rig.Read();
             const std::string markdown = rig.Markdown();
             const size_t caret = rig.editor.Caret();
-            if (only) std::printf("%s\n[[%s]] caret %zu\n", log.c_str(), markdown.c_str(), rig.editor.Caret());
+            if (only) std::printf("%s\n[[%s]] caret %zu, on the page %zu.%zu\n", log.c_str(), markdown.c_str(), rig.editor.Caret(), before.paragraph, before.at);
             const size_t what = pick(100);
             if (what < 45) {
                 const bool picture = emoji && pick(3) == 0;
@@ -478,20 +672,27 @@ RGUI_TEST("app.pageedit.random") {
                 if (picture) rig.TypeWhole(typed);
                 else rig.Type(typed);
                 const Rig::Model after = rig.Read();
-                if (!before.caret || before.selected) continue;
-                // Beside a rule a paragraph starts.
-                if (before.kinds[before.paragraph].compare(0, rule.size(), rule) == 0) {
-                    if (typed != " " && (after.texts.size() != before.texts.size() + 1 || after.texts[after.paragraph] != typed)) fail("typing beside a rule starts no paragraph", before, markdown);
+                if (!before.caret || before.selected || renamed(before, after)) continue;
+                // Beside a reference in a heading some text cannot be written.
+                if (typed != " " && rig.Markdown() == markdown && before.kinds[before.paragraph].compare(0, 2, heading) == 0 && markdown.find('@') != std::string::npos) continue;
+                if (before.whole) {
+                    std::vector<std::string> wanted = before.texts, texts = after.texts;
+                    if (typed != " " && after.caret && after.texts[after.paragraph] == typed) texts.erase(texts.begin() + static_cast<std::ptrdiff_t>(after.paragraph));
+                    if (texts != wanted && before.paragraph > 0) {
+                        // Behind the box of a task that the block is in.
+                        texts = after.texts;
+                        wanted[before.paragraph - 1] += typed;
+                    }
+                    if (texts != wanted) {
+                        fail("typing beside a block starts no paragraph", before, markdown);
+                        break;
+                    }
                     continue;
                 }
                 std::vector<std::string> wanted = before.texts;
                 std::string& text = wanted[before.paragraph];
                 text.insert(before.at, typed);
-                const auto shows = [&] {
-                    bool same = after.texts.size() == wanted.size();
-                    for (size_t i = 0; same && i < wanted.size(); i++) same = collapsed(after.texts[i]) == collapsed(wanted[i]);
-                    return same;
-                };
+                const auto shows = [&] { return alike(after.texts, wanted); };
                 bool same = shows();
                 // Of several blanks the page shows one, and none where a line starts: between two of them, and before
                 // one, the text typed makes the other show.
@@ -499,14 +700,15 @@ RGUI_TEST("app.pageedit.random") {
                 while (next < markdown.size() && (markdown[next] == '<' || std::string_view("*_~").find(markdown[next]) != std::string_view::npos)) {
                     next = markdown[next] == '<' ? std::min(markdown.find('>', next), markdown.size() - 1) + 1 : next + 1;
                 }
-                const bool hidden = next < markdown.size() && markdown[next] == ' ' && (before.at == 0 || (caret > 0 && markdown[caret - 1] == ' '));
+                const bool object = before.at >= 3 && text.compare(before.at - 3, 3, "\xEF\xBF\xBC") == 0;
+                const bool hidden = next < markdown.size() && markdown[next] == ' ' && (before.at == 0 || object || (caret > 0 && markdown[caret - 1] == ' '));
                 for (const size_t blank : {before.at + typed.size(), before.at}) {
                     if (same || !hidden) break;
                     text.insert(blank, " ");
                     same = shows();
                 }
                 // A space can make a block of what is before it.
-                const bool block = typed == " " && after.kinds.size() == before.kinds.size() && after.kinds[before.paragraph] != before.kinds[before.paragraph];
+                const bool block = typed == " " && after.kinds.size() > before.paragraph && after.kinds[before.paragraph] != before.kinds[before.paragraph];
                 if (!same && !block) {
                     fail("the typed text is not what shows", before, markdown);
                     break;
@@ -520,18 +722,20 @@ RGUI_TEST("app.pageedit.random") {
                 log += " Back";
                 rig.Press(Key::Backspace);
                 const Rig::Model after = rig.Read();
-                const bool boxed = before.caret && before.kinds[before.paragraph].find("task") != std::string::npos;
-                if (before.caret && !before.selected && before.at > (boxed ? before.texts[before.paragraph].find(' ') + 1 : 0)) {
+                // Code may lose what keeps its text from being a fence.
+                const bool fence = before.caret && before.texts[before.paragraph].compare(0, 3, "```") == 0;
+                if (before.caret && !before.selected && before.at > before.first && !renamed(before, after) && !fence) {
                     std::vector<std::string> wanted = before.texts;
                     std::string& text = wanted[before.paragraph];
                     size_t from = before.at - 1;
                     while (from > 0 && (static_cast<unsigned char>(text[from]) & 0xC0) == 0x80) from--;
                     size_t begin = 0, end = 0;
                     if (emoji && rgui::text::EmojiAround(text, from, begin, end)) from = begin;
+                    for (const auto& thing : before.things) {
+                        if (thing.first < before.at && before.at <= thing.second) from = std::min(from, thing.first);
+                    }
                     text.erase(from, before.at - from);
-                    bool same = after.texts.size() == wanted.size();
-                    for (size_t i = 0; same && i < wanted.size(); i++) same = collapsed(after.texts[i]) == collapsed(wanted[i]);
-                    if (!same) {
+                    if (!alike(after.texts, wanted)) {
                         fail("Backspace did not take the character before the caret", before, markdown);
                         break;
                     }
@@ -539,10 +743,9 @@ RGUI_TEST("app.pageedit.random") {
             } else if (what < 66) {
                 log += " Enter";
                 rig.Press(Key::Enter);
-                std::string a, b;
-                a = letters(before.All());
-                b = letters(rig.Read().All());
-                if (!before.selected && a != b && a.find("---") == std::string::npos && a.find("```") == std::string::npos && a.find("***") == std::string::npos && a.find("___") == std::string::npos) {
+                const Rig::Model after = rig.Read();
+                const std::string a = letters(before.All()), b = letters(after.All());
+                if (!before.selected && !renamed(before, after) && a != b && a.find("---") == std::string::npos && a.find("```") == std::string::npos && a.find("***") == std::string::npos && a.find("___") == std::string::npos) {
                     fail("Enter changed the text", before, markdown);
                     break;
                 }
@@ -570,7 +773,11 @@ RGUI_TEST("app.pageedit.random") {
                 const std::string cut = rig.clipboard;
                 rig.Paste(cut);
                 const Rig::Model after = rig.Read();
-                if (without.texts.size() == before.texts.size() && letters(after.All()) != letters(before.All())) {
+                // In another order when it was from a paragraph and what is below a caption.
+                std::string whole = letters(before.All()), back = letters(after.All());
+                std::sort(whole.begin(), whole.end());
+                std::sort(back.begin(), back.end());
+                if (without.texts.size() == before.texts.size() && !before.unplaced && back != whole) {
                     fail("what was cut does not come back", before, markdown);
                     break;
                 }
@@ -591,6 +798,11 @@ RGUI_TEST("app.pageedit.random") {
                                      : key == Key::Digit1 ? kCtrl : static_cast<uint8_t>(kCtrl | kShift);
                 log += " Key" + std::to_string(static_cast<int>(key));
                 rig.Press(key, mods);
+            }
+            // What the engine makes of names has a no-break space; the document has none.
+            if (rig.Markdown().find("\xC2\xA0") != std::string::npos) {
+                fail("generated text got into the document", before, markdown);
+                break;
             }
             if (!rig.page.Current()) {
                 fail("the page did not come up to date", before, markdown);

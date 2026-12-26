@@ -5,6 +5,10 @@
 // Markdown would read as syntax gets a backslash; Enter, Backspace and Delete split and join paragraphs,
 // items, quotes and code lines; styles are set as the fewest delimiters that say them.
 //
+// A reference ("fig. 1", written "@fig:rig") is one thing to delete, copy and move, and text beside it stays beside it.
+// The words of a caption are edited where they are written, in the figure's brackets, a paragraph or a fence; its
+// "Figure 1: " is made by the engine and never gets into the Markdown.
+//
 // Where the caret is on the page, and what a key means there, is told by a PageMap of the pages shown. Text
 // typed where the page is plain goes in at once, however long the next build takes; what needs a map of
 // the text as it is now waits for it, in order.
@@ -83,6 +87,9 @@ public:
     bool MoveCell(int by);
 
 private:
+    // Where the words of a caption are written, which decides what they may hold: "![words](file){#fig:x}", the paragraph
+    // ": words {#tbl:x}", or ```{#lst:x caption="words"}.
+    enum class Caption : uint8_t { None, Figure, Line, Fence };
     using Position = doc::TextPosition;
     using Replacement = ui::TextEditor::Replacement;
     struct Event {
@@ -110,6 +117,18 @@ private:
         bool item = false;          // has a list marker or a task box
         bool empty = false;         // shows nothing
         bool whole = false;         // a rule, a picture or a formula that is a block: text goes beside it
+        bool named = false;         // such a picture or formula with a name: it stays a block, or it would lose that
+        // Such a formula leaves the sentence it stands in in pieces, each a paragraph of the page: whether others are
+        // on its first line before it, on its last one behind it.
+        bool led = false;
+        bool followed = false;
+        Caption caption = Caption::None;
+        std::string label;          // a heading's " {#sec:method}" behind its content
+
+        doc::InlinePlace Place() const {
+            return cell ? doc::InlinePlace::Cell : style->role == doc::Role::Heading ? doc::InlinePlace::Heading
+                 : caption != Caption::None ? doc::InlinePlace::Within : doc::InlinePlace::Line;
+        }
     };
 
     void Do(Event event, ui::Context* ctx);
@@ -121,14 +140,19 @@ private:
     uint32_t FirstAt(const Position& p) const;
     bool SourceBetween(const Position& from, const Position& to, size_t& begin, size_t& end) const;
     bool Find(const Position& p, Paragraph& out) const;
+    bool FindCaption(const Position& p, Paragraph& out) const;
     Position ParagraphStart(const Position& p) const;
     bool NextParagraph(const Position& p, Position& next) const;
     bool PreviousParagraph(const Position& p, Position& previous) const;
     bool BelowItem(const Paragraph& p) const;
 
     void TypeNow(std::string_view text);
+    bool AtFence(const Paragraph& p, size_t& mark) const;
+    bool OpenCode();
+    void TypeBeside(const Paragraph& p, std::string_view line);
     bool TypeStyled(std::string_view text);
     bool GoesOn(size_t lineStart) const;
+    bool BesideCode(const Paragraph& p) const;
     bool AutoBlock(size_t at);
     // The Markdown that shows `text` at `at`; `back`: how many bytes before `at` it replaces, `behind`: how many
     // after it the caret is behind. Empty when the paragraph was written anew; false when the page has to be
@@ -138,8 +162,11 @@ private:
     void EraseNow(bool forward, bool word);
     bool EraseSelection();
     void EraseRange(const Position& from, const Position& to);
+    bool TakesPicture(const Position& picture, const Position& to) const;
+    std::string ContentIn(const Paragraph& p, doc::InlinePlace place, bool& anew) const;
     bool RemoveMarker(const Paragraph& p);
     void Join(const Paragraph& first, const Paragraph& second);
+    bool Blocks(const Paragraph& p, std::string_view text) const;
     void SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits = {});
     void PasteNow(std::string text);
     void PasteSpans(const Paragraph& p, std::vector<doc::InlineSpan> copied);
@@ -151,11 +178,31 @@ private:
     void SetLinkNow(std::string_view target);
     bool Indent(bool outdent);
 
+    // ---- what Markdown shows, with the references of the document ----
+    std::string Shown(std::string_view content, doc::InlinePlace place) const;
+    size_t BehindLetters(std::string_view content, size_t letters, doc::InlinePlace place) const;
+    // Where the caret is, by what is known around it.
+    doc::InlinePlace Here() const { return inCell_ ? doc::InlinePlace::Cell : inHeading_ ? doc::InlinePlace::Heading : doc::InlinePlace::Line; }
+    // Whether text at a place may belong to a reference, or make one: '@' in its word.
+    bool Refers(std::string_view before, std::string_view text, std::string_view after) const;
+    // A character as text at the caret, whatever stands around it.
+    std::string Escaped(char c) const;
+    std::string Escaped(std::string_view text) const;
+    // Whether a caption's place can hold `content`.
+    static bool Holds(Caption caption, std::string_view content);
+    static bool IsReference(const doc::InlineSpan& span);
+    // `spans` with what the writer of inline Markdown does not know of: names that would be taken for references, references
+    // beside letters, what a caption's place does not take.
+    std::vector<doc::InlineSpan> Placed(const std::vector<doc::InlineSpan>& spans, Caption caption, doc::InlinePlace place) const;
+
     size_t EndOf(const Paragraph& p) const;
     std::string TextOf(const Paragraph& p, uint32_t from, uint32_t to) const;
+    std::string PieceSource(const Paragraph& p, const doc::Piece& piece) const;
     std::vector<doc::InlineSpan> Spans(const Paragraph& p, uint32_t from, uint32_t to) const;
     // The Markdown of a paragraph's content with [from, to) of its text replaced by nothing or styled anew.
+    std::string Written(const std::vector<doc::InlineSpan>& spans, Caption caption, doc::InlinePlace place) const;
     std::string Written(const std::vector<doc::InlineSpan>& spans, const Paragraph& p) const;
+    std::string NoCaption(std::string text, const Paragraph& p) const;
     std::string Written(std::vector<doc::InlineSpan> before, std::vector<doc::InlineSpan> after, const Paragraph& p, size_t& caret) const;
     bool Styled(const Position& p, uint32_t at, Style style) const;
     std::string Copy(size_t begin, size_t end) const { return editor_.Buffer().Copy(begin, end - begin); }
@@ -189,18 +236,19 @@ private:
     bool inCode_ = false;           // a code block or inline code: nothing in it is syntax
     bool inCodeBlock_ = false;
     bool inCell_ = false;
+    bool inHeading_ = false;
+    Caption inCaption_ = Caption::None;
     // Styles to turn on or off for the text typed next.
     bool pending_[5] = {};
     // Delimiters put behind a space typed at a style's end go back behind the next word: "**a** |" + "b" is
     // "**a b|**".
     size_t heldAt_ = doc::kNoSource;
     std::string held_;
-    // What was copied last: as text; for a paste on the page, a paragraph's text in its styles, or paragraphs
-    // as Markdown, or whether it is code.
+    // What was copied last: as text; for a paste on the page, its text in its styles, a line break between two
+    // paragraphs, paragraphs also as Markdown, or whether it is code.
     std::string copied_, copiedMarkdown_;
     std::vector<doc::InlineSpan> copiedSpans_;
     bool copiedCode_ = false;
-    bool copiedTable_ = false;
 };
 
 } // namespace rgui

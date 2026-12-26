@@ -281,6 +281,8 @@ edit of the Markdown as well, as small as it can be, in the same undo history as
   well, on what is selected there.
 - **Selections** are the same on both sides. Copied text goes to other programs as plain text and, pasted
   on the page, keeps its styles, links and lists; text from elsewhere is read as Markdown.
+- **Captions and references:** the words of a caption are edited on the page, its number is not text. A reference
+  is one thing to delete, copy and move, and what is typed beside it stays beside it.
 - A click on a task's box ticks it. A double click on a formula or a picture shows it in the Markdown,
   where it is written. `Ctrl` and a click follow a link.
 

@@ -13,6 +13,8 @@
 
 namespace rgui::doc {
 
+class ReferenceWriter;
+
 // A stretch of a paragraph's text in one style.
 struct InlineSpan {
     std::string text;          // as it is to show; with `raw`, Markdown to be written as it is
@@ -42,8 +44,9 @@ enum class InlinePlace : uint8_t {
 std::string InlineMarkdown(const std::vector<InlineSpan>& spans, InlinePlace place, bool obsidian);
 
 // What inline Markdown shows, by the engine's own parser in GitHub's dialect: the text without its syntax,
-// U+FFFC for a formula, a picture and a note reference.
-std::string InlineText(std::string_view markdown);
+// U+FFFC for a formula, a picture and a note reference. References show as `references`, a document's names, has
+// them; in a `heading` they are looked for in its text.
+std::string InlineText(std::string_view markdown, const ReferenceWriter* references = nullptr, bool heading = false);
 
 // An opened document as Markdown, with its pictures as files beside it.
 struct MarkdownDocument {

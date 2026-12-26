@@ -4,6 +4,7 @@
 #include "core/docx.h"
 #include "core/epub.h"
 #include "doc/package.h"
+#include "doc/references.h"
 
 #include <algorithm>
 #include <utility>
@@ -76,12 +77,14 @@ FlowBuilder::Result FlowBuilder::Build(const std::string& text, const TinyPdf::P
     Result result;
     std::vector<TinyPdf::Internal::PackageEntry> entries;
     std::shared_ptr<const doc::Flow> flow;
+    std::shared_ptr<const doc::ReferenceWriter> references;
     std::unique_ptr<Document>& document = format == ExportFormat::Docx ? docx_ : epub_;
     if (!document) document.reset(new Document(fonts_));
     if (format == ExportFormat::Docx) {
         TinyPdf::Internal::DocxSource source;
         result.build = TinyPdf::Internal::BuildDocxEntriesWithSource(text, options, entries, source, &document->session);
         if (!result.build.Ok()) return result;
+        references = doc::ReferenceWriter::Of(source);
         doc::Package package = PackageOf(entries);
         flow = document->docx.Read(package, SourcesOf(source.body), SourcesOf(source.notes), &result.error, options.cancel);
     } else {
@@ -98,7 +101,7 @@ FlowBuilder::Result FlowBuilder::Build(const std::string& text, const TinyPdf::P
         params.sheetWidth = sheetWidth;
         result.layout = document->layouter.LayOut(flow, params, options.cancel);
     }
-    if (result.layout && format == ExportFormat::Docx) result.map = std::make_shared<const doc::PageMap>(result.layout, ghost);
+    if (result.layout && format == ExportFormat::Docx) result.map = std::make_shared<const doc::PageMap>(result.layout, ghost, std::move(references));
     if (result.layout) {
         std::vector<doc::Source> sources = format == ExportFormat::Docx ? flow->sources : document->sources;
         if (ghost.at != doc::kNoSource) {

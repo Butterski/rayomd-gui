@@ -18,6 +18,7 @@ list(APPEND RGUI_CORE_SOURCES
     doc/package.cpp
     doc/pagemap.cpp
     doc/pictures.cpp
+    doc/references.cpp
     doc/tex_writer.cpp
     doc/xml.cpp)
 
@@ -37,4 +38,5 @@ list(APPEND RGUI_SMALL_SOURCES
     doc/package.cpp
     doc/pagemap.cpp
     doc/pictures.cpp
+    doc/references.cpp
     doc/tex_writer.cpp)

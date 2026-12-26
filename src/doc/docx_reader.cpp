@@ -330,6 +330,12 @@ private:
             const std::string_view text = c_.Text(p);
             p.task = text.substr(0, 3) == "\xE2\x98\x90" || text.substr(0, 3) == "\xE2\x98\x91";
         }
+        // A picture that is not there shows its words, which the engine gives no place: they stand for all of it.
+        const uint32_t words = p.textBegin + (p.task ? static_cast<uint32_t>(sizeof("\xE2\x98\x90 ") - 1) : 0);
+        if (p.sourced && p.source < p.sourceEnd && p.pieceBegin == p.pieceEnd && words < p.textEnd) {
+            AddPiece(words, p.textEnd, p.source, p.sourceEnd, false);
+            p.pieceEnd++;
+        }
         inParagraph_ = false;
     }
 
