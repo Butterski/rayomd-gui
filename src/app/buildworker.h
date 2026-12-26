@@ -32,7 +32,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <tuple>
 #include <vector>
 
 namespace rgui {
@@ -282,9 +281,22 @@ private:
     std::chrono::steady_clock::time_point filesDue_, documentDue_;
     ThemeCache themeCache_;
     ShownFiles files_;            // worker thread only: the last preview's
-    // Worker thread only: PreviewFault's answer and what it depends on, the image's source first.
-    using FaultAsked = std::tuple<std::string, uint32_t, ExportFormat, TinyPdf::Internal::PdfPageRule, bool>;
+    // Worker thread only: PreviewFault's answer and what it depends on, and ShownFiles::Version when the file was looked for.
+    struct FaultAsked {
+        std::string source;
+        RayoMd::File::Path file;
+        RayoMd::File::Stamp stamp;
+        ExportFormat format = ExportFormat::Pdf;
+        TinyPdf::Internal::PdfPageRule rule = TinyPdf::Internal::PdfPageRule::Any;
+        bool slides = false;
+        bool saved = false;   // the document has a place: without one no file is missed
+        bool operator!=(const FaultAsked& o) const {
+            return source != o.source || file != o.file || stamp != o.stamp || format != o.format || rule != o.rule ||
+                   slides != o.slides || saved != o.saved;
+        }
+    };
     FaultAsked faultAsked_;
+    uint32_t faultVersion_ = 0;
     std::string fault_;
     // Worker thread only: the last preview's PDF (most often the one the window shows), whose
     // stream hashes (PdfFile::InheritHashes) and page tree (PdfFile::Parse) the next preview takes

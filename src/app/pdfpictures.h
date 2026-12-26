@@ -24,8 +24,8 @@ std::string_view PdfNameIn(std::string_view source);
 TinyPdf::Internal::PdfPageRule PdfPictureRule(const TinyPdf::PdfOptions& options);
 
 // Why the picture `source` of pages of the PDF file `path` cannot be shown, as a clause ("offer.pdf is encrypted"); empty
-// when it can. `slides`: on a slide, which shows one page a picture. `cancel`, if any, ends the search when it is set, with
-// an answer that says nothing.
+// when it can. `slides`: on a slide, which shows one page a picture. `cancel`, if any, ends the search when it is set: the
+// answer is then not to be shown.
 std::string PdfPictureFault(std::string_view source, const std::filesystem::path& path, TinyPdf::Internal::PdfPageRule rule,
                             bool slides, const std::atomic<bool>* cancel);
 

@@ -184,6 +184,19 @@ RGUI_TEST("app.shown_files.edits") {
         CHECK(!files.Changed());
     }
 
+    // A link that a script points at its newest plot, where there are links.
+    std::error_code error;
+    fs::create_symlink("a.png", dir / "latest.png", error);
+    if (!error) {
+        ShownFiles linked;
+        linked.Update("![x](latest.png)\n", options);
+        CHECK(!linked.Changed());
+        fs::remove(dir / "latest.png");
+        fs::create_symlink("b.png", dir / "latest.png");
+        CHECK(linked.Changed());
+        CHECK(!linked.Changed());
+    }
+
     // The note shows one more picture now, which only a new search of the files would see.
     ShownFiles files;
     std::string text = "Before ![a](a.png) after\n![[note]]\n";
@@ -381,6 +394,45 @@ RGUI_TEST("app.warnings_name_the_image") {
     CHECK(FocusAsksForPreview(h));
     CHECK(h.Settle());
     CHECK(Contains(w.ShownStatus(), "; 1 image failed: broken.pdf is encrypted"));
+}
+
+// An export asked for while the reason is sought cuts the search short: nothing is said then, and the next preview says it.
+// And a document that was saved is told of a file that is not there.
+RGUI_TEST("app.warnings_cut_short") {
+    const fs::path dir = TempDir("cut-short");
+    // A page whose operators take longer to read than the reader goes without asking whether to stop.
+    std::string content;
+    while (content.size() < 8000000) content += "0 0 m 1 1 l S\n";
+    Put(dir / "slow.pdf",
+        "%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Count 1/Kids[3 0 R]>>\nendobj\n"
+        "3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<<>>>>\nendobj\n"
+        "4 0 obj\n<</Length " + std::to_string(content.size()) + ">>stream\n" + content +
+        "\nendstream\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF\n");
+    const std::string document = (dir / "doc.md").u8string();
+    rgui::test::HeadlessPlatform platform;
+    std::vector<std::string> told;
+    int exported = 0;
+    rgui::BuildWorker worker(platform, rgui::test::DocFonts(), [&](rgui::PreviewReady ready) { told.push_back(ready.warnings); },
+                             [&](rgui::ExportFinished) { exported++; });
+    // The worker's thread, between the build and the search.
+    worker.SetPrefetch([&](const std::shared_ptr<const rgui::pdf::PdfFile>&, int generation) {
+        if (generation == 0) worker.RequestExport("Text\n", document, {}, (dir / "out.pdf").u8string(), false);
+        return std::vector<rgui::pdf::PdfPageKey>();
+    });
+    const auto preview = [&](const std::string& text, const std::string& path, int generation) {
+        const size_t before = told.size();
+        worker.RequestPreview(text, path, {}, generation);
+        CHECK(platform.PumpUntil([&] { return told.size() > before; }, 30000));
+        return told.empty() ? std::string() : told.back();
+    };
+    const std::string slow = "![s](slow.pdf#pages=1-2)\n";
+    CHECK_EQ(preview(slow, document, 0), std::string("; 1 image failed"));
+    CHECK(platform.PumpUntil([&] { return exported == 1; }, 30000));
+    CHECK_EQ(preview(slow, document, 1), std::string("; 1 image failed: slow.pdf has no page 2"));
+
+    const std::string gone = "![g](gone.pdf)\n";
+    CHECK_EQ(preview(gone, {}, 2), std::string("; 1 image failed; save the document to show its relative images"));
+    CHECK_EQ(preview(gone, document, 3), std::string("; 1 image failed: gone.pdf is not in the document's folder"));
 }
 
 // A PDF dropped on a document: one with its Markdown opens, any other goes beside the document, its pages linked.

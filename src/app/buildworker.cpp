@@ -429,14 +429,25 @@ std::string BuildWorker::PictureFault(const std::string& source, const Job& job,
 }
 
 std::string_view BuildWorker::PreviewFault(const std::string& source, const Job& job) {
-    if (source.empty()) return {};
-    FaultAsked asked{source, files_.Version(), job.format, PdfPictureRule(job.options),
-                     TinyPdf::Internal::BuildsDeck(job.utf8, job.options)};
+    const std::string name(PdfNameIn(source));
+    if (name.empty()) return {};
+    // Where the file is, asked again only when the text names others or one changed; while it is the same file, unchanged, the
+    // answer holds.
+    FaultAsked asked{source, faultAsked_.file, faultAsked_.stamp, job.format, PdfPictureRule(job.options),
+                     TinyPdf::Internal::BuildsDeck(job.utf8, job.options), !job.sourcePath.empty()};
+    if (source != faultAsked_.source || files_.Version() != faultVersion_) {
+        faultVersion_ = files_.Version();
+        asked.file = files_.PathOf(name, job.options);
+        asked.stamp = RayoMd::File::StampOf(asked.file);
+    }
     if (asked != faultAsked_) {
         fault_ = PictureFault(source, job, files_);
-        // One that was cancelled is no answer.
-        faultAsked_ = cancel_.load() ? FaultAsked() : std::move(asked);
+        if (cancel_.load()) {   // cut short: what it says is no answer
+            faultAsked_ = {};
+            return {};
+        }
     }
+    faultAsked_ = std::move(asked);
     return fault_;
 }
 

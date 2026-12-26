@@ -92,8 +92,7 @@ void ForEachPlace(std::string_view text, size_t& left, Place&& place) {
         if (!inlined || !IsRemote(rest.substr(close + 2))) place(Way::Mark, at);   // badges are neither read nor kept
     }
     for (size_t at = text.find('<'); at != kNone && left > 0; at = text.find('<', at + 1)) {
-        if (at + 3 >= text.size() || (text[at + 1] | 0x20) != 'i') continue;
-        if (Engine::Html::LookupTag(text.substr(at + 1, 3)) != Engine::Html::Tag::Img) continue;
+        if (at + 3 >= text.size() || (text[at + 1] | 0x20) != 'i' || (text[at + 2] | 0x20) != 'm' || (text[at + 3] | 0x20) != 'g') continue;
         left--;
         place(Way::Tag, at);
     }
@@ -195,19 +194,16 @@ private:
         const std::string source(Engine::ReadPdfPageRange(written, range) ? written.substr(0, range.pathLength) : written);
         std::string key, path;
         RayoMd::File::Stamp stamp;
-        RayoMd::File::Path file;
-        if (policy_.Resolve(source, key, path, 0, stamp)) {
-            file = RayoMd::File::PathFromUtf8(path);
-        } else {
-            file = Awaited(source, folder);
-            if (file.empty()) return;
-            stamp = RayoMd::File::StampOf(file);
-        }
-        Watch(file, stamp, false);
+        const bool found = policy_.Resolve(source, key, path, 0, stamp);
+        // By its name where that will do: a link that leads to another file now shows as a change.
+        RayoMd::File::Path file = Named(source, folder);
+        if (file.empty() && found) file = RayoMd::File::PathFromUtf8(path);
+        if (file.empty()) return;
+        Watch(file, found ? stamp : RayoMd::File::StampOf(file), false);
     }
 
-    // Where a picture that is not there would be, inside of the document's folder: a script may still draw it.
-    static RayoMd::File::Path Awaited(const std::string& source, const std::string& folder) {
+    // Where `source` leads inside of `folder`, there or not: a script may still draw it. Empty for a place outside.
+    static RayoMd::File::Path Named(const std::string& source, const std::string& folder) {
         std::string inside = source;
         RayoMd::File::Normalize(inside);
         if (RayoMd::File::RootLength(inside) != 0 || inside.compare(0, 2, "..") == 0 || Engine::IsNetworkOrDevicePath(inside)) return {};
