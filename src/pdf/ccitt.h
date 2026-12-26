@@ -8,7 +8,7 @@
 // - End-of-line patterns (eleven or more 0 bits and a 1) are read before any row. Every row after the first needs
 //   one with /EndOfLine, and, as poppler reads such data, when the data starts with one: what lies between a
 //   row's end and the next pattern is then skipped.
-// - /EncodedByteAlign: a row starts at a byte, but after a pattern, which says itself where its row starts.
+// - /EncodedByteAlign: a row starts at a byte, but where patterns do it, which say themselves where a row starts.
 // - Two patterns in a row (EOFB, the start of RTC) end the data, as do /Rows rows without /EndOfBlock.
 // - /DamagedRowsBeforeError, with /EndOfLine and /K >= 0: a row that breaks is the one before it once more (white
 //   when that broke too), and decoding goes on at the next pattern. Otherwise the rows end there, as they do at the
@@ -18,12 +18,12 @@
 
 #include "pdf/image_rows.h"
 #include "pdf/pagework.h"
+#include "pdf/room.h"
 #include "pdf/stream_rows.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 namespace rgui::pdf {
 
@@ -87,7 +87,7 @@ private:
     // A row as the columns where its colour changes, rising: at the first a black run starts, at the second a white
     // one, and so on. Behind them stand kSentinels times the row's end, where every search of the next row stops.
     struct Changes {
-        std::vector<uint32_t> at;
+        Room<uint32_t> at;  // not cleared: a row may be far shorter than /Columns
         size_t count = 0;
     };
     static constexpr size_t kSentinels = 4;

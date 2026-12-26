@@ -62,6 +62,9 @@ uint32_t DecodeIaid(MqDecoder& mq, Context* contexts, int codeLength) {
 
 namespace {
 
+// Units of work of a symbol in a table of symbol IDs, beside the number that gives its length.
+constexpr uint64_t kCodeWork = 16;
+
 // B.3: the codes of `lines`, which go by code into `sorted` (as many). False when the lengths overflow the code space.
 constexpr bool AssignCodes(const HuffLine* lines, size_t n, HuffTable& table, HuffLine* sorted) {
     for (size_t i = 0; i < n; i++) {
@@ -116,7 +119,7 @@ Code DecodeHuffman(BitReader& reader, const HuffTable& table, int64_t& value) {
     return Code::Error;
 }
 
-Status ParseTableSegment(const uint8_t* data, size_t size, OwnHuffTable& table) {
+Status ParseTableSegment(const uint8_t* data, size_t size, OwnHuffTable& table, Budget& budget) {
     if (size < 9) return Status::Corrupt;
     const uint32_t flags = data[0];
     const auto i32 = [&](size_t at) {
@@ -129,11 +132,12 @@ Status ParseTableSegment(const uint8_t* data, size_t size, OwnHuffTable& table) 
     const int rangeBits = int((flags >> 4) & 7) + 1;
     if (high <= low) return Status::Corrupt;
     BitReader reader(data + 9, size - 9);
-    // Each line codes at least one bit of the table data, so the data bounds the line count.
     std::vector<HuffLine> lines;
     int64_t current = low;
     while (current < high) {
-        if (reader.overrun || lines.size() > (size - 9) * 8) return Status::Corrupt;
+        if (reader.overrun) return Status::Corrupt;
+        // Two bits of data are a line.
+        if (lines.size() == kMaxTableLines || !budget.Spend(kNumberWork / 2)) return Status::TooLarge;
         HuffLine line;
         line.low = current;
         line.prefixLength = static_cast<uint8_t>(reader.ReadBits(prefixBits));
@@ -164,7 +168,8 @@ Status ParseTableSegment(const uint8_t* data, size_t size, OwnHuffTable& table) 
     return BuildTable(lines.data(), lines.size(), table);
 }
 
-Status ReadSymbolCodes(BitReader& reader, uint32_t count, std::vector<HuffLine>& lines, OwnHuffTable& table) {
+Status ReadSymbolCodes(BitReader& reader, uint32_t count, std::vector<HuffLine>& lines, OwnHuffTable& table,
+                       Budget& budget) {
     // RUNCODE0-34 lengths (4 bits each), then runs (table 29): 0-31 one length, 32 the previous
     // length 3-6 times, 33 zeros 3-10 times, 34 zeros 11-138 times. A run past the last symbol
     // stops there.
@@ -175,9 +180,11 @@ Status ReadSymbolCodes(BitReader& reader, uint32_t count, std::vector<HuffLine>&
     }
     OwnHuffTable runCodes;
     if (reader.overrun || BuildTable(runLines, 35, runCodes) != Status::Ok) return Status::Corrupt;
+    if (!budget.Spend(kCodeWork * uint64_t(count))) return Status::TooLarge;
     lines.assign(count, HuffLine());
     uint32_t i = 0;
     while (i < count) {
+        if (!budget.Spend(kNumberWork)) return Status::TooLarge;
         int64_t code = 0;
         if (DecodeHuffman(reader, runCodes, code) != Code::Value) return Status::Corrupt;
         uint32_t repeat = 1;

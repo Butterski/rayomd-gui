@@ -6,6 +6,7 @@
 #include "core/inflate.h"
 #include "core/png_filter.h"
 #include "gfx/kernels.h"
+#include "pdf/bigendian.h"
 #include "pdf/images.h"
 #include "pdf/jpeg.h"
 
@@ -19,6 +20,9 @@
 namespace rgui::doc {
 namespace {
 
+using pdf::Be16;
+using pdf::Be32;
+
 constexpr std::string_view kPngSignature("\x89PNG\r\n\x1A\n", 8);
 constexpr size_t kPngHeaderEnd = 33;        // the signature and IHDR with its CRC
 constexpr uint32_t kEnginePngSide = 16384;  // DecodePngPixels refuses a longer side
@@ -26,10 +30,6 @@ constexpr uint32_t kEnginePngSide = 16384;  // DecodePngPixels refuses a longer 
 constexpr uint64_t kMaxDeflateRatio = 1032;
 
 const uint8_t* Bytes(std::string_view text) { return reinterpret_cast<const uint8_t*>(text.data()); }
-uint32_t Be16(const uint8_t* p) { return static_cast<uint32_t>(p[0] << 8 | p[1]); }
-uint32_t Be32(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 8 | p[3];
-}
 bool IsSpace(char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; }
 bool StartsWith(std::string_view text, std::string_view with) { return text.substr(0, with.size()) == with; }
 

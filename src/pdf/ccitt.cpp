@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <utility>
+#include <vector>
 
 namespace rgui::pdf {
 namespace {
@@ -98,34 +99,42 @@ constexpr Code kBlackCodes[] = {
     {0b000000000001, 12, kEolRun},
 };
 
-// A lookup table indexed by the next `Bits` input bits: (run << 4) | code length, 0 where no code
-// starts. `conflicts` counts table slots two codes claim (codes that are prefixes of others).
-template <int Bits>
+// The bits of the longest code.
+constexpr int kRunBits = 13;
+
+// The codes of a colour by the next kRunBits bits: (run << 4) | code length, 0 where none starts. Every long code
+// begins with zeros, so that two short tables do for one of 2^13: by all the bits where they are a number below
+// kRare, behind them by the first kUsual bits.
+template <int kUsual, uint32_t kRare>
 struct RunTable {
-    uint16_t entry[size_t(1) << Bits] = {};
-    int conflicts = 0;
+    uint16_t entry[kRare + (size_t(1) << kUsual)] = {};
+    bool sound = true;  // no code begins with another, none is too long for its part
+
+    static constexpr uint32_t Place(uint32_t bits) {
+        const uint32_t usual = kRare + (bits >> (kRunBits - kUsual));
+        return bits < kRare ? bits : usual;
+    }
 };
 
-template <int Bits, size_t Count>
-constexpr RunTable<Bits> BuildRunTable(const Code (&codes)[Count]) {
-    RunTable<Bits> table;
-    for (size_t c = 0; c < Count; c++) {
-        const int spare = Bits - codes[c].length;
-        const uint32_t first = uint32_t(codes[c].bits) << spare;
-        for (uint32_t i = 0; i < (uint32_t(1) << spare); i++) {
-            if (table.entry[first + i] != 0) table.conflicts++;
-            table.entry[first + i] = static_cast<uint16_t>(codes[c].run << 4 | codes[c].length);
+template <int kUsual, uint32_t kRare, size_t kCount>
+constexpr RunTable<kUsual, kRare> BuildRunTable(const Code (&codes)[kCount]) {
+    RunTable<kUsual, kRare> table;
+    for (const Code& code : codes) {
+        const uint32_t first = uint32_t(code.bits) << (kRunBits - code.length);
+        const int spare = (first < kRare ? kRunBits : kUsual) - code.length;
+        table.sound = table.sound && spare >= 0;
+        for (uint32_t i = 0; spare >= 0 && i < uint32_t(1) << spare; i++) {
+            uint16_t& entry = table.entry[table.Place(first) + i];
+            table.sound = table.sound && entry == 0;
+            entry = static_cast<uint16_t>(code.run << 4 | code.length);
         }
     }
     return table;
 }
 
-constexpr int kWhiteBits = 12;
-constexpr int kBlackBits = 13;
-constexpr RunTable<kWhiteBits> kWhite = BuildRunTable<kWhiteBits>(kWhiteCodes);
-constexpr RunTable<kBlackBits> kBlack = BuildRunTable<kBlackBits>(kBlackCodes);
-static_assert(kWhite.conflicts == 0, "the white codes are a prefix code");
-static_assert(kBlack.conflicts == 0, "the black codes are a prefix code");
+constexpr auto kWhite = BuildRunTable<9, 1u << 6>(kWhiteCodes);
+constexpr auto kBlack = BuildRunTable<6, 1u << 9>(kBlackCodes);
+static_assert(kWhite.sound && kBlack.sound, "prefix codes, the long ones behind six and three zeros");
 
 // Two-dimensional mode codes, looked up by the next 7 bits.
 enum class Mode : uint8_t { Vertical, Pass, Horizontal, Invalid };
@@ -176,14 +185,15 @@ constexpr uint64_t kCodeUnits = 8;
 constexpr uint32_t kSteps = 4096;
 
 // Longer than any row; further make-up codes of a run are no run.
-constexpr uint32_t kMaxRun = 1u << 20;
+constexpr uint32_t kMaxRun = 1u << 17;
 constexpr uint32_t kBadRun = ~0u;
 
 // A run: make-up codes and a terminating code. kBadRun for a code that is none, an end-of-line pattern included.
 uint32_t ReadRun(CcittBits& in, bool black) {
     uint32_t total = 0;
     for (;;) {
-        const uint32_t entry = black ? kBlack.entry[in.Peek(kBlackBits)] : kWhite.entry[in.Peek(kWhiteBits)];
+        const uint32_t bits = in.Peek(kRunBits);
+        const uint32_t entry = black ? kBlack.entry[kBlack.Place(bits)] : kWhite.entry[kWhite.Place(bits)];
         const uint32_t run = entry >> 4;
         if (entry == 0 || run == kEolRun) return kBadRun;
         in.Skip(static_cast<int>(entry & 15));
@@ -222,8 +232,14 @@ CcittReader::CcittReader(const uint8_t* data, size_t size, const CcittParams& pa
       work_(work),
       needsEol_(params.endOfLine) {
     // Changes rise, so a row has no more than columns; a horizontal mode may write one more.
-    for (Changes* changes : {&above_, &row_}) changes->at.resize(columns_ + 1 + kSentinels);
-    std::fill_n(above_.at.begin(), kSentinels, columns_);
+    for (Changes* changes : {&above_, &row_}) {
+        changes->at = NewRoom<uint32_t>(columns_ + 1 + kSentinels);
+        if (!changes->at) {
+            End(true);
+            return;
+        }
+    }
+    std::fill_n(above_.at.get(), kSentinels, columns_);
 }
 
 size_t CcittReader::BytesUsed() const {
@@ -295,7 +311,7 @@ bool CcittReader::ReadLine1D() {
     uint32_t at = 0;
     bool black = false;
     size_t count = 0;
-    uint32_t* const changes = row_.at.data();
+    uint32_t* const changes = row_.at.get();
     for (uint32_t step = 1; at < columns_; step++, black = !black) {
         const uint32_t run = ReadRun(in_, black);
         if (run == kBadRun || !Pay(step)) return false;
@@ -313,8 +329,8 @@ bool CcittReader::ReadLine1D() {
 }
 
 bool CcittReader::ReadLine2D() {
-    const uint32_t* const above = above_.at.data();
-    uint32_t* const changes = row_.at.data();
+    const uint32_t* const above = above_.at.get();
+    uint32_t* const changes = row_.at.get();
     const int64_t columns = columns_;
     size_t count = 0;
     const auto change = [&](int64_t at) {
@@ -370,7 +386,7 @@ bool CcittReader::Next() {
 
     bool eol = std::exchange(eolRead_, false);
     if (!eol) {
-        if (rows_ > 0 && params_.byteAlign && !afterEol_) in_.AlignToByte();
+        if (rows_ > 0 && params_.byteAlign && !needsEol_ && !afterEol_) in_.AlignToByte();
         eol = ReadEol();
         if (rows_ == 0) {
             needsEol_ = needsEol_ || eol;
@@ -405,10 +421,10 @@ bool CcittReader::Next() {
         eolRead_ = true;
         broken_++;
         row_.count = lastBroke_ ? 0 : above_.count;
-        std::copy_n(above_.at.begin(), row_.count, row_.at.begin());
+        std::copy_n(above_.at.get(), row_.count, row_.at.get());
     }
     lastBroke_ = !good;
-    std::fill_n(row_.at.begin() + static_cast<std::ptrdiff_t>(row_.count), kSentinels, columns_);
+    std::fill_n(row_.at.get() + row_.count, kSentinels, columns_);
     rows_++;
     return work_.Decode(kRowUnits + columns_ / 64 + kCodeUnits * row_.count) || End(false);
 }

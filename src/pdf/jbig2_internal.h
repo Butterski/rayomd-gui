@@ -55,11 +55,14 @@ inline View ViewOf(const Bitmap& b) { return View{b.data.data(), b.width, b.heig
 // Combination operators (T.88 7.4.1.5): OR, AND, XOR, XNOR, REPLACE.
 enum class CombineOp : uint8_t { Or = 0, And = 1, Xor = 2, Xnor = 3, Replace = 4 };
 
-// The most pixels of one bitmap, and bytes of all that one decode keeps, its page among them.
-constexpr uint64_t kMaxPixels = uint64_t(1) << 28;
+// The most bytes of one bitmap, whose rows are whole bytes however narrow, and of all that one decode keeps, its page
+// among them.
+constexpr uint64_t kMaxBitmapBytes = uint64_t(1) << 25;
 // A row of these is a step between two looks at the work.
 constexpr uint64_t kMaxWidth = uint64_t(1) << 22;
 constexpr uint64_t kMaxRetained = uint64_t(1) << 26;
+// Units of work of a number of either coding in its longest form: 38 decisions, or 64 bits.
+constexpr uint64_t kNumberWork = 100;
 
 // Work and memory limits of one decode. Whoever works pays before each step of at most half a millisecond.
 struct Budget {
@@ -74,7 +77,7 @@ struct Budget {
     }
 };
 
-// Sizes `b` to width x height, every pixel `value`. TooLarge past kMaxWidth and kMaxPixels.
+// Sizes `b` to width x height, every pixel `value`. TooLarge past kMaxWidth and kMaxBitmapBytes.
 Status Allocate(Bitmap& b, int64_t width, int64_t height, uint32_t value, Budget& budget);
 // Combines `src` into `dst` with its top left pixel at (x, y); parts outside `dst` are ignored. False once the work
 // stops.
@@ -298,11 +301,13 @@ struct OwnHuffTable : HuffTable {
 Status BuildTable(const HuffLine* lines, size_t n, OwnHuffTable& table);
 // 7.4.3.1.7: a text region's symbol ID Huffman table (run-coded code lengths for `count`
 // symbols, then the rest of the byte skipped) into `table`; `lines` is scratch.
-Status ReadSymbolCodes(BitReader& reader, uint32_t count, std::vector<HuffLine>& lines, OwnHuffTable& table);
+Status ReadSymbolCodes(BitReader& reader, uint32_t count, std::vector<HuffLine>& lines, OwnHuffTable& table,
+                       Budget& budget);
 // Standard table B.1 .. B.15.
 const HuffTable& StandardTable(int number);
-// A code table segment (B.2) into `table`.
-Status ParseTableSegment(const uint8_t* data, size_t size, OwnHuffTable& table);
+// A code table segment (B.2) into `table`, of at most kMaxTableLines lines.
+constexpr size_t kMaxTableLines = size_t(1) << 16;
+Status ParseTableSegment(const uint8_t* data, size_t size, OwnHuffTable& table, Budget& budget);
 
 enum class Code : uint8_t { Value, Oob, Error };
 // B.4: one value with `table`.
@@ -313,7 +318,6 @@ Code DecodeHuffman(BitReader& reader, const HuffTable& table, int64_t& value);
 struct GenericParams {
     int templateId = 0;
     bool tpgdon = false;
-    bool extTemplate = false;
     int at[8] = {};             // AT pixels A1..A4 as (x, y) pairs (a pattern dictionary's A1 is -HDPW)
     const Bitmap* skip = nullptr;  // USESKIP: 1 = pixel not coded (0)
 };

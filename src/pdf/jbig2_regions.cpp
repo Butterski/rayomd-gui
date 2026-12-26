@@ -11,6 +11,8 @@
 
 #include <emmintrin.h>
 
+#include <utility>
+
 namespace rgui::pdf::jbig2 {
 namespace {
 
@@ -82,6 +84,8 @@ RAYOMD_HOT_INLINE uint32_t NominalContext(uint32_t w0, uint32_t w1, uint32_t w2)
 
 // What a pixel costs that is decoded, and pixels between two looks at the work.
 constexpr uint64_t kPixelWork = 6;
+// What a row of a refinement costs beside its pixels.
+constexpr uint64_t kRowWork = 40;
 constexpr uint32_t kPaidPixels = 1u << 15;
 // Bytes set, copied or combined between two looks.
 constexpr size_t kPaidBytes = size_t(1) << 18;
@@ -126,6 +130,7 @@ Status GenericRows(MqDecoder& decoder, Context* contexts, const GenericParams& p
     for (uint32_t y = 0; y < out.height; y++) {
         if (mq.Exhausted()) return Status::Corrupt;
         work += stride / 8 + 8;
+        if (work >= kPaidPixels && !budget.Spend(std::exchange(work, 0))) return Status::TooLarge;
         uint8_t* row = out.data.data() + size_t(y) * stride;
         if (params.tpgdon) {
             ltp ^= mq.Decode(contexts[kSltpContext[T]]);
@@ -145,10 +150,7 @@ Status GenericRows(MqDecoder& decoder, Context* contexts, const GenericParams& p
         // pixels are stored when their byte is complete (an AT pixel read from the bitmap lies at
         // least 17 pixels back or not yet decoded, so never in the byte being built).
         for (size_t xb = 0; xb < stride; xb++) {
-            if (work >= kPaidPixels) {
-                if (!budget.Spend(work)) return Status::TooLarge;
-                work = 0;
-            }
+            if (work >= kPaidPixels && !budget.Spend(std::exchange(work, 0))) return Status::TooLarge;
             if (xb != 0 && xb + 1 < stride) {
                 w1 |= above1[xb + 1];
                 w2 |= above2[xb + 1];
@@ -231,14 +233,13 @@ Status GenericRows(MqDecoder& decoder, Context* contexts, const GenericParams& p
 
 Status Allocate(Bitmap& b, int64_t width, int64_t height, uint32_t value, Budget& budget) {
     if (width < 0 || height < 0) return Status::Corrupt;
-    if (width > int64_t(kMaxWidth) || height > 0xFFFFFFFFll || uint64_t(width) * uint64_t(height) > kMaxPixels) {
-        return Status::TooLarge;
-    }
+    if (width > int64_t(kMaxWidth) || height > 0xFFFFFFFFll) return Status::TooLarge;
+    const size_t stride = (size_t(width) + 7) / 8, size = stride * size_t(height);
+    if (size > kMaxBitmapBytes) return Status::TooLarge;
     b.width = static_cast<uint32_t>(width);
     b.height = static_cast<uint32_t>(height);
-    b.stride = (size_t(width) + 7) / 8;
+    b.stride = stride;
     b.data.clear();
-    const size_t size = b.stride * b.height;
     b.data.reserve(size);
     while (b.data.size() < size) {
         const size_t step = std::min(size - b.data.size(), kPaidBytes);
@@ -247,7 +248,10 @@ Status Allocate(Bitmap& b, int64_t width, int64_t height, uint32_t value, Budget
     }
     if (value && (width & 7) != 0) {
         const uint8_t last = static_cast<uint8_t>(0xFFu << (8 - (width & 7)));
-        for (size_t y = 0; y < b.height; y++) b.data[y * b.stride + b.stride - 1] = last;
+        for (size_t y = 0; y < b.height; y++) {
+            if (y % kPaidPixels == 0 && !budget.Spend(kPaidPixels)) return Status::TooLarge;
+            b.data[y * b.stride + b.stride - 1] = last;
+        }
     }
     return Status::Ok;
 }
@@ -325,7 +329,6 @@ Status SymbolPool::Append(const View& src, uint32_t x, uint32_t width, Budget& b
 }
 
 Status DecodeGeneric(MqDecoder& mq, Context* contexts, const GenericParams& params, Bitmap& out, Budget& budget) {
-    if (params.extTemplate) return Status::Unsupported;
     if (out.width == 0 || out.height == 0) return Status::Ok;
     const int t = params.templateId & 3;
     AtPixel at[4];
@@ -404,11 +407,15 @@ Status RefinementRows(MqDecoder& mq, Context* contexts, const RefinementParams& 
         const int64_t start = -p.dx;
         uint32_t w0 = 0;
         uint32_t c1 = above != nullptr ? (uint32_t(above[0]) << 8 | (stride > 1 ? above[1] : 0u)) : 0u;
-        uint32_t r0 = load(ref0, start) << 8 | load(ref0, start + 8);
-        uint32_t r1 = load(ref1, start) << 8 | load(ref1, start + 8);
-        uint32_t r2 = load(ref2, start) << 8 | load(ref2, start + 8);
+        // The pixels left of the first one too: with a negative offset they lie in the reference.
+        const auto window = [&](const uint8_t* r) {
+            return load(r, start - 8) << 16 | load(r, start) << 8 | load(r, start + 8);
+        };
+        uint32_t r0 = window(ref0);
+        uint32_t r1 = window(ref1);
+        uint32_t r2 = window(ref2);
         for (uint32_t x = 0; x < out.width; x++) {
-            if (x % kPaidPixels == 0 && !budget.Spend(kPixelWork * std::min(kPaidPixels, out.width - x))) {
+            if (x % kPaidPixels == 0 && !budget.Spend(kRowWork + kPixelWork * std::min(kPaidPixels, out.width - x))) {
                 return Status::TooLarge;
             }
             if ((x & 7) == 0 && x != 0) {
@@ -472,20 +479,10 @@ namespace {
 
 // Text region coordinates (S, T) beyond this magnitude are corrupt.
 constexpr int64_t kMaxCoordinate = int64_t(1) << 40;
-// Units of work per symbol instance, besides its pixels: the integer decodes it costs.
-constexpr uint64_t kInstanceWork = 100;
-
-enum class Next : uint8_t { Value, Oob, Error };
-
-Next HuffmanValue(BitReader* reader, const HuffTable* table, int64_t& value) {
-    if (reader == nullptr || table == nullptr) return Next::Error;
-    const Code c = DecodeHuffman(*reader, *table, value);
-    return c == Code::Value ? Next::Value : (c == Code::Oob ? Next::Oob : Next::Error);
-}
-
-Next IntValue(MqDecoder& mq, IntContexts& contexts, int64_t& value) {
-    return DecodeInt(mq, contexts, value) ? Next::Value : Next::Oob;
-}
+// The numbers of a symbol instance: its place, its symbol and the flag of a refinement, and those of a refinement.
+constexpr uint64_t kInstanceNumbers = 4, kRefinedNumbers = 5;
+// Those of a strip: its place across and that of its first instance.
+constexpr uint64_t kStripNumbers = 2;
 
 } // namespace
 
@@ -494,12 +491,15 @@ Status DecodeText(const TextParams& p, MqDecoder& mq, IntDecoders& ints, Context
     Status status = Allocate(out, p.width, p.height, p.defaultPixel, budget);
     if (status != Status::Ok) return status;
     const bool huffman = p.huffman;
-    if (huffman && reader == nullptr) return Status::Corrupt;
     const int64_t strips = int64_t(1) << p.logStrips;
+    const uint64_t instanceWork = kNumberWork * (kInstanceNumbers + (p.refine ? kRefinedNumbers : 0));
+    const auto number = [&](const HuffTable* table, IntContexts& contexts, int64_t& value) {
+        if (huffman) return DecodeHuffman(*reader, *table, value);
+        return DecodeInt(mq, contexts, value) ? Code::Value : Code::Oob;
+    };
     // A value that must be present (anything but OOB).
     const auto required = [&](const HuffTable* table, IntContexts& contexts, int64_t& value) {
-        const Next n = huffman ? HuffmanValue(reader, table, value) : IntValue(mq, contexts, value);
-        return n == Next::Value;
+        return number(table, contexts, value) == Code::Value;
     };
     int64_t value = 0;
     if (!required(p.dt, ints.iadt, value)) return Status::Corrupt;
@@ -507,6 +507,7 @@ Status DecodeText(const TextParams& p, MqDecoder& mq, IntDecoders& ints, Context
     int64_t firstS = 0;
     uint32_t instances = 0;
     while (instances < p.numInstances) {
+        if (!budget.Spend(kStripNumbers * kNumberWork)) return Status::TooLarge;
         if (!required(p.dt, ints.iadt, value)) return Status::Corrupt;
         stripT += value * strips;
         if (!required(p.fs, ints.iafs, value)) return Status::Corrupt;
@@ -517,7 +518,7 @@ Status DecodeText(const TextParams& p, MqDecoder& mq, IntDecoders& ints, Context
             return Status::Corrupt;
         int64_t curS = firstS;
         for (;;) {
-            if (!budget.Spend(kInstanceWork)) return Status::TooLarge;
+            if (!budget.Spend(instanceWork)) return Status::TooLarge;
             if (!huffman && mq.Exhausted()) return Status::Corrupt;
             int64_t curT = 0;
             if (strips > 1) {
@@ -528,7 +529,7 @@ Status DecodeText(const TextParams& p, MqDecoder& mq, IntDecoders& ints, Context
             uint32_t id;
             if (huffman) {
                 if (p.symbolCodes != nullptr) {
-                    if (HuffmanValue(reader, p.symbolCodes, value) != Next::Value) return Status::Corrupt;
+                    if (DecodeHuffman(*reader, *p.symbolCodes, value) != Code::Value) return Status::Corrupt;
                     id = static_cast<uint32_t>(value);
                 } else {
                     id = reader->ReadBits(p.symbolCodeLength);
@@ -551,7 +552,7 @@ Status DecodeText(const TextParams& p, MqDecoder& mq, IntDecoders& ints, Context
                     return Status::Corrupt;
                 int64_t size = 0;
                 if (huffman) {
-                    if (HuffmanValue(reader, p.rsize, size) != Next::Value || size < 0) return Status::Corrupt;
+                    if (DecodeHuffman(*reader, *p.rsize, size) != Code::Value || size < 0) return Status::Corrupt;
                     reader->Align();
                 }
                 RefinementParams rp;
@@ -597,9 +598,9 @@ Status DecodeText(const TextParams& p, MqDecoder& mq, IntDecoders& ints, Context
             instances++;
             // 6.4.8: the strip ends with OOB. A strip that runs on past the instance count ends
             // the region (no conforming stream has one).
-            const Next n = huffman ? HuffmanValue(reader, p.ds, value) : IntValue(mq, ints.iads, value);
-            if (n == Next::Error) return Status::Corrupt;
-            if (n == Next::Oob) break;
+            const Code next = number(p.ds, ints.iads, value);
+            if (next == Code::Error) return Status::Corrupt;
+            if (next == Code::Oob) break;
             if (instances >= p.numInstances) return Status::Ok;
             curS += value + p.dsOffset;
             if (curS > kMaxCoordinate || curS < -kMaxCoordinate) return Status::Corrupt;

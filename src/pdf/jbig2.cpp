@@ -6,6 +6,7 @@
 #include "pdf/jbig2.h"
 
 #include "gfx/kernels.h"
+#include "pdf/bigendian.h"
 #include "pdf/jbig2_internal.h"
 #include "pdf/room.h"
 
@@ -18,13 +19,13 @@ namespace {
 
 constexpr uint32_t kMaxSegments = 1u << 14;
 constexpr uint32_t kMaxReferences = 1u << 16;
-constexpr uint32_t kMaxSymbols = 1u << 20;
+constexpr uint32_t kMaxSymbols = 1u << 18;
 // Cells a side of a halftone, at most.
 constexpr uint32_t kMaxGridSide = 65535;
-// Units of work per symbol or pattern, besides its pixels.
-constexpr uint64_t kSymbolWork = 100;
 // Units of work per segment: about the statistics it may reset (kGenericContexts / 8).
 constexpr uint64_t kSegmentWork = 8192;
+// Of a segment that another refers to.
+constexpr uint64_t kReferenceWork = 40;
 // Bytes looked through for the end of a region between two looks at the work.
 constexpr size_t kScanned = size_t(1) << 16;
 // Contexts of the generic (16-bit templates) and refinement (13-bit) statistics.
@@ -52,11 +53,6 @@ enum SegmentType : uint8_t {
     kEndOfFile = 51,
     kTables = 53,
 };
-
-uint32_t Be32(const uint8_t* p) {
-    return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
-}
-uint32_t Be16(const uint8_t* p) { return uint32_t(p[0]) << 8 | p[1]; }
 
 // ceil(log2(n)), 0 for n <= 1.
 int CeilLog2(uint64_t n) {
@@ -105,11 +101,10 @@ struct RetainedContexts {
 struct Stored {
     uint32_t number = 0;
     uint8_t type = 0;
-    uint32_t first = 0;      // symbol or pattern dictionary: exports_[first, first + count)
-    uint32_t count = 0;
+    uint32_t first = 0;      // symbol or pattern dictionary: its exports are first .. first + count - 1
+    uint32_t count = 0;      // code table: its lines
     std::shared_ptr<const RetainedContexts> contexts;  // symbol dictionary: retained statistics
-    const uint8_t* data = nullptr;  // tables
-    size_t size = 0;
+    std::shared_ptr<const HuffTable> table;            // code table; none for one that breaks
     std::shared_ptr<const Bitmap> region;              // intermediate region
     RegionInfo info;
 };
@@ -128,8 +123,9 @@ public:
     // On from what the segments of `globals` left, which outlive the decoder.
     void Begin(const Dictionaries& globals) {
         stored_ = globals.stored;
-        exports_ = globals.exports;
+        exportsBelow_ = &globals.exports;
         pool_.below = &globals.pool;
+        budget_.Spend(kNumberWork * stored_.size());
     }
     Status ReadStream(const uint8_t* data, size_t size);
     bool HasPage() const { return havePage_; }
@@ -152,12 +148,22 @@ private:
     Status Place(const Header& h, Bitmap& region, const RegionInfo& info, bool immediate);
     Status Store(const Stored& s);
     Stored* Find(uint32_t number);
-    Status UserTable(const std::vector<const Stored*>& tables, size_t& next, OwnHuffTable& out,
-                     const HuffTable*& table);
+    // The exports of a dictionary, which lie together: the globals' ones are numbered first.
+    const uint32_t* ExportsOf(const Stored& s) const {
+        const size_t below = exportsBelow_ ? exportsBelow_->size() : 0;
+        return s.first < below ? exportsBelow_->data() + s.first : exports_.data() + (s.first - below);
+    }
+    uint32_t NextExport() const {
+        return static_cast<uint32_t>((exportsBelow_ ? exportsBelow_->size() : 0) + exports_.size());
+    }
+    // The input symbols into symbols_ and the code tables of the segments that one refers to, in order.
+    Status Refer(const Header& h, std::vector<const Stored*>& tables, const Stored** lastDictionary = nullptr);
+    Status CodeTable(const Header& h, const uint8_t* d, size_t n);
 
     Budget budget_;
     std::vector<uint32_t> references_;
     std::vector<Stored> stored_;  // sorted by segment number
+    const std::vector<uint32_t>* exportsBelow_ = nullptr;
     std::vector<uint32_t> exports_;
     SymbolPool pool_;
     MqDecoder mq_;
@@ -168,7 +174,6 @@ private:
     Bitmap symbol_;
     Bitmap region_;
     Bitmap reference_;
-    OwnHuffTable userTables_[8];
     std::vector<uint32_t> symbols_;   // a segment's input symbols (SDINSYMS, SBSYMS)
     std::vector<uint32_t> newSymbols_;
     std::vector<uint32_t> widths_;
@@ -221,6 +226,8 @@ Status Decoder::ReadHeader(const uint8_t* data, size_t size, size_t& pos, Header
     if (references_.size() + count > kMaxReferences) return Status::TooLarge;
     const size_t referenceSize = h.number <= 256 ? 1 : (h.number <= 65536 ? 2 : 4);
     if (left < at || (left - at) / referenceSize < count) return Status::Corrupt;
+    // Read here, and looked for when the segment is decoded.
+    if (!budget_.Spend(kReferenceWork * count)) return Status::TooLarge;
     h.firstReference = references_.size();
     h.referenceCount = static_cast<size_t>(count);
     for (uint64_t i = 0; i < count; i++, at += referenceSize) {
@@ -311,14 +318,7 @@ Status Decoder::DecodeSegment(const Header& h, const uint8_t* d, size_t n) {
         if (n < 4) return Status::Corrupt;
         if (havePage_ && unknownHeight_) return GrowPage(int64_t(Be32(d)) + 1);
         return Status::Ok;
-    case kTables: {
-        Stored s;
-        s.number = h.number;
-        s.type = h.type;
-        s.data = d;
-        s.size = n;
-        return Store(s);
-    }
+    case kTables: return CodeTable(h, d, n);
     default: return Status::Ok;  // profiles, extensions, reserved types
     }
 }
@@ -340,13 +340,13 @@ Status Decoder::PageInformation(const uint8_t* d, size_t n) {
 
 Status Decoder::GrowPage(int64_t height) {
     if (height <= int64_t(page_.height)) return Status::Ok;
-    if (height > 0xFFFFFFFFll || uint64_t(page_.width) * uint64_t(height) > kMaxPixels) return Status::TooLarge;
+    if (height > 0xFFFFFFFFll || page_.stride * uint64_t(height) > kMaxBitmapBytes) return Status::TooLarge;
     if (!budget_.Retain(uint64_t(page_.stride) * uint64_t(height - page_.height))) return Status::TooLarge;
     Bitmap row;
     Status status = Allocate(row, page_.width, 1, pageDefault_, budget_);
     if (status != Status::Ok) return status;
     for (; int64_t(page_.height) < height; page_.height++) {
-        if (!budget_.Spend(1 + page_.stride / 4)) return Status::TooLarge;
+        if (!budget_.Spend(8 + page_.stride / 4)) return Status::TooLarge;
         page_.data.insert(page_.data.end(), row.data.begin(), row.data.end());
     }
     return Status::Ok;
@@ -375,15 +375,39 @@ Status Decoder::Place(const Header& h, Bitmap& region, const RegionInfo& info, b
                                                                                                : Status::TooLarge;
 }
 
-Status Decoder::UserTable(const std::vector<const Stored*>& tables, size_t& next, OwnHuffTable& out,
-                          const HuffTable*& table) {
-    if (next >= tables.size()) return Status::Corrupt;
-    const Stored* s = tables[next++];
-    // A table segment may be referred to again and again: each parse costs its size.
-    if (!budget_.Spend(s->size)) return Status::TooLarge;
-    const Status status = ParseTableSegment(s->data, s->size, out);
-    if (status != Status::Ok) return status;
-    table = &out;
+Status Decoder::CodeTable(const Header& h, const uint8_t* d, size_t n) {
+    const auto table = std::make_shared<OwnHuffTable>();
+    const Status status = ParseTableSegment(d, n, *table, budget_);
+    if (status == Status::TooLarge) return status;
+    if (!budget_.Retain(table->storage.size() * sizeof(HuffLine))) return Status::TooLarge;
+    Stored s;
+    s.number = h.number;
+    s.type = h.type;
+    s.count = static_cast<uint32_t>(table->storage.size());
+    if (status == Status::Ok) s.table = table;
+    return Store(s);
+}
+
+// The next of the code tables a segment refers to, in order; nullptr when there is none, or it broke.
+const HuffTable* NextTable(const std::vector<const Stored*>& tables, size_t& next) {
+    return next < tables.size() ? tables[next++]->table.get() : nullptr;
+}
+
+Status Decoder::Refer(const Header& h, std::vector<const Stored*>& tables, const Stored** lastDictionary) {
+    symbols_.clear();
+    for (size_t i = 0; i < h.referenceCount; i++) {
+        const Stored* s = Find(references_[h.firstReference + i]);
+        if (s == nullptr) return Status::Corrupt;
+        if (s->type == kSymbolDictionary) {
+            if (uint64_t(symbols_.size()) + s->count > kMaxSymbols) return Status::TooLarge;
+            // Referring to one dictionary many times makes long lists cheaply: they cost their size.
+            if (!budget_.Spend(s->count)) return Status::TooLarge;
+            symbols_.insert(symbols_.end(), ExportsOf(*s), ExportsOf(*s) + s->count);
+            if (lastDictionary) *lastDictionary = s;
+        } else if (s->type == kTables) {
+            tables.push_back(s);
+        }
+    }
     return Status::Ok;
 }
 
@@ -423,23 +447,11 @@ Status Decoder::SymbolDictionary(const Header& h, const uint8_t* d, size_t n) {
     pos += 8;
 
     // Input symbols and tables from the referred-to segments, in order.
-    symbols_.clear();
     std::vector<const Stored*> tables;
     const Stored* lastDictionary = nullptr;
-    for (size_t i = 0; i < h.referenceCount; i++) {
-        const Stored* s = Find(references_[h.firstReference + i]);
-        if (s == nullptr) return Status::Corrupt;
-        if (s->type == kSymbolDictionary) {
-            if (uint64_t(symbols_.size()) + s->count > kMaxSymbols) return Status::TooLarge;
-            symbols_.insert(symbols_.end(), exports_.begin() + s->first, exports_.begin() + s->first + s->count);
-            lastDictionary = s;
-        } else if (s->type == kTables) {
-            tables.push_back(s);
-        }
-    }
+    const Status referred = Refer(h, tables, &lastDictionary);
+    if (referred != Status::Ok) return referred;
     const uint32_t numInput = static_cast<uint32_t>(symbols_.size());
-    // Referring to one dictionary many times makes long input lists cheaply: they cost their size.
-    if (!budget_.Spend(numInput)) return Status::TooLarge;
     if (uint64_t(numInput) + numNew > kMaxSymbols) return Status::TooLarge;
     const uint32_t total = numInput + numNew;
 
@@ -449,23 +461,11 @@ Status Decoder::SymbolDictionary(const Header& h, const uint8_t* d, size_t n) {
     const HuffTable* aggInst = nullptr;
     if (huffman) {
         size_t next = 0;
-        Status status = Status::Ok;
-        if (dhSelect == 0) dh = &StandardTable(4);
-        else if (dhSelect == 1) dh = &StandardTable(5);
-        else if (dhSelect == 3) status = UserTable(tables, next, userTables_[0], dh);
-        else return Status::Corrupt;
-        if (status != Status::Ok) return status;
-        if (dwSelect == 0) dw = &StandardTable(2);
-        else if (dwSelect == 1) dw = &StandardTable(3);
-        else if (dwSelect == 3) status = UserTable(tables, next, userTables_[1], dw);
-        else return Status::Corrupt;
-        if (status != Status::Ok) return status;
-        if (bmSizeSelect == 0) bmSize = &StandardTable(1);
-        else status = UserTable(tables, next, userTables_[2], bmSize);
-        if (status != Status::Ok) return status;
-        if (aggSelect == 0) aggInst = &StandardTable(1);
-        else status = UserTable(tables, next, userTables_[3], aggInst);
-        if (status != Status::Ok) return status;
+        if (dhSelect != 2) dh = dhSelect == 3 ? NextTable(tables, next) : &StandardTable(4 + int(dhSelect));
+        if (dwSelect != 2) dw = dwSelect == 3 ? NextTable(tables, next) : &StandardTable(2 + int(dwSelect));
+        bmSize = bmSizeSelect ? NextTable(tables, next) : &StandardTable(1);
+        aggInst = aggSelect ? NextTable(tables, next) : &StandardTable(1);
+        if (!dh || !dw || !bmSize || !aggInst) return Status::Corrupt;
     }
 
     // 7.4.2.2 steps 3-5: statistics.
@@ -510,7 +510,7 @@ Status Decoder::SymbolDictionary(const Header& h, const uint8_t* d, size_t n) {
         int64_t v = 0;
         if (value(dh, ints_.iadh, v) != Code::Value) return Status::Corrupt;
         height += v;
-        if (!budget_.Spend(kSymbolWork)) return Status::TooLarge;  // a class may hold no symbol
+        if (!budget_.Spend(kNumberWork)) return Status::TooLarge;  // a class may hold no symbol
         // Decoding on past the end of the data is decoding filler: the dictionary is cut short.
         if (!huffman && mq_.Exhausted()) return Status::Corrupt;
         if (height < 0 || height > 0xFFFFFFFFll) return Status::Corrupt;
@@ -525,7 +525,8 @@ Status Decoder::SymbolDictionary(const Header& h, const uint8_t* d, size_t n) {
             width += v;
             totalWidth += width;
             if (width < 0 || width > 0xFFFFFFFFll || totalWidth > 0xFFFFFFFFll) return Status::Corrupt;
-            if (!budget_.Spend(kSymbolWork)) return Status::TooLarge;
+            // Its width; for a refined one the count of instances, a symbol, two offsets and a size too.
+            if (!budget_.Spend(kNumberWork * (refagg ? 6 : 1))) return Status::TooLarge;
             if (!huffman && mq_.Exhausted()) return Status::Corrupt;
             if (huffman && !refagg) {
                 widths_.push_back(static_cast<uint32_t>(width));
@@ -612,12 +613,8 @@ Status Decoder::SymbolDictionary(const Header& h, const uint8_t* d, size_t n) {
             if (size == 0) {
                 const uint64_t bytes = uint64_t(symbol_.stride) * symbol_.height;
                 if (bytes > left) return Status::Corrupt;
-                if (bytes != 0) std::memcpy(symbol_.data.data(), reader.Data() + start, size_t(bytes));
-                if ((symbol_.width & 7) != 0) {
-                    const uint8_t mask = static_cast<uint8_t>(0xFFu << (8 - (symbol_.width & 7)));
-                    for (size_t i = symbol_.stride - 1; i < symbol_.data.size(); i += symbol_.stride)
-                        symbol_.data[i] &= mask;
-                }
+                const View packed{reader.Data() + start, symbol_.width, symbol_.height, symbol_.stride};
+                if (!Combine(symbol_, packed, 0, 0, CombineOp::Replace, budget_)) return Status::TooLarge;
                 reader.Seek(start + size_t(bytes));
             } else {
                 if (uint64_t(size) > left) return Status::Corrupt;
@@ -643,7 +640,7 @@ Status Decoder::SymbolDictionary(const Header& h, const uint8_t* d, size_t n) {
     Stored s;
     s.number = h.number;
     s.type = h.type;
-    s.first = static_cast<uint32_t>(exports_.size());
+    s.first = NextExport();
     uint32_t index = 0;
     bool exported = false;
     while (index < total) {
@@ -651,7 +648,9 @@ Status Decoder::SymbolDictionary(const Header& h, const uint8_t* d, size_t n) {
         const Code c = huffman ? DecodeHuffman(reader, StandardTable(1), run)
                                : (DecodeInt(mq_, ints_.iaex, run) ? Code::Value : Code::Oob);
         if (c != Code::Value || run < 0 || run > int64_t(total - index)) return Status::Corrupt;
-        if (!budget_.Spend(1 + uint64_t(run))) return Status::TooLarge;
+        // Runs of nothing may follow each other without end, past the end of the data too.
+        if (!budget_.Spend(kNumberWork + uint64_t(run))) return Status::TooLarge;
+        if (!huffman && mq_.Exhausted()) return Status::Corrupt;
         if (exported) {
             if (s.count + uint64_t(run) > numExported) return Status::Corrupt;
             if (!budget_.Retain(uint64_t(run) * sizeof(uint32_t))) return Status::TooLarge;
@@ -702,21 +701,11 @@ Status Decoder::TextRegion(const Header& h, const uint8_t* d, size_t n) {
     p.numInstances = Be32(d + pos);
     pos += 4;
 
-    symbols_.clear();
     std::vector<const Stored*> tables;
-    for (size_t i = 0; i < h.referenceCount; i++) {
-        const Stored* s = Find(references_[h.firstReference + i]);
-        if (s == nullptr) return Status::Corrupt;
-        if (s->type == kSymbolDictionary) {
-            if (uint64_t(symbols_.size()) + s->count > kMaxSymbols) return Status::TooLarge;
-            symbols_.insert(symbols_.end(), exports_.begin() + s->first, exports_.begin() + s->first + s->count);
-        } else if (s->type == kTables) {
-            tables.push_back(s);
-        }
-    }
+    const Status referred = Refer(h, tables);
+    if (referred != Status::Ok) return referred;
     p.symbols = symbols_.data();
     p.numSymbols = static_cast<uint32_t>(symbols_.size());
-    if (!budget_.Spend(p.numSymbols)) return Status::TooLarge;
     p.width = info.width;
     p.height = info.height;
 
@@ -725,27 +714,26 @@ Status Decoder::TextRegion(const Header& h, const uint8_t* d, size_t n) {
     if (p.huffman) {
         // 7.4.3.1.6: the tables, standard or user-supplied in the order referred to.
         size_t next = 0;
-        Status status = Status::Ok;
-        const auto select = [&](uint32_t sel, int a, int b, int c, OwnHuffTable& user, const HuffTable*& table) {
-            if (sel == 0) table = &StandardTable(a);
-            else if (sel == 1) table = &StandardTable(b);
-            else if (sel == 2 && c != 0) table = &StandardTable(c);
-            else if (sel == 3) return UserTable(tables, next, user, table);
-            else return Status::Corrupt;
-            return Status::Ok;
+        // Two bits of the flags: one of `count` standard tables from `first` on, or the next own one.
+        const auto select = [&](int shift, int first, uint32_t count) -> const HuffTable* {
+            const uint32_t chosen = (huffmanFlags >> shift) & 3;
+            if (chosen == 3) return NextTable(tables, next);
+            return chosen < count ? &StandardTable(first + int(chosen)) : nullptr;
         };
-        if ((status = select(huffmanFlags & 3, 6, 7, 0, userTables_[0], p.fs)) != Status::Ok ||
-            (status = select((huffmanFlags >> 2) & 3, 8, 9, 10, userTables_[1], p.ds)) != Status::Ok ||
-            (status = select((huffmanFlags >> 4) & 3, 11, 12, 13, userTables_[2], p.dt)) != Status::Ok ||
-            (status = select((huffmanFlags >> 6) & 3, 14, 15, 0, userTables_[3], p.rdw)) != Status::Ok ||
-            (status = select((huffmanFlags >> 8) & 3, 14, 15, 0, userTables_[4], p.rdh)) != Status::Ok ||
-            (status = select((huffmanFlags >> 10) & 3, 14, 15, 0, userTables_[5], p.rdx)) != Status::Ok ||
-            (status = select((huffmanFlags >> 12) & 3, 14, 15, 0, userTables_[6], p.rdy)) != Status::Ok ||
-            (status = select((huffmanFlags >> 14) & 1 ? 3 : 0, 1, 1, 0, userTables_[7], p.rsize)) != Status::Ok)
-            return status;
+        p.fs = select(0, 6, 2);
+        p.ds = select(2, 8, 3);
+        p.dt = select(4, 11, 3);
+        p.rdw = select(6, 14, 2);
+        p.rdh = select(8, 14, 2);
+        p.rdx = select(10, 14, 2);
+        p.rdy = select(12, 14, 2);
+        p.rsize = (huffmanFlags >> 14) & 1 ? NextTable(tables, next) : &StandardTable(1);
+        for (const HuffTable* table : {p.fs, p.ds, p.dt, p.rdw, p.rdh, p.rdx, p.rdy, p.rsize}) {
+            if (!table) return Status::Corrupt;
+        }
         // 7.4.3.1.7: the symbol ID Huffman table.
-        if (!budget_.Spend(p.numSymbols)) return Status::TooLarge;
-        if (ReadSymbolCodes(reader, p.numSymbols, lines_, symbolCodes) != Status::Ok) return Status::Corrupt;
+        const Status status = ReadSymbolCodes(reader, p.numSymbols, lines_, symbolCodes, budget_);
+        if (status != Status::Ok) return status;
         p.symbolCodes = &symbolCodes;
     } else {
         p.symbolCodeLength = CeilLog2(p.numSymbols);
@@ -791,9 +779,9 @@ Status Decoder::PatternDictionary(const Header& h, const uint8_t* d, size_t n) {
     Stored s;
     s.number = h.number;
     s.type = h.type;
-    s.first = static_cast<uint32_t>(exports_.size());
+    s.first = NextExport();
     s.count = static_cast<uint32_t>(count);
-    if (!budget_.Spend(count * kSymbolWork) || !budget_.Retain(count * sizeof(uint32_t))) return Status::TooLarge;
+    if (!budget_.Spend(count * kNumberWork) || !budget_.Retain(count * sizeof(uint32_t))) return Status::TooLarge;
     for (uint64_t i = 0; i < count; i++) {
         uint32_t id;
         status = pool_.Append(ViewOf(symbol_), static_cast<uint32_t>(i * width), width, budget_, id);
@@ -826,14 +814,13 @@ Status Decoder::HalftoneRegion(const Header& h, const uint8_t* d, size_t n) {
         if (s != nullptr && s->type == kPatternDictionary) dictionary = s;
     }
     if (dictionary == nullptr || dictionary->count == 0) return Status::Corrupt;
-    const View first = pool_.Get(exports_[dictionary->first]);
+    const View first = pool_.Get(*ExportsOf(*dictionary));
     const int64_t patternWidth = first.width;
     const int64_t patternHeight = first.height;
 
     Status status = Allocate(region_, info.width, info.height, defaultPixel, budget_);
     if (status != Status::Ok) return status;
     const uint64_t cells = uint64_t(gridWidth) * gridHeight;
-    if (cells > kMaxPixels) return Status::TooLarge;
     // An empty grid (one side 0, the other up to 2^32 - 1) draws nothing.
     if (cells == 0) return Place(h, region_, info, h.type != kIntermediateHalftone);
     if (gridWidth > kMaxGridSide || gridHeight > kMaxGridSide) return Status::TooLarge;
@@ -899,15 +886,15 @@ Status Decoder::HalftoneRegion(const Header& h, const uint8_t* d, size_t n) {
             std::swap(plane, previous);
         }
     }
-    // 6.6.5.2: the patterns on the grid. A value with no pattern draws nothing.
+    // 6.6.5.2: the patterns on the grid. A value above them, which none should be, takes the last one, as in PDFium
+    // and MuPDF.
     for (uint32_t m = 0; m < gridHeight; m++) {
         if (!budget_.Spend(4 * uint64_t(gridWidth))) return Status::TooLarge;
         for (uint32_t g = 0; g < gridWidth; g++) {
-            const uint32_t v = gray[size_t(m) * gridWidth + g];
-            if (v >= dictionary->count) continue;
+            const uint32_t v = std::min(gray[size_t(m) * gridWidth + g], dictionary->count - 1);
             int64_t x, y;
             position(m, g, x, y);
-            const View pattern = pool_.Get(exports_[dictionary->first + v]);
+            const View pattern = pool_.Get(ExportsOf(*dictionary)[v]);
             if (!Combine(region_, pattern, x, y, static_cast<CombineOp>(op), budget_)) return Status::TooLarge;
         }
     }
@@ -925,8 +912,7 @@ Status Decoder::GenericRegion(const Header& h, const uint8_t* d, size_t n) {
     GenericParams gp;
     gp.templateId = static_cast<int>((flags >> 1) & 3);
     gp.tpgdon = (flags >> 3) & 1;
-    gp.extTemplate = (flags >> 4) & 1;
-    if (gp.extTemplate && !mmr) return Status::Unsupported;
+    if (((flags >> 4) & 1) && !mmr) return Status::Unsupported;  // EXTTEMPLATE: twelve pixels of any place
     size_t pos = 18;
     if (!mmr) {
         const size_t atBytes = gp.templateId == 0 ? 8 : 2;
@@ -1010,7 +996,6 @@ Status Decoder::RefinementRegion(const Header& h, const uint8_t* d, size_t n) {
 
 class Jbig2Globals {
 public:
-    std::string data;  // which the tables lie in
     jbig2::Dictionaries dictionaries;
 };
 
@@ -1061,12 +1046,10 @@ jbig2::Status jbig2::DecodePage(const uint8_t* data, size_t size, const Jbig2Glo
     return Status::Ok;
 }
 
-std::shared_ptr<const Jbig2Globals> ReadJbig2Globals(std::string data, PageWork& work) {
+std::shared_ptr<const Jbig2Globals> ReadJbig2Globals(const uint8_t* data, size_t size, PageWork& work) {
     auto globals = std::make_shared<Jbig2Globals>();
-    globals->data = std::move(data);
     jbig2::Decoder decoder(work);
-    const jbig2::Status status = decoder.ReadStream(reinterpret_cast<const uint8_t*>(globals->data.data()),
-                                                    globals->data.size());
+    const jbig2::Status status = decoder.ReadStream(data, size);
     // A page has no place among them.
     if (status != jbig2::Status::Ok || decoder.HasPage()) return nullptr;
     globals->dictionaries = decoder.Take();
@@ -1075,12 +1058,13 @@ std::shared_ptr<const Jbig2Globals> ReadJbig2Globals(std::string data, PageWork&
 
 size_t BytesOf(const Jbig2Globals& globals) {
     const jbig2::Dictionaries& all = globals.dictionaries;
-    size_t bytes = sizeof globals + globals.data.size() + all.stored.size() * sizeof(jbig2::Stored) +
+    size_t bytes = sizeof globals + all.stored.size() * sizeof(jbig2::Stored) +
                    all.exports.size() * sizeof(uint32_t) + all.pool.pixels.size() +
                    all.pool.symbols.size() * sizeof(jbig2::SymbolRef);
     for (const jbig2::Stored& s : all.stored) {
         if (s.contexts) bytes += s.contexts->generic.size() + s.contexts->refinement.size();
         if (s.region) bytes += s.region->data.size();
+        if (s.table) bytes += s.count * sizeof(jbig2::HuffLine);
     }
     return bytes;
 }

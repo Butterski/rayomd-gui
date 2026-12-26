@@ -34,7 +34,9 @@ Result Run(const std::string& data, Info& info, std::string& rows, const std::st
     budget.decode = work;
     info = Info();
     rows.clear();
-    const auto shared = globals.empty() ? nullptr : rgui::pdf::ReadJbig2Globals(globals, budget);
+    const auto shared = globals.empty() ? nullptr
+                                        : rgui::pdf::ReadJbig2Globals(reinterpret_cast<const uint8_t*>(globals.data()),
+                                                                      globals.size(), budget);
     if (!globals.empty() && !shared) return Result::Corrupt;
     Bitmap page;
     const Status status = DecodePage(reinterpret_cast<const uint8_t*>(data.data()), data.size(), shared.get(), budget,
@@ -62,6 +64,15 @@ bool SamePage(const std::string& rows, const Info& info, const Image& expected) 
             if (bit != want) return false;
         }
     return true;
+}
+
+// The rows of `image`, a bit a pixel.
+std::string PackBits(const Image& image) {
+    BitWriter out;
+    for (int y = 0; y < image.height; y++, out.Align()) {
+        for (int x = 0; x < image.width; x++) out.Bit(image.Get(x, y));
+    }
+    return out.Bytes();
 }
 
 Code DecodeBits(const char* bits, int table, int64_t& value) {
@@ -147,6 +158,16 @@ RGUI_TEST("jbig2.huffman") {
     CHECK(DecodeBits("01", 8, v) == Code::Oob);
     CHECK(DecodeBits("100", 14, v) == Code::Value && v == -2);
     CHECK(DecodeBits("1", 1, v) == Code::Error);  // data ends inside a code
+    // Every line of B.7, at its first value.
+    const std::pair<const char*, int> places[] = {
+        {"1000 000000000", -1024}, {"000 00000000", -512}, {"1001 0000000", -256}, {"11010 000000", -128},
+        {"11011 00000", -64},      {"1010 00000", -32},    {"1011 00000", 0},      {"11100 00000", 32},
+        {"11101 000000", 64},      {"1100 0000000", 128},  {"001 00000000", 256},  {"010 000000000", 512},
+        {"011 0000000000", 1024},
+    };
+    for (const auto& [bits, value] : places) CHECK(DecodeBits(bits, 7, v) == Code::Value && v == value);
+    CHECK(DecodeBits("11110 00000000000000000000000000000000", 7, v) == Code::Value && v == -1025);
+    CHECK(DecodeBits("11111 00000000000000000000000000000000", 7, v) == Code::Value && v == 2048);
 
     // A code table segment (B.2): OOB, prefix lengths in 3 bits, range lengths in 4, HTLOW -10,
     // HTHIGH 3. Lines -10..-7 (prefix 3, range 2), -6 (1, 0), -5..2 (3, 3); lower 4, upper 4,
@@ -159,7 +180,10 @@ RGUI_TEST("jbig2.huffman") {
     gw.Bits(4, 3), gw.Bits(4, 3), gw.Bits(3, 3);
     good += gw.Bytes();
     OwnHuffTable user;
-    CHECK(ParseTableSegment(reinterpret_cast<const uint8_t*>(good.data()), good.size(), user) == Status::Ok);
+    rgui::pdf::PageWork work;
+    Budget budget{work};
+    CHECK(ParseTableSegment(reinterpret_cast<const uint8_t*>(good.data()), good.size(), user, budget) ==
+          Status::Ok);
     const auto decode = [&](const char* bits, int64_t& value) {
         BitWriter w;
         w.Code(bits);
@@ -179,22 +203,23 @@ RGUI_TEST("jbig2.huffman") {
     ow.Bits(2, 3), ow.Bits(2, 4), ow.Bits(1, 3), ow.Bits(0, 4), ow.Bits(3, 3), ow.Bits(3, 4);
     ow.Bits(4, 3), ow.Bits(4, 3), ow.Bits(3, 3);
     overflow += ow.Bytes();
-    CHECK(ParseTableSegment(reinterpret_cast<const uint8_t*>(overflow.data()), overflow.size(), user) ==
+    CHECK(ParseTableSegment(reinterpret_cast<const uint8_t*>(overflow.data()), overflow.size(), user, budget) ==
                       Status::Corrupt);
     std::string wide = good.substr(0, 9);
     wide[0] = static_cast<char>((3 - 1) << 1 | (8 - 1) << 4);
     BitWriter ww;
     ww.Bits(1, 3), ww.Bits(33, 8), ww.Bits(0, 16);
     wide += ww.Bytes();
-    CHECK(ParseTableSegment(reinterpret_cast<const uint8_t*>(wide.data()), wide.size(), user) == Status::Corrupt);
-    CHECK(ParseTableSegment(reinterpret_cast<const uint8_t*>(good.data()), 10, user) == Status::Corrupt);
+    CHECK(ParseTableSegment(reinterpret_cast<const uint8_t*>(wide.data()), wide.size(), user, budget) ==
+          Status::Corrupt);
+    CHECK(ParseTableSegment(reinterpret_cast<const uint8_t*>(good.data()), 10, user, budget) == Status::Corrupt);
 
     // 7.4.3.1.7 example 1: 32 symbol ID code lengths.
     const std::string ids = Hex("500335325300000000" "00000000000000350F" "8B309EB85F1DD28300");
     BitReader r(reinterpret_cast<const uint8_t*>(ids.data()), 27);
     std::vector<HuffLine> lines;
     OwnHuffTable codes;
-    CHECK(ReadSymbolCodes(r, 32, lines, codes) == Status::Ok && r.Position() == 27);
+    CHECK(ReadSymbolCodes(r, 32, lines, codes, budget) == Status::Ok && r.Position() == 27);
     const int expected[32] = {0, 0, 0, 9, 6, 6, 6, 6, 3, 4, 4, 4, 4, 4, 4, 0,
                               7, 9, 8, 7, 5, 5, 5, 5, 5, 5, 3, 6, 7, 4, 7, 7};
     for (int i = 0; i < 32; i++) CHECK(lines[size_t(i)].prefixLength == expected[i]);
@@ -352,6 +377,35 @@ RGUI_TEST("jbig2.refinement") {
         std::string rows;
         CHECK(Run(s, info, rows) == Result::Ok && !info.damaged);
         CHECK(SamePage(rows, info, page));
+    }
+
+    // Every offset of a reference, whose pixels left of the first column count too.
+    for (int templ = 0; templ < 2; templ++) {
+        for (int offset = 0; offset < 21 * 5; offset++) {
+            const int dx = offset % 21 - 10, dy = offset / 21 - 2;
+            const Image reference = RandomImage(21, 9, 60), refined = RandomImage(19, 11, 40);
+            MqEncoder e;
+            std::vector<Context> cx(8192, 0);
+            EncodeRefinement(e, cx, refined, reference, templ, offset % 2 == 1, rat, dx, dy);
+            const std::string data = e.Finish();
+            const std::string packed = PackBits(reference);
+            RefinementParams params;
+            params.templateId = templ;
+            params.tpgron = offset % 2 == 1;
+            for (int i = 0; i < 4; i++) params.at[i] = static_cast<int8_t>(rat[i]);
+            params.reference = {reinterpret_cast<const uint8_t*>(packed.data()), 21, 9, 3};
+            params.dx = dx;
+            params.dy = dy;
+            rgui::pdf::PageWork work;
+            Budget budget{work};
+            Bitmap out;
+            MqDecoder mq;
+            mq.Start(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+            std::vector<Context> contexts(8192, 0);
+            CHECK(Allocate(out, 19, 11, 0, budget) == Status::Ok);
+            CHECK(DecodeRefinement(mq, contexts.data(), params, out, budget) == Status::Ok);
+            CHECK(std::string(out.data.begin(), out.data.end()) == PackBits(refined));
+        }
     }
 
     // Intermediate generic region, refined by an intermediate refinement region, refined again by
@@ -569,6 +623,255 @@ RGUI_TEST("jbig2.text") {
     }
 }
 
+// `value` by the codes of `table`, or its OOB.
+void PutCode(BitWriter& out, const HuffTable& table, int64_t value, bool oob = false) {
+    for (int length = 1; length <= table.maxLength; length++) {
+        for (uint32_t i = 0; i < table.count[length]; i++) {
+            const HuffLine& line = table.lines[table.offset[length] + i];
+            const int64_t offset = line.kind == kLineLower ? line.low - value : value - line.low;
+            if ((line.kind == kLineOob) != oob) continue;
+            if (!oob && (offset < 0 || offset >= int64_t(1) << line.rangeLength)) continue;
+            out.Bits(table.firstCode[length] + i, length);
+            if (!oob) out.Bits(uint64_t(offset), line.rangeLength);
+            return;
+        }
+    }
+    CHECK(false);
+}
+
+void PutBytes(BitWriter& out, const std::string& bytes) {
+    out.Align();
+    for (const char byte : bytes) out.Bits(static_cast<uint8_t>(byte), 8);
+}
+
+// A page with a text region by Huffman codes: `variant` chooses its standard tables, strips, corner, way, operator, and
+// five symbols or 200 of which four are used; `own` has a bit for each table of its own, `refined` symbols refined.
+std::string HuffmanText(int variant, bool refined, uint32_t own) {
+    const int fs = variant % 2, ds = variant % 3, dt = variant / 3 % 3, delta = variant / 2 % 2;
+    const int strips = variant / 2 % 4;
+    const int templ = variant / 3 % 2, count = variant % 5 == 4 ? 200 : 5;
+    std::vector<Image> symbols;
+    for (int i = 0; i < count; i++) symbols.push_back(RandomImage(4 + i % 7, 8, 45));
+    std::vector<Context> statistics(65536, 0);
+    std::string s;
+    Segment(s, 1, 0, {}, SymbolDictionary(symbols, 0, statistics));
+
+    // The tables of S, its steps, T, the four of a refinement and its size.
+    const HuffTable* tables[8] = {&StandardTable(6 + fs),     &StandardTable(8 + ds),     &StandardTable(11 + dt),
+                                  &StandardTable(14 + delta), &StandardTable(14 + delta), &StandardTable(14 + delta),
+                                  &StandardTable(14 + delta), &StandardTable(1)};
+    uint32_t choice = uint32_t(fs | ds << 2 | dt << 4 | delta * 0x55 << 6);
+    std::vector<uint32_t> references = {1};
+    OwnHuffTable ownTables[8];
+    rgui::pdf::PageWork work;
+    Budget budget{work};
+    for (int k = 0; k < 8; k++) {
+        if (!(own >> k & 1)) continue;
+        // Four lines of 32 values, for the sizes of 256, each table from another number on.
+        const int range = k == 7 ? 8 : 5, low = k == 7 ? 0 : -64 - 8 * k;
+        BitWriter lines;
+        for (int i = 0; i < 4; i++) lines.Bits(3, 4), lines.Bits(uint32_t(range), 4);
+        lines.Bits(3, 4), lines.Bits(3, 4), lines.Bits(2, 4);
+        std::string d(1, static_cast<char>(1 | 3 << 1 | 3 << 4));
+        Put32(d, uint32_t(low)), Put32(d, uint32_t(low + (4 << range)));
+        d += lines.Bytes();
+        CHECK(ParseTableSegment(reinterpret_cast<const uint8_t*>(d.data()), d.size(), ownTables[k], budget) ==
+              Status::Ok);
+        Segment(s, uint32_t(2 + k), 53, {}, d);
+        references.push_back(uint32_t(2 + k));
+        tables[k] = &ownTables[k];
+        choice |= (k == 7 ? 1u : 3u) << (2 * k);
+    }
+
+    std::string d = RegionInfo(110, 90, 5, 4, 0);
+    const uint32_t gaps = uint32_t(variant % 7 - 3) & 31;
+    Put16(d, 1u | (refined ? 2u : 0u) | uint32_t(strips) << 2 | uint32_t(variant % 4) << 4 |
+                 uint32_t(variant / 5 % 2) << 6 | uint32_t(refined ? 0 : variant / 3 % 4) << 7 |
+                 uint32_t(refined ? 0 : variant / 11 % 2) << 9 | gaps << 10 | uint32_t(templ) << 15);
+    Put16(d, choice);
+    if (refined && templ == 0) d.append(4, '\xFF');
+    const int instances = refined ? 3 : 24;
+    Put32(d, uint32_t(instances));
+
+    // The lengths of the symbols' codes: all 3, or of four symbols 2 with runs of none between them.
+    BitWriter out;
+    std::vector<int> used = {0, 1, 2, 3, 4};
+    for (int i = 0; i < 35; i++) out.Bits(count == 5 ? i == 3 : i == 0 || i == 2 || i >= 33 ? 2 : 0, 4);
+    if (count == 5) {
+        out.Code("00000");
+    } else {
+        used = {0, 139, 140, 149};
+        out.Code("01 11"), out.Bits(138 - 11, 7), out.Code("01 01 10"), out.Bits(8 - 3, 3);
+        out.Code("01 11"), out.Bits(50 - 11, 7);
+    }
+    out.Align();
+    std::vector<Context> refinement(8192, 0);
+    PutCode(out, *tables[2], 1);
+    for (int done = 0; done < instances;) {
+        PutCode(out, *tables[2], 1 + int(Random() % 3));
+        PutCode(out, *tables[0], int(Random() % 12));
+        for (int left = std::min(instances - done, 1 + int(Random() % 7)); left > 0; left--, done++) {
+            out.Bits(Random(), strips);
+            const size_t which = Random() % used.size();
+            out.Bits(which, count == 5 ? 3 : 2);
+            if (refined && Random() % 4 != 0) {
+                int by[4];
+                out.Bit(1);
+                for (int i = 0; i < 4; i++) PutCode(out, *tables[3 + i], by[i] = int(Random() % 5) - 2);
+                const Image& from = symbols[size_t(used[which])];
+                const Image to = RandomImage(from.width + by[0], from.height + by[1], 40);
+                const int at[4] = {-1, -1, -1, -1};
+                const auto half = [](int v) { return v >= 0 ? v / 2 : -((1 - v) / 2); };
+                MqEncoder e;
+                EncodeRefinement(e, refinement, to, from, templ, false, at, half(by[0]) + by[2], half(by[1]) + by[3]);
+                const std::string data = e.Finish();
+                PutCode(out, *tables[7], int64_t(data.size()));
+                PutBytes(out, data);
+            } else if (refined) {
+                out.Bit(0);
+            }
+            PutCode(out, *tables[1], int(Random() % 12) - 2, left == 1);
+        }
+    }
+    Segment(s, 12, 48, {}, PageInfo(120, 100, 0));
+    Segment(s, 13, 6, references, d + out.Bytes());
+    return s;
+}
+
+// The pictures are those of PDFium 156 for each stream without refinement, and for those with it of poppler 24.02 or
+// PDFium wherever these read them.
+RGUI_TEST("jbig2.text_huffman") {
+    const auto hashOf = [](bool refined, uint32_t own) {
+        g_seed = 4711;
+        uint64_t hash = 14695981039346656037ull;
+        for (int variant = 0; variant < 40; variant++) {
+            Info info;
+            std::string rows;
+            CHECK(Run(HuffmanText(variant, refined, own), info, rows) == Result::Ok && !info.damaged);
+            for (const char byte : rows) hash = (hash ^ static_cast<uint8_t>(byte)) * 1099511628211ull;
+        }
+        return hash;
+    };
+    CHECK_EQ(hashOf(false, 0), uint64_t(6606536227948234652ull));
+    CHECK_EQ(hashOf(false, 0xFF), uint64_t(6606536227948234652ull));
+    CHECK_EQ(hashOf(true, 0), uint64_t(11070115774622144904ull));
+    CHECK_EQ(hashOf(true, 0xFF), uint64_t(11070115774622144904ull));
+    // One alone, so that each is chosen by its own bits.
+    for (int k = 0; k < 8; k++) CHECK_EQ(hashOf(true, 1u << k), uint64_t(11070115774622144904ull));
+}
+
+// A symbol dictionary (arithmetic) of one refined symbol for each of the `from` it is given, with refinement
+// template 1.
+std::string RefinedDictionary(const std::vector<Image>& from, const std::vector<Image>& to, std::vector<Context>& gr,
+                              uint32_t flags) {
+    std::string d;
+    Put16(d, flags | 1u << 1 | 1u << 12);
+    d.append(8, '\1');
+    Put32(d, uint32_t(to.size())), Put32(d, uint32_t(to.size()));
+    int length = 0;
+    while (size_t(1) << length < from.size() + to.size()) length++;
+    MqEncoder e;
+    IntContexts height, width, instances, dx, dy, exported;
+    for (IntContexts* c : {&height, &width, &instances, &dx, &dy, &exported}) c->Reset();
+    std::vector<Context> ids(size_t(1) << length, 0);
+    const int at[4] = {-1, -1, -1, -1};
+    EncodeInt(e, height, to[0].height);
+    for (size_t i = 0; i < to.size(); i++) {
+        EncodeInt(e, width, to[i].width - (i > 0 ? to[i - 1].width : 0));
+        EncodeInt(e, instances, 1);
+        EncodeIaid(e, ids.data(), length, uint32_t(i));
+        EncodeInt(e, dx, 0), EncodeInt(e, dy, 0);
+        EncodeRefinement(e, gr, to[i], from[i], 1, false, at, 0, 0);
+    }
+    EncodeInt(e, width, 0, true);
+    EncodeInt(e, exported, int64_t(from.size())), EncodeInt(e, exported, int64_t(to.size()));
+    return d + e.Finish();
+}
+
+// Symbols cut out of one bitmap, whose neighbours, and what fills its rows up, are no part of them; and symbols refined
+// from those with the statistics that the first refinement left.
+RGUI_TEST("jbig2.refined_symbols") {
+    const std::vector<Image> cut = {RandomImage(5, 8, 60), RandomImage(6, 8, 60)};
+    std::vector<std::vector<Image>> refined(2);
+    for (std::vector<Image>& to : refined) {
+        for (const Image& from : cut) {
+            to.push_back(Image(from.width + 2, 8));
+            for (int y = 0; y < 8; y++) {
+                for (int x = 0; x < from.width; x++) {
+                    to.back().Set(x, y, from.Get(x, y) ^ (Random() % 9 == 0 ? 1u : 0u));
+                }
+            }
+        }
+    }
+    BitWriter out;
+    PutCode(out, StandardTable(4), 8);
+    PutCode(out, StandardTable(2), 5), PutCode(out, StandardTable(2), 1), PutCode(out, StandardTable(2), 0, true);
+    PutCode(out, StandardTable(1), 0);
+    out.Align();
+    for (int y = 0; y < 8; y++) {
+        for (const Image& symbol : cut) {
+            for (int x = 0; x < symbol.width; x++) out.Bit(symbol.Get(x, y));
+        }
+        out.Bits(31, 5);
+    }
+    PutCode(out, StandardTable(1), 0), PutCode(out, StandardTable(1), 2);
+    std::string dictionary;
+    Put16(dictionary, 1), Put32(dictionary, 2), Put32(dictionary, 2);
+    std::vector<Context> statistics(8192, 0);
+    std::string s;
+    Segment(s, 0, 0, {}, dictionary + out.Bytes());
+    Segment(s, 1, 0, {0}, RefinedDictionary(cut, refined[0], statistics, 1u << 9));
+    // The second refers to the first for its statistics alone; its symbols come from the cut ones first.
+    std::vector<Image> inputs = cut;
+    inputs.insert(inputs.end(), refined[0].begin(), refined[0].end());
+    std::string second = RefinedDictionary(inputs, refined[1], statistics, 1u << 8);
+    Segment(s, 2, 0, {0, 1}, second);
+    Segment(s, 3, 48, {}, PageInfo(60, 8, 0));
+    Image page(60, 8);
+    int left = 0;
+    for (uint32_t which = 0; which < 3; which++) {
+        const std::vector<Image>& symbols = which == 0 ? cut : refined[which - 1];
+        std::string d = RegionInfo(60, 8, 0, 0, 0);
+        Put16(d, 1u << 4), Put32(d, 2);
+        MqEncoder e;
+        IntContexts dt, fs, ds;
+        dt.Reset(), fs.Reset(), ds.Reset();
+        std::vector<Context> ids(2, 0);
+        EncodeInt(e, dt, 0), EncodeInt(e, dt, 0), EncodeInt(e, fs, left);
+        for (uint32_t i = 0; i < 2; i++) {
+            if (i > 0) EncodeInt(e, ds, 1);
+            EncodeIaid(e, ids.data(), 1, i);
+            Draw(page, symbols[i], left, 0, 0);
+            left += symbols[i].width;
+        }
+        EncodeInt(e, ds, 0, true);
+        Segment(s, 4 + which, 6, {which}, d + e.Finish());
+    }
+    Info info;
+    std::string rows;
+    CHECK(Run(s, info, rows) == Result::Ok && !info.damaged && SamePage(rows, info, page));
+}
+
+// How a segment names others by its own number, and which of two of one number counts.
+RGUI_TEST("jbig2.numbers") {
+    const int at[8] = {3, -1, -3, -1, 2, -2, -2, -2};
+    const int rat[4] = {-1, -1, -1, -1};
+    const Image other = RandomImage(20, 10, 40), first = RandomImage(20, 10, 40), second = RandomImage(20, 10, 40);
+    for (const uint32_t number : {256u, 257u, 65536u, 65537u}) {
+        std::string s;
+        Segment(s, 0, 48, {}, PageInfo(20, 10, 0));
+        Segment(s, number - 1, 36, {}, GenericData(other, 0, 0, 0, 0, false, at));
+        Segment(s, number - 1, 36, {}, GenericData(first, 0, 0, 0, 0, false, at));
+        MqEncoder e;
+        std::vector<Context> cx(8192, 0);
+        EncodeRefinement(e, cx, second, first, 1, false, rat, 0, 0);
+        Segment(s, number, 42, {number - 1}, RegionInfo(20, 10, 0, 0, 0) + '\1' + e.Finish());
+        Info info;
+        std::string rows;
+        CHECK(Run(s, info, rows) == Result::Ok && !info.damaged && SamePage(rows, info, second));
+    }
+}
+
 RGUI_TEST("jbig2.halftone") {
     // A pattern dictionary of 6 patterns 3 x 2 (template 0, A1 = (-HDPW, 0)), and a halftone
     // region (template 2, HENABLESKIP, XOR) on a rotated grid, some cells outside the region.
@@ -601,23 +904,23 @@ RGUI_TEST("jbig2.halftone") {
     const int rh = 26;
     Image values(static_cast<int>(gw), static_cast<int>(gh));
     Image skip(static_cast<int>(gw), static_cast<int>(gh));
-    Image region(rw, rh);
+    std::vector<std::pair<Image, std::pair<int64_t, int64_t>>> drawn;
     const auto floor8 = [](int64_t v) { return v >= 0 ? v / 256 : -((-v + 255) / 256); };
     for (uint32_t m = 0; m < gh; m++)
         for (uint32_t n = 0; n < gw; n++) {
             const int64_t x = floor8(hgx + int64_t(m) * hry + int64_t(n) * hrx);
             const int64_t y = floor8(hgy + int64_t(m) * hrx - int64_t(n) * hry);
-            const uint32_t v = Random() % 8;  // 6 and 7 have no pattern
+            const uint32_t v = Random() % 8;  // 6 and 7 have no pattern: they take the last
             values.Set(int(n), int(m), v);
             if (x + width <= 0 || x >= rw || y + height <= 0 || y >= rh) {
                 skip.Set(int(n), int(m), 1);
                 continue;
             }
-            if (v >= uint32_t(count)) continue;
+            const int shown = std::min(static_cast<int>(v), count - 1);
             Image pattern(width, height);
             for (int j = 0; j < height; j++)
-                for (int i = 0; i < width; i++) pattern.Set(i, j, collective.Get(int(v) * width + i, j));
-            Draw(region, pattern, x, y, 2);
+                for (int i = 0; i < width; i++) pattern.Set(i, j, collective.Get(shown * width + i, j));
+            drawn.push_back({pattern, {x, y}});
         }
     CHECK(skip.Get(8, 0) == 1);  // the grid leaves the region
     std::string hd = RegionInfo(rw, rh, 2, 1, 0);
@@ -640,17 +943,23 @@ RGUI_TEST("jbig2.halftone") {
         }
         hd += e.Finish();
     }
-    std::string s;
-    Segment(s, 0, 48, {}, PageInfo(40, 30, 0));
-    Segment(s, 1, 16, {}, pd);
-    Segment(s, 2, 22, {1}, hd);
-    Segment(s, 3, 49, {}, "");
-    Image page(40, 30);
-    Draw(page, region, 2, 1, 0);
-    Info info;
-    std::string rows;
-    CHECK(Run(s, info, rows) == Result::Ok && !info.damaged);
-    CHECK(SamePage(rows, info, page));
+    // Every operator, on a region of either colour.
+    for (uint32_t kind = 0; kind < 10; kind++) {
+        const uint32_t op = kind % 5, ground = kind / 5;
+        hd[17] = static_cast<char>(2 << 1 | 8 | op << 4 | ground << 7);
+        std::string s;
+        Segment(s, 0, 48, {}, PageInfo(40, 30, 0));
+        Segment(s, 1, 16, {}, pd);
+        Segment(s, 2, 22, {1}, hd);
+        Segment(s, 3, 49, {}, "");
+        Image region(rw, rh, static_cast<uint8_t>(ground)), page(40, 30);
+        for (const auto& [pattern, place] : drawn) Draw(region, pattern, place.first, place.second, op);
+        Draw(page, region, 2, 1, 0);
+        Info info;
+        std::string rows;
+        CHECK(Run(s, info, rows) == Result::Ok && !info.damaged);
+        CHECK(SamePage(rows, info, page));
+    }
 }
 
 RGUI_TEST("jbig2.limits") {
@@ -796,6 +1105,51 @@ RGUI_TEST("jbig2.limits") {
     }
 }
 
+// Small files that ask for much: what they cost is paid, and what they hold is bounded.
+RGUI_TEST("jbig2.hostile") {
+    const auto paid = [](const std::string& segments, Status& status) {
+        std::string s;
+        Segment(s, 0, 48, {}, PageInfo(8, 8, 0));
+        s += segments;
+        rgui::pdf::PageWork work;
+        work.decode = uint64_t(1) << 30;
+        Bitmap page;
+        bool damaged = false;
+        status = DecodePage(reinterpret_cast<const uint8_t*>(s.data()), s.size(), nullptr, work, page, damaged);
+        return (uint64_t(1) << 30) - work.decode;
+    };
+    Status status;
+    // Runs of no symbol among the export flags, which go on behind the end of the data.
+    std::string d;
+    Put16(d, 1u << 10);
+    d += std::string("\x03\xFF", 2);
+    Put32(d, 1), Put32(d, 1);
+    MqEncoder e;
+    IntContexts height, width, exported;
+    height.Reset(), width.Reset(), exported.Reset();
+    EncodeInt(e, height, 1), EncodeInt(e, width, 0), EncodeInt(e, width, 0, true);
+    for (int i = 0; i < 100000; i++) EncodeInt(e, exported, 0);
+    std::string s;
+    Segment(s, 1, 0, {}, d + e.Finish());
+    const uint64_t cost = paid(s, status);
+    CHECK(cost > 100000 * 50 && cost < uint64_t(1) << 27 && status == Status::Ok);
+    // A code table of a line for two bits, for ever.
+    std::string table(1, '\0');
+    Put32(table, 0), Put32(table, 0x7FFFFFFF);
+    table += '\x80';
+    table.append(1u << 20, '\0');
+    s.clear();
+    Segment(s, 1, 53, {}, table);
+    CHECK(paid(s, status) > kMaxTableLines && status == Status::TooLarge);
+    // A bitmap one pixel wide has a byte a row.
+    d = RegionInfo(1, 1u << 26, 0, 0, 0);
+    Put16(d, 0), Put32(d, 0);
+    s.clear();
+    Segment(s, 1, 6, {}, d + std::string(8, '\0'));
+    paid(s, status);
+    CHECK(status == Status::TooLarge);
+}
+
 // Where rows above are blank or black the decoder takes pixels together: the page must be the one of the encoder, which
 // goes pixel by pixel, wherever other pixels break the run.
 RGUI_TEST("jbig2.runs") {
@@ -872,11 +1226,25 @@ RGUI_TEST("jbig2.images") {
     rgui::pdf::PageWork free;
     CHECK(rgui::pdf::DecodeImage(*taller, {&taller->Object(5), nullptr, {}, false}, tall, &lacks, 0, free));
     CHECK(lacks == "damaged" && tall.pixels.back() == 0xFFFFFFFFu);
+    // A page of narrower rows than the image's: its bytes one behind another, blank where they end.
+    std::string narrow;
+    Segment(narrow, 0, 48, {}, PageInfo(40, 3, 4));
+    const auto wider = rgui::pdf::PdfFile::Parse(
+        rgui::pdftest::PagePdf("", "<< >>", 100, 100,
+                               {rgui::pdftest::Stream(narrow, " /Subtype /Image /Width 64 /Height 2 /ColorSpace "
+                                                              "/DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode")}),
+        nullptr);
+    rgui::gfx::Image wide;
+    CHECK(rgui::pdf::DecodeImage(*wider, {&wider->Object(5), nullptr, {}, false}, wide, &lacks, 0, free));
+    CHECK(lacks == "damaged" && wide.pixels.size() == 128 && wide.pixels[119] == 0xFF000000u &&
+          wide.pixels[120] == 0xFFFFFFFFu && wide.pixels[127] == 0xFFFFFFFFu);
+    // A page is none of what globals may have.
+    CHECK(!rgui::pdf::ReadJbig2Globals(reinterpret_cast<const uint8_t*>(narrow.data()), narrow.size(), free));
     // What globals hold is counted, a region among them too.
     std::string held;
     const int nominal[8] = {3, -1, -3, -1, 2, -2, -2, -2};
     Segment(held, 0, 36, {}, GenericData(Image(2000, 1000), 0, 0, 0, 0, false, nominal));
-    const auto kept = rgui::pdf::ReadJbig2Globals(held, free);
+    const auto kept = rgui::pdf::ReadJbig2Globals(reinterpret_cast<const uint8_t*>(held.data()), held.size(), free);
     CHECK(kept && BytesOf(*kept) > 2000 * 1000 / 8);
     // Without them the text of the page is missing.
     rgui::gfx::Image bare;

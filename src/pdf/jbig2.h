@@ -10,9 +10,9 @@
 // - The image is the first page's bitmap, a bit a pixel, 0 for black. A region goes into it by its own operator.
 // - A segment that breaks ends the stream: the page is what the ones before made of it, and "damaged". A generic
 //   region keeps the rows before the damage.
-// - The page and every other bitmap has at most 2^28 pixels; what a decode keeps, 64 MiB; symbols of a dictionary,
-//   segments and references are bounded, and nothing recurses. An arithmetic decoder that went on past the end of its
-//   data stops its region. The bitmap of the page is held whole, a bit a pixel.
+// - The page and every other bitmap has at most 32 MiB; what a decode keeps, 64 MiB; symbols of a dictionary, lines
+//   of a code table, segments and references are bounded, and nothing recurses. An arithmetic decoder that went on
+//   past the end of its data stops its region. The bitmap of the page is held whole, a bit a pixel.
 #pragma once
 
 #include "pdf/image_rows.h"
@@ -29,7 +29,7 @@ namespace rgui::pdf {
 // The segments of a /JBIG2Globals stream, decoded: dictionaries that any number of images, on any thread, refer to.
 class Jbig2Globals;
 // nullptr when they cannot be read, or `work` stops.
-std::shared_ptr<const Jbig2Globals> ReadJbig2Globals(std::string data, PageWork& work);
+std::shared_ptr<const Jbig2Globals> ReadJbig2Globals(const uint8_t* data, size_t size, PageWork& work);
 // What they hold, for a cache.
 size_t BytesOf(const Jbig2Globals& globals);
 

@@ -178,7 +178,8 @@ std::shared_ptr<const Jbig2Globals> LoadGlobals(const PdfFile& file, const PdfVa
     if (!DecodeStream(file, entry, kMaxWholeBytes, work, data, nullptr) || data.codec != ImageCodec::None) {
         return nullptr;
     }
-    auto globals = ReadJbig2Globals(std::string(data.data.bytes), work);
+    const std::string_view bytes = data.data.bytes;
+    auto globals = ReadJbig2Globals(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), work);
     return globals && cache ? cache->Insert(hash, globals, BytesOf(*globals)) : globals;
 }
 
@@ -495,7 +496,8 @@ gfx::Image ReduceImage(const gfx::Image& image, int shift, PageWork* work) {
     return out;
 }
 
-const PdfValue& ImageEntry(const PdfFile& file, const ImageSource& source, std::string_view key, std::string_view brief) {
+const PdfValue& ImageEntry(const PdfFile& file, const ImageSource& source, std::string_view key,
+                           std::string_view brief) {
     const PdfValue& dict = file.Resolve(*source.entry);
     const PdfValue& value = file.Get(dict, key);
     return value.IsNull() && source.isInline ? file.Get(dict, brief) : value;

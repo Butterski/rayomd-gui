@@ -17,6 +17,8 @@ using RayoPdf::StreamStatus;
 constexpr size_t kMaxFilters = 8;
 // What a byte that LZW gives costs, against one that Flate gives.
 constexpr uint64_t kLzwUnits = 4;
+// Bytes of a predictor undone between two looks at the work, or a row.
+constexpr size_t kLookedBytes = size_t(1) << 16;
 
 bool Fail(std::string* reason, std::string what) {
     if (reason) *reason = std::move(what);
@@ -46,8 +48,8 @@ Filters::Params ReadParams(const PdfFile& file, const PdfValue& parms) {
     return out;
 }
 
-// Undoes TIFF's predictor, which the engine leaves to images. False for a shape no image has.
-bool UndoTiffPredictor(const Filters::Params& params, std::string& data) {
+// Undoes TIFF's predictor, which the engine leaves to images. False for a shape no image has, and once the work stops.
+bool UndoTiffPredictor(const Filters::Params& params, std::string& data, PageWork& work) {
     if (params.colors < 1 || params.colors > 32 || params.columns < 1 || params.bitsPerComponent < 1 ||
         params.bitsPerComponent > 16) {
         return false;
@@ -55,7 +57,12 @@ bool UndoTiffPredictor(const Filters::Params& params, std::string& data) {
     const size_t samples = static_cast<size_t>(params.colors) * static_cast<size_t>(params.columns);
     const size_t rowBytes = (samples * static_cast<size_t>(params.bitsPerComponent) + 7) / 8;
     uint8_t* const bytes = reinterpret_cast<uint8_t*>(&data[0]);
+    size_t looked = 0;
     for (size_t start = 0; start < data.size(); start += rowBytes) {
+        if (start - looked >= kLookedBytes) {
+            if (!work.Poll()) return false;
+            looked = start;
+        }
         if (!UndoTiffRow(bytes + start, std::min(rowBytes, data.size() - start), params.colors,
                          params.bitsPerComponent)) {
             return false;
@@ -74,7 +81,7 @@ bool Undo(Filters::Kind kind, Filters::Params params, std::string_view in, size_
     const StreamStatus status = Filters::Decode(kind, params, in, out, limit, units);
     if (!work.Decode(units + in.size() + (tiff ? out.size() : 0))) return Fail(reason, "budget");
     if (status == StreamStatus::Corrupt && !in.empty()) return Fail(reason, "damaged");
-    return !tiff || UndoTiffPredictor(params, out) || Fail(reason, "damaged");
+    return !tiff || UndoTiffPredictor(params, out, work) || Fail(reason, work.Stopped() ? "budget" : "damaged");
 }
 
 // `filters`, a name or an array of names, over the data `out` holds.

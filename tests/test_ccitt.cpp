@@ -213,6 +213,18 @@ RGUI_TEST("ccitt.stops") {
 }
 
 RGUI_TEST("ccitt.damaged") {
+    // A row whose last code lacks its two last bits, which are 0 like what is read behind the data: damaged.
+    {
+        CcittParams params;
+        params.columns = 15;
+        params.rows = 1;
+        params.endOfBlock = false;
+        std::string out;
+        Info info;
+        const std::string whole = Bits("011101001110000100");
+        CHECK(Run(whole, params, out, info) == Result::Ok && out == "\xD8\x01");
+        CHECK(Run(whole.substr(0, 2), params, out, info) == Result::Corrupt);
+    }
     // Group 3 one-dimensional with end-of-line patterns; row 3 gets a code that is no code
     // (0000000 followed by more zeros within the row is invalid until the next pattern).
     const uint32_t columns = 40;
@@ -425,6 +437,16 @@ RGUI_TEST("ccitt.patterns") {
     CHECK(Run(optional.Bytes(), params, decoded, info) == Result::Ok && info.rows == 6 &&
                       decoded == Pack(image, false));
     params.endOfLine = true;
+    // Patterns that end at a byte, behind fill bits, and none before the first row: a row ends where its codes do.
+    BitWriter filled;
+    for (size_t y = 0; y < image.size(); y++) {
+        if (y > 0) PutEol(filled, Align::FillThenEol);
+        Encode1D(filled, image[y]);
+    }
+    params.byteAlign = true;
+    CHECK(Run(filled.Bytes(), params, decoded, info) == Result::Ok && info.rows == 6 &&
+          decoded == Pack(image, false));
+    params.byteAlign = false;
     expected = Image{image[0], image[2], image[4]};
     CHECK(Run(optional.Bytes(), params, decoded, info) == Result::Ok && info.rows == 3 &&
                       decoded == Pack(expected, false));

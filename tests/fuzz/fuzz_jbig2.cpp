@@ -14,7 +14,7 @@ int FuzzJbig2(const uint8_t* data, size_t size) {
     const size_t first = std::min<size_t>(static_cast<size_t>(data[0] << 8 | data[1]), size - 2);
     pdf::PageWork work;
     work.decode = uint64_t(1) << 26;
-    const auto globals = pdf::ReadJbig2Globals(std::string(reinterpret_cast<const char*>(data + 2), first), work);
+    const auto globals = pdf::ReadJbig2Globals(data + 2, first, work);
     pdf::RowShape shape;
     shape.width = 100;
     shape.height = 80;

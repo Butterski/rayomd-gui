@@ -49,6 +49,7 @@ public:
         for (const char* p = bits; *p; p++)
             if (*p == '0' || *p == '1') Bit(uint32_t(*p - '0'));
     }
+    void Align() { count_ = 8 * bytes_.size(); }
     const std::string& Bytes() const { return bytes_; }
 
 private:
