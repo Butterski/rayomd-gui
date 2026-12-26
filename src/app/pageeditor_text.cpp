@@ -42,6 +42,7 @@ std::string PageEditor::Shown(std::string_view content, doc::InlinePlace place) 
 
 // What `content` shows as that of `p`. An item's lines are one for the engine, line breaks too.
 std::string PageEditor::Reading(const Paragraph& p, std::string_view content) const {
+    if (obsidian_ && !p.cell && p.caption == Caption::None) content = content.substr(0, BlockNameOf(content));
     return Plain(Shown(p.item ? OneLine(content) : AsRead(content), p.Place()));
 }
 
@@ -74,6 +75,10 @@ size_t PageEditor::BehindLetters(std::string_view content, size_t letters, doc::
         if (line[i] != '\n') continue;
         line[i] = ' ';
         while (i + 1 < line.size() && (Blank(line[i + 1]) || line[i + 1] == '>')) line[++i] = ' ';
+    }
+    if (const size_t mark = obsidian_ ? line.find("==") : std::string::npos; mark != std::string::npos && line.find("==", mark + 2) != std::string::npos) {
+        // A mark that is not known here, as one that is and has as many letters.
+        for (size_t at = mark; at != std::string::npos; at = line.find("==", at + 2)) line.replace(at, 2, "~~");
     }
     std::string text;
     std::vector<TinyPdf::Internal::InlinePiece> pieces;
@@ -175,7 +180,7 @@ std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpa
     for (size_t k = 0; k < spans.size(); k++) {
         if (spans[k].raw) {
             out.push_back(spans[k]);
-            if (IsReference(spans[k])) out.back().text = ui::markdown::ReferenceBetween(spans[k].text, k > 0 ? edge(k - 1, k) : std::string(), behind(k));
+            if (IsReference(spans[k])) out.back().text = ui::markdown::ReferenceBetween(spans[k].text, k == 0 ? std::string() : IsReference(spans[k - 1]) ? spans[k - 1].text : edge(k - 1, k), behind(k));
             continue;
         }
         doc::InlineSpan like = spans[k];
@@ -195,7 +200,7 @@ std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpa
         const auto markdown = [&](size_t at) -> std::string {
             if (!spans[k].link.empty() && text.compare(at, 2, "[^") == 0) return "&#91;";   // no note
             if (part && !spans[k].link.empty() && (text[at] == '[' || text[at] == ']')) return text[at] == '[' ? "&#91;" : std::string(kBracket);
-            if (part && std::string_view("[]`*_~$<\\").find(text[at]) != std::string_view::npos) return Backslashed(text[at]);
+            if (part && std::string_view(obsidian_ ? "[]`*_~$<\\^" : "[]`*_~$<\\").find(text[at]) != std::string_view::npos) return Backslashed(text[at]);
             switch (text[at]) {
             case '(': if (part && at > 0 && text[at - 1] == ']') return "&#40;";
                 return at == 0 && k > 0 && IsReference(spans[k - 1]) ? "&#40;" : at == 0 && k > 0 && spans[k - 1].raw && spans[k - 1].text.compare(0, 2, "[^") == 0 ? "&#40;" : "";   // no link's target
@@ -387,6 +392,7 @@ std::vector<doc::InlineSpan> PageEditor::Spans(const Paragraph& p, uint32_t from
 
 std::string PageEditor::Written(const std::vector<doc::InlineSpan>& spans, Caption caption, doc::InlinePlace place, bool part) const {
     std::string text = doc::InlineMarkdown(map_->References() || part || std::any_of(spans.begin(), spans.end(), ShowsPicture) ? Placed(spans, caption, place, part) : spans, place, obsidian_);
+    if (place == doc::InlinePlace::Line && caption == Caption::None) text = NoInnerMarks(std::move(text));
     if (place == doc::InlinePlace::Heading && ClosesHeading(text)) text.insert(text.find_last_of('#'), 1, '\\');   // no marks of its line's end
     return text;
 }
@@ -497,13 +503,17 @@ bool PageEditor::Says(const Paragraph& p, const std::string& content, const std:
     if (Linked(p) ? content.find("](") != std::string::npos : MadePicture(content, wanted) && !MadePicture(Copy(p.begin, p.end), TextOf(p, p.at.at, p.textEnd))) return false;
     if (obsidian_ && Copy(LineStart(p.begin), LineEnd(p.end)).find("==") != std::string::npos && content.find('`') != std::string::npos) {
         // Shown does not know that mark, which ends in code or begins again.
-        const std::string had = Copy(p.begin, p.end);
-        if (std::count(content.begin(), content.end(), '`') != std::count(had.begin(), had.end(), '`')) return false;
+        const auto marks = [](std::string_view text) {
+            size_t n = 0;
+            for (size_t at = 0; at < text.size(); at += text[at] == '\\' ? 2 : 1) n += text[at] == '`' ? 1 : 0;
+            return n;
+        };
+        if (const size_t now = marks(content); now != 0 && now != marks(Copy(p.begin, p.end))) return false;
     }
     if (p.cell && Ambiguous(content) && !Ambiguous(Copy(p.begin, p.end))) return false;
     if (p.cell || p.caption != Caption::None) return true;
     if ((p.led || p.followed) && !InSentence(p, content)) return false;
-    if (p.style->role == doc::Role::Heading) return p.prefix.find('#') == std::string::npos ? !StartsBlock(content) : !ClosesHeading(content) && NameOf(content) == std::string::npos;
+    if (p.style->role == doc::Role::Heading) return p.prefix.find('#') == std::string::npos ? !StartsBlock(content) && NameOf(content) == std::string::npos : !ClosesHeading(content) && NameOf(content) == std::string::npos;
     if (wanted.empty()) return true;   // a comment may be left
     if (content.compare(std::min(content.find_first_not_of(' '), content.size()), 4, "<!--") == 0 && content.find('\n') != std::string::npos && Copy(p.begin, std::min(p.begin + 4, p.end)) != "<!--") return false;   // which has its line for itself
     if (p.item && IsRule(Marker(p) + content)) return false;

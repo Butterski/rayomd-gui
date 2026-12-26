@@ -191,7 +191,7 @@ std::string FenceFor(std::string_view code) {
 bool IsCaption(std::string_view line) {
     line = BehindComments(line);
     const size_t colon = line.substr(0, 1) == ":" ? 0 : line.substr(0, 8) == "Listing:" ? 7 : std::string_view::npos;
-    return colon != std::string_view::npos && colon + 1 < line.size() && Blank(line[colon + 1]);
+    return colon != std::string_view::npos && colon + 1 < line.size() && (Blank(line[colon + 1]) || line[colon + 1] == '\n');
 }
 
 bool NamesCaption(std::string_view text) {
@@ -215,6 +215,7 @@ bool HasDash(std::string_view text) {
 }
 
 std::string NoMark(std::string line) {
+    if (const size_t text = line.size() - BehindComments(line).size(); text > 0) return line.substr(0, text) + NoMark(line.substr(text));
     size_t mark = std::min(line.find_first_not_of(" \t"), line.size()), end = mark;
     while (end < line.size() && Digit(line[end])) end++;
     const std::string_view marks = end > mark ? ".)" : "-+*#";
@@ -226,6 +227,23 @@ std::string NoFirstMark(std::string content) {
     const size_t end = std::min(content.find('\n'), content.size());
     if (StartsBlock(content)) return AsText(std::move(content), false);
     return NoMark(content.substr(0, end)) + content.substr(end);
+}
+
+std::string NoInnerMarks(std::string content) {
+    for (size_t at = content.find('\n'); at != std::string::npos; at = content.find('\n', at + 1)) {
+        const size_t text = content.find_first_not_of(" \t>", at + 1), end = content.find('\n', at + 1);
+        if (end == std::string::npos) break;
+        if (text < end) content.replace(text, end - text, NoMark(content.substr(text, end - text)));
+    }
+    return content;
+}
+
+size_t BlockNameOf(std::string_view content) {
+    content = content.substr(0, content.find_last_not_of(" \t\n") + 1);
+    const size_t word = content.find_last_of(" \t\n") + 1;
+    if (content.size() < word + 2 || content[word] != '^') return std::string_view::npos;
+    const auto part = [](char c) { return c == '-' || Digit(c) || ((c | 32) >= 'a' && (c | 32) <= 'z'); };
+    return std::all_of(content.begin() + static_cast<std::ptrdiff_t>(word) + 1, content.end(), part) ? word : std::string_view::npos;
 }
 
 std::string NoLastMark(std::string content) {
@@ -249,6 +267,11 @@ bool ClosesHeading(std::string_view content) {
     while (!content.empty() && Blank(content.back())) content.remove_suffix(1);
     const size_t text = content.find_last_not_of('#');
     return text == std::string_view::npos ? !content.empty() : text + 1 < content.size() && Blank(content[text]);
+}
+
+bool HeadingText(std::string_view line) {
+    const size_t mark = std::min(line.find_first_not_of(" \t>"), line.size());
+    return !AllBlank(line.substr(std::min(line.find_first_not_of('#', mark), line.size())));
 }
 
 size_t NameOf(std::string_view line) {

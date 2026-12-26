@@ -73,7 +73,7 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
     const bool inside = (left & right) != 0;
     // What is left of the first part's last line may read as something else there: the line under a heading, or
     // with its marker a rule.
-    const std::string markers = Marker(p);
+    const std::string markers = Marker(p), marker = between.substr(std::min(between.find_last_of("\n>") + 1, between.size()));   // of the item that begins
     const auto turns = [&](const std::string& head) {
         if (p.whole) return false;   // a formula's own lines
         const size_t line = head.rfind('\n');
@@ -115,13 +115,15 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
             size_t stop = from, start = from;
             while (stop > p.begin && Blank(editor_.Buffer().At(stop - 1))) stop--;
             while (start < p.end && Blank(editor_.Buffer().At(start))) start++;
+            if (between[0] == '\n' && start < p.end && editor_.Buffer().At(start) == '\n') start += std::min(Copy(start, p.end).find_first_not_of("\n \t>"), p.end - start);   // the line's end is this one
             if (!first.empty()) stop = from;
             if (!last.empty()) start = from;
             const std::string head = OneLine(Copy(p.begin, stop)) + first, tail = last + OneLine(Copy(start, p.end));
             if (heading && p.prefix.find('#') != std::string::npos && ClosesHeading(head)) continue;
             if (between == "<br>" && Plain(Shown(head + between + tail, p.Place())) != Plain(wantedHead + " " + wantedTail)) continue;
             if (!Balanced(head) || Plain(Shown(head, p.Place())) != wantedHead || Plain(Shown(tail, tailPlace)) != wantedTail) continue;
-            if (!p.cell && ((!last.empty() && HasDash(Copy(start, p.end))) || (!block && starts(head)) || (soft && StartsBlock(tail, true)) || (LineEnd(p.end) > p.end && NoLastMark(Copy(start, p.end)) != Copy(start, p.end)) || ((p.led || !head.empty()) && last.empty() && (StartsBlock(tail) || Blocks(p, Copy(start, p.end)))) || (first.empty() && turns(Copy(p.begin, stop))))) break;
+            if (soft && p.item && Reading(p, Copy(p.begin, stop) + between + Copy(start, p.end)) != Plain(wantedHead + " " + wantedTail)) break;   // whose lines are one
+            if (!p.cell && ((!last.empty() && HasDash(Copy(start, p.end))) || IsRule(marker + tail) || (!block && starts(head)) || (soft && StartsBlock(tail, true)) || (LineEnd(p.end) > p.end && NoLastMark(Copy(start, p.end)) != Copy(start, p.end)) || ((p.led || !head.empty()) && last.empty() && (StartsBlock(tail) || Blocks(p, Copy(start, p.end)))) || (first.empty() && turns(Copy(p.begin, stop))))) break;
             const std::string text = first + between + last;
             edits.insert(edits.begin(), {stop, start - stop, text});
             const size_t caret = stop + text.size();
@@ -168,6 +170,7 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
         tail = NoCaption(tail.substr(std::min(tail.find_first_not_of(' '), tail.size())), p);
         if (p.led || p.followed || soft) tail = AsText(std::move(tail), soft);
         if (LineEnd(p.end) > p.end) tail = NoLastMark(std::move(tail));
+        if (IsRule(marker + tail)) tail.insert(0, 1, '\\');
     }
     const size_t caret = p.begin + head.size() + between.size() + last.size();
     edits.insert(edits.begin(), {p.begin, p.end - p.begin, head + between + tail});

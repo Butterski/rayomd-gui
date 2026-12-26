@@ -161,7 +161,7 @@ bool PageEditor::Written(size_t at, std::string_view text, std::string& written,
         written = Escaped('=') + Escaped(text);
         return true;
     }
-    if (obsidian_ && text.size() == 1 && (!Punctuation(text[0]) || text[0] == '-') && text[0] != ' ') {
+    if (obsidian_ && text.size() == 1 && (!Punctuation(text[0]) || text[0] == '-') && text[0] != ' ' && (lineAfter.empty() || !Punctuation(lineAfter[0]))) {
         // A letter behind such a "^" already there.
         const size_t word = lineBefore.find_last_of(" \t") + 1;
         if (word < lineBefore.size() && lineBefore[word] == '^' && lineBefore.find_first_of("*_~`[]<>&\\$|", word) == std::string::npos) {
@@ -200,6 +200,7 @@ bool PageEditor::Written(size_t at, std::string_view text, std::string& written,
         if (part && (piece == "[" || piece == "`" || piece.back() == '$' || (piece == "(" && !head.empty() && head.back() == ']'))) return false;   // what ends it may be behind a formula
         if (known && Linked(p) && (head + piece + after).find("](") != std::string::npos) return false;
         if (atx && NameOf(head + piece + after) != std::string::npos && NameOf(before + after) == std::string::npos) return false;
+        if (atx && NameOf(head + piece + lineAfter) == std::string::npos && NameOf(before + lineAfter) != std::string::npos) return false;
         if (piece == "[" && after.find("![") != std::string::npos) return false;   // the engine looks for links before pictures
         if (piece == "!" && after.substr(0, 1) == "[") return false;   // it would be a picture
         if (text.back() == '\\' && after.substr(0, 1) == "@") return false;   // which keeps a reference from being one, and does not show

@@ -84,14 +84,24 @@ std::string NoMark(std::string line);
 // A paragraph's lines with the first as text (AsText, NoMark).
 std::string NoFirstMark(std::string content);
 
+// Lines of a paragraph with each mark that has nothing behind it, between the first and the last one, as text (NoMark).
+std::string NoInnerMarks(std::string content);
+
 // Lines of a paragraph with a last one that may have a space behind it (NoMark).
 std::string NoLastMark(std::string content);
 
 // Whether a whole line, its markers too, is a rule: "- --".
 bool IsRule(std::string_view line);
 
+// Where the word begins that is a block's name in Obsidian's dialect, "^name" at the end of a paragraph, which does not show;
+// npos for none.
+size_t BlockNameOf(std::string_view content);
+
 // Whether a heading's content ends in marks that would be read as its line's end.
 bool ClosesHeading(std::string_view content);
+
+// Whether a heading's line up to somewhere has text behind its marks.
+bool HeadingText(std::string_view line);
 
 // Where the name in a heading's line begins, before the marks that may end it; npos for none.
 size_t NameOf(std::string_view line);

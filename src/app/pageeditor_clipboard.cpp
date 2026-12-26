@@ -93,7 +93,7 @@ void PageEditor::PasteNow(std::string text) {
     }
     Paragraph p;
     if (refused || !Find(caret_, p)) return;
-    if (p.named) {
+    if (p.named || p.whole) {
         TypeBeside(p, {});
         Again(std::move(text), Event::Kind::Paste);
         return;

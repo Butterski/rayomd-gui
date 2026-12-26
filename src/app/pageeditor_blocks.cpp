@@ -194,7 +194,7 @@ void PageEditor::SetNow(Block block) {
             std::vector<doc::InlineSpan> spans(1);
             spans[0].text = std::string(map_->ChunkOf(p.at).Text(p.at.at, p.textEnd));
             spans[0].text.erase(0, std::min(spans[0].text.find_first_not_of(" \t"), spans[0].text.size()));
-            content = Written(spans, Caption::None, doc::InlinePlace::Line, true);   // nothing goes on in the next line
+            content = Written(spans, Caption::None, place, true);   // nothing goes on in the next line
             if (const size_t bar = content.find('|'); bar != std::string::npos && content.find_first_not_of("|-: \t") == std::string::npos) content.replace(bar, 1, "&#124;");   // no table
         } else {
             if (!ContentIn(p, place, list, content, anew)) return;
@@ -204,6 +204,7 @@ void PageEditor::SetNow(Block block) {
             }
         }
         if (code && block == Block::Body && i > 0) content = AsText(std::move(content), true);
+        if (code && block == Block::Body && i == 0 && paragraphs.size() > 1 && IsCaption(content + "\n") && (BesideCode(first) || BesideCode(final))) content.replace(content.find(':'), 1, Backslashed(':'));
         for (size_t ghost = content.find(kGhost); ghost != std::string::npos; ghost = content.find(kGhost)) content.erase(ghost, kGhost.size());
         const bool here = source >= p.begin && source <= p.end;
         size_t in = here ? source - p.begin : 0;
@@ -215,7 +216,7 @@ void PageEditor::SetNow(Block block) {
             else {
                 // A heading has other words for a reference than the page has of it.
                 const std::vector<doc::InlineSpan> spans = heading && !p.code && map_->References() ? Spans(p, p.at.at, p.textEnd) : std::vector<doc::InlineSpan>();
-                before = std::any_of(spans.begin(), spans.end(), IsReference) ? Shown(OneLine(Copy(p.begin, source)), place) : TextOf(p, p.at.at, upTo);
+                before = std::any_of(spans.begin(), spans.end(), IsReference) ? Shown(Written(Spans(p, p.at.at, upTo), Caption::None, place), place) : TextOf(p, p.at.at, upTo);
                 in = BehindLetters(content, Letters(before).size(), place, list);
             }
         }

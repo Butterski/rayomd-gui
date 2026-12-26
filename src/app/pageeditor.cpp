@@ -48,7 +48,7 @@ doc::Ghost PageEditor::GhostOf() const {
         // that ends a heading or a cell.
         const std::string rest = Copy(next, end);
         const auto begins = [&](std::string_view with) { return std::string_view(rest).substr(0, with.size()) == with; };
-        const bool titled = inHeading_ && Copy(start, before).find_first_not_of(" \t#>") != std::string::npos;
+        const bool titled = inHeading_ && HeadingText(Copy(start, before));
         const bool shows = text && before - start > ui::markdown::ParseLinePrefix(Copy(start, before) + " ").markerEnd;
         if (text && (begins("<br") || (shows && begins("<!--")) || (next > at && begins("$$")) || (titled && (begins("#") || NameOf(rest) == 0)) || ((inCell_ || titled) && (begins("](") || begins("</"))))) return here();
         if (inCell_) return text && next < end && buffer.At(next) == '|' ? here() : ghost;
