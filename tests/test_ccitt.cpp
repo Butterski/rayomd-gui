@@ -139,6 +139,10 @@ RGUI_TEST("ccitt.runs") {
     Info info;
     CHECK(Run(data, params, out, info) == Result::Ok);
     CHECK(info.rows == image.size() && out == Pack(image, false));
+    // The longest there is.
+    const Image widest = {Row(65535, 1)};
+    params.columns = 65535;
+    CHECK(Run(Encode(widest, mode), params, out, info) == Result::Ok && out == Pack(widest, false));
 }
 
 RGUI_TEST("ccitt.modes") {

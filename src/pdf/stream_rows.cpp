@@ -103,7 +103,8 @@ public:
 private:
     const uint8_t* PlainRow() {
         const uint8_t* const stored = reader_.Take(rowBytes_);
-        if (!stored || !work_.Decode(kFlateUnits * rowBytes_)) return nullptr;
+        const uint64_t undone = predictor_ == Predictor::Tiff ? TiffUnits(bits) : 0;
+        if (!stored || !work_.Decode((kFlateUnits + undone) * rowBytes_)) return nullptr;
         if (predictor_ == Predictor::None) return stored;
         std::memcpy(rows_.data(), stored, rowBytes_);
         UndoTiffRow(rows_.data(), rowBytes_, components, bits);
@@ -128,6 +129,7 @@ private:
         if (two ? !TinyPdf::Internal::UnfilterPngRows(stored[0], stored + 1, next[0], next + 1, up_, rowBytes_,
                                                       pixelBytes, first, second)
                 : !TinyPdf::Internal::UnfilterPngRow(stored[0], stored + 1, up_, rowBytes_, pixelBytes, first)) {
+            broken_ = true;  // a filter there is none of: these rows are taken, what is left is not the next
             return nullptr;
         }
         up_ = two ? second : first;

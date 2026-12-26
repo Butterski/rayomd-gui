@@ -886,6 +886,7 @@ Status Decoder::HalftoneRegion(const Header& h, const uint8_t* d, size_t n) {
             std::swap(plane, previous);
         }
     }
+    const uint32_t* const patterns = ExportsOf(*dictionary);
     // 6.6.5.2: the patterns on the grid. A value above them, which none should be, takes the last one, as in PDFium
     // and MuPDF.
     for (uint32_t m = 0; m < gridHeight; m++) {
@@ -894,7 +895,7 @@ Status Decoder::HalftoneRegion(const Header& h, const uint8_t* d, size_t n) {
             const uint32_t v = std::min(gray[size_t(m) * gridWidth + g], dictionary->count - 1);
             int64_t x, y;
             position(m, g, x, y);
-            const View pattern = pool_.Get(ExportsOf(*dictionary)[v]);
+            const View pattern = pool_.Get(patterns[v]);
             if (!Combine(region_, pattern, x, y, static_cast<CombineOp>(op), budget_)) return Status::TooLarge;
         }
     }
@@ -1078,7 +1079,7 @@ std::unique_ptr<ImageRows> OpenJbig2(const uint8_t* data, size_t size, const Jbi
     if (reason) {
         *reason = work.Stopped()                         ? "budget"
                   : status == jbig2::Status::Unsupported ? "filter:JBIG2Decode"
-                  : status == jbig2::Status::TooLarge    ? "size"
+                  : status == jbig2::Status::TooLarge    ? "too-large"
                                                          : "damaged";
     }
     return nullptr;

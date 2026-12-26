@@ -852,6 +852,54 @@ RGUI_TEST("jbig2.refined_symbols") {
     CHECK(Run(s, info, rows) == Result::Ok && !info.damaged && SamePage(rows, info, page));
 }
 
+// The tables a dictionary by Huffman codes may choose: of heights, of widths and of the size of the bitmap that its
+// symbols are cut from. One that breaks is none.
+RGUI_TEST("jbig2.dictionary_tables") {
+    const Image symbol = RandomImage(11, 80, 50);
+    BitWriter lines;
+    for (int i = 0; i < 4; i++) lines.Bits(3, 4), lines.Bits(5, 4);
+    lines.Bits(3, 4), lines.Bits(3, 4), lines.Bits(2, 4);
+    std::string own(1, static_cast<char>(1 | 3 << 1 | 3 << 4));
+    Put32(own, uint32_t(-32)), Put32(own, 96);
+    own += lines.Bytes();
+    OwnHuffTable table;
+    rgui::pdf::PageWork work;
+    Budget budget{work};
+    CHECK(ParseTableSegment(reinterpret_cast<const uint8_t*>(own.data()), own.size(), table, budget) == Status::Ok);
+    for (uint32_t choice = 0; choice < 19; choice++) {
+        const uint32_t height = choice % 3, width = choice / 3 % 3, size = choice / 9;
+        const HuffTable& heights = height == 2 ? table : StandardTable(4 + int(height));
+        const HuffTable& widths = width == 2 ? table : StandardTable(2 + int(width));
+        const HuffTable& sizes = size != 0 ? table : StandardTable(1);
+        BitWriter out;
+        PutCode(out, heights, 80);
+        PutCode(out, widths, 11), PutCode(out, widths, 0, true), PutCode(out, sizes, 0);
+        PutBytes(out, PackBits(symbol));
+        PutCode(out, StandardTable(1), 0), PutCode(out, StandardTable(1), 1);
+        std::string dictionary;
+        Put16(dictionary, 1u | (height == 2 ? 3u : height) << 2 | (width == 2 ? 3u : width) << 4 | (size != 0) << 6);
+        Put32(dictionary, 1), Put32(dictionary, 1);
+        std::string s, broken = own;
+        broken[9] = '\x15';  // a first line of one bit: more codes than there is room for
+        const bool breaks = choice == 18;
+        Segment(s, 0, 53, {}, breaks ? broken : own);
+        Segment(s, 1, 0, {0, 0, 0}, dictionary + out.Bytes());
+        Segment(s, 2, 48, {}, PageInfo(11, 80, 0));
+        std::string d = RegionInfo(11, 80, 0, 0, 0);
+        Put16(d, 1u << 4), Put32(d, 1);
+        MqEncoder e;
+        IntContexts dt, fs, ds;
+        dt.Reset(), fs.Reset(), ds.Reset();
+        EncodeInt(e, dt, 0), EncodeInt(e, dt, 0), EncodeInt(e, fs, 0), EncodeInt(e, ds, 0, true);
+        Segment(s, 3, 6, {1}, d + e.Finish());
+        Info info;
+        std::string rows;
+        const Result result = Run(s, info, rows);
+        CHECK(breaks ? result == Result::Corrupt
+                     : result == Result::Ok && !info.damaged && SamePage(rows, info, symbol));
+    }
+}
+
 // How a segment names others by its own number, and which of two of one number counts.
 RGUI_TEST("jbig2.numbers") {
     const int at[8] = {3, -1, -3, -1, 2, -2, -2, -2};

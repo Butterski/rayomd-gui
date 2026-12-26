@@ -120,7 +120,7 @@ bool ReadSamples(const PdfFile& file, const ImageSource& source, Role role, Imag
     out.shape.bits = static_cast<int>(bits);
     out.shape.components = out.space ? out.space->Components() : 0;
     const Size size = ReadSize(file, source);
-    if (size.width == 0) return Fail(reason, "size");
+    if (size.width == 0) return Fail(reason, "dimensions");
     out.shape.width = size.width;
     out.shape.height = size.height;
     const PdfValue& dict = file.Resolve(*source.entry);
@@ -261,7 +261,7 @@ bool Picture::OpenRows(const PdfFile& file, const ImageSource& source, DecodedSt
         }
         case ImageCodec::Ccitt: {
             const CcittParams params = data.parms ? ReadCcittParams(file, *data.parms) : CcittParams();
-            if (params.columns < 1) return Fail(reason, "size");
+            if (params.columns < 1) return Fail(reason, "dimensions");
             data_ = std::move(data.data);
             rows_ = OpenCcitt(reinterpret_cast<const uint8_t*>(data_.bytes.data()), data_.bytes.size(), params,
                               samples.shape, work);
@@ -281,7 +281,7 @@ bool Picture::Open(const PdfFile& file, const ImageSource& source, Role role, in
         return false;
     }
     if (static_cast<uint64_t>(rows_->width) * static_cast<uint64_t>(rows_->height) << 2 * applied_ > kMaxImagePixels) {
-        return Fail(reason, "size");
+        return Fail(reason, "too-large");
     }
     if (rows_->components != samples.shape.components) {
         // What the data says of itself goes before a space it does not fit.
@@ -520,7 +520,7 @@ bool DecodeImage(const PdfFile& file, const ImageSource& source, gfx::Image& out
     if (!work.Decode(kImageUnits)) return FailEmpty(work, reason);
     level = std::clamp(level, 0, kMaxImageLevel);
     Sizes sizes;
-    if (!ReadSizes(file, source, sizes)) return Fail(reason, "size");
+    if (!ReadSizes(file, source, sizes)) return Fail(reason, "dimensions");
     const Size drawn = {gfx::ReducedSize(std::max(sizes.own.width, sizes.mask.width), level),
                         gfx::ReducedSize(std::max(sizes.own.height, sizes.mask.height), level)};
 

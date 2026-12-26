@@ -311,6 +311,19 @@ RGUI_TEST("pdf.image_damage") {
     CHECK(brief.Is({0xFF111111u, 0xFF222222u, 0xFF333333u, kBlack, kWhite, kWhite}));
     CHECK_EQ(brief.reason, std::string("damaged"));
     CHECK(!Decode({ImageStream("", 2, 3, gray)}).ok);
+    // The same of Flate, whose last row is taken from what is left: as it is, by TIFF's predictor and by PNG's.
+    const auto flate = [&](const std::string& data, const std::string& predictor) {
+        return Decode({ImageStream(Compress(data), 3, 3,
+                                   gray + "/Filter /FlateDecode /DecodeParms << /Columns 3 " + predictor + " >>")});
+    };
+    const auto stored = Decode({ImageStream(Hex("1122334455"), 3, 3, gray)});
+    for (const auto& part : {flate(Hex("1122334455"), ""), flate(Hex("1111114411"), "/Predictor 2"),
+                             flate(Hex("01111111023333"), "/Predictor 15")}) {
+        CHECK(part.image.pixels == stored.image.pixels && part.reason == "damaged");
+    }
+    // Rows by a filter that PNG does not have are as they stand, and none of them is taken for what is left.
+    CHECK(flate(Hex("09112233004455660077"), "/Predictor 15").image.pixels ==
+          Decode({ImageStream(Hex("11223344556677"), 3, 3, gray)}).image.pixels);
     // Drawn at a half, a square that has one of its rows is the mean of that.
     CHECK(Decode({ImageStream(Hex("102030406080"), 2, 4, gray)}, 1).Is({0xFF282828u, 0xFF707070u}));
     const int size = 700;
@@ -483,6 +496,18 @@ RGUI_TEST("pdf.image_costs") {
     }
     // A JPEG its blocks, 20 x 15, besides its rows.
     CHECK(cost({ImageStream(Jpeg("gray.jpg"), 157, 113, "/Filter /DCTDecode")}) > one + 113 * 100 + 20 * 15 * 300);
+    // Predictors their bytes: in rows of another shape than the image's, and in its own.
+    const auto predicted = [&](const char* parms, const char* bits) {
+        return cost({ImageStream(Compress(std::string(20000, '\0')), 100, 100,
+                                 gray + bits + " /Filter /FlateDecode /DecodeParms << " + parms + " >>")});
+    };
+    CHECK(predicted("/Predictor 2 /BitsPerComponent 1 /Columns 9", "8") > one + 32 * 20000);
+    CHECK(predicted("/Predictor 2 /BitsPerComponent 1 /Columns 100", "1") >=
+          predicted("/BitsPerComponent 1 /Columns 100", "1") + 32 * 1300);
+    CHECK(predicted("/Predictor 15 /Columns 9", "8") > one + 4 * 18000);
+    CHECK(!Decode({ImageStream(Compress(std::string(20000, '\0')), 100, 100,
+                               gray + "8 /Filter /FlateDecode /DecodeParms << /Predictor 2 /Columns 65536 >>")})
+               .ok);
     std::string steps = "{";
     for (int i = 0; i < 1000; i++) steps += " dup pop";
     const std::string tint = "/ColorSpace [/Separation /A /DeviceGray 6 0 R] /BitsPerComponent 8";
@@ -597,7 +622,20 @@ RGUI_TEST("pdf.image_large") {
     // The bounds: of an image, at any level, of a picture under a mask of its size, and of one as large as its mask.
     const std::string bit = "/ColorSpace /DeviceGray /BitsPerComponent 1 ";
     CHECK(Decode({ImageStream(std::string(8192, 'x'), 65535, 4096, bit)}, 6).ok);
-    CHECK(Decode({ImageStream(std::string(8192, 'x'), 65535, 4097, bit)}, 6).reason == "size");
+    CHECK(Decode({ImageStream(std::string(8192, 'x'), 65535, 4097, bit)}, 6).reason == "too-large");
+    CHECK(Decode({ImageStream("x", 0, 1, bit)}).reason == "dimensions");
+    CHECK(Decode({ImageStream("x", 8, 1, bit + "/Filter /CCITTFaxDecode /DecodeParms << /Columns 65536 >>")}).reason ==
+          "dimensions");
+    // What no level mends is read once: a JBIG2 page of 100,000 x 100,000.
+    rgui::pdf::RenderStats stats;
+    const auto huge = rgui::pdf::PdfFile::Parse(
+        rgui::pdftest::PagePdf("q 40 0 0 40 0 0 cm /I Do Q", "<< /XObject << /I 5 0 R >> >>", 40, 40,
+                               {ImageStream(Hex("0000000030000100000013000186A0000186A00000000000000000000000"), 8, 8,
+                                            bit + "/Filter /JBIG2Decode")}),
+        nullptr);
+    rgui::gfx::Image image;
+    CHECK(rgui::pdf::RenderPage(*huge, 0, 40, image, &stats, rgui::pdftest::TestEnvironment()));
+    CHECK(stats.unknown == std::vector<std::string>{"image:too-large"} && stats.decoded < 40000);
     const std::vector<std::string> masked = {ImageStream(std::string(1024, 'x'), 8192, 4097, bit + "/SMask 6 0 R"),
                                              ImageStream(std::string(1024, 'x'), 8192, 4097, bit)};
     CHECK(Decode(masked).reason == "size" && Decode(masked, 1).ok);

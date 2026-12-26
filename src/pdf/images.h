@@ -20,8 +20,8 @@
 // (ImageLevel).
 //
 // Rows that damaged or short data lacks are white, in a mask transparent, and "damaged" is named. An
-// image fails with a reason ("filter:<name>", "colorspace:<name>", "size", "bpc", "budget", "jpeg-...")
-// which the renderer reports as image:<reason>.
+// image fails with a reason ("filter:<name>", "colorspace:<name>", "dimensions", "too-large", "size", "bpc", "budget",
+// "jpeg-...") which the renderer reports as image:<reason>. Of these "size" alone may be mended by a coarser level.
 #pragma once
 
 #include "gfx/reduce.h"
@@ -40,8 +40,8 @@
 
 namespace rgui::pdf {
 
-// Images with more pixels than this fail ("size"), and pictures of them, at the level drawn, with more
-// than kMaxDrawnPixels.
+// Images with more pixels than this fail ("too-large"), and pictures of them, at the level drawn, with more
+// than kMaxDrawnPixels ("size").
 inline constexpr uint64_t kMaxImagePixels = uint64_t(1) << 28;
 inline constexpr uint64_t kMaxDrawnPixels = uint64_t(1) << 25;
 // The coarsest level: 1/64 per axis.
