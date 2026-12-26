@@ -637,7 +637,7 @@ Result T1Decoder::Decode(const CodeBlockJob& job, int32_t* out, PageWork& work) 
         if (isRaw) raw.Init(segment);
         else mq.Init(segment);
         for (uint32_t pass = 0; pass < job.segmentPasses[s] && bp >= 1; pass++) {
-            if (!work.Decode(kPassUnits + 2 * static_cast<uint64_t>(width * height))) return Result::Stopped;
+            if (!work.Pay(kPassUnits + 2 * static_cast<uint64_t>(width * height))) return Result::Stopped;
             switch (passType) {
             case 0:
                 if (isRaw) block.SignificancePassRaw(raw, bp);

@@ -58,7 +58,7 @@ void StreamFont::Read(const PdfFile& file, const PdfValue& dict, const PdfValue&
     ReadEncoding(file, dict, nullptr, work, encoding);
     const auto procs = file.Get(dict, "CharProcs").Entries();
     const uint16_t count = static_cast<uint16_t>(std::min<size_t>(procs.size(), 0xFFFE));
-    if (!work.Decode(count * kNameUnits)) return;
+    if (!work.Pay(count * kNameUnits)) return;
     uint16_t numbers[256] = {};
     NameMatcher wanted(encoding.names, numbers, work);
     for (uint16_t i = 0; i < count && wanted.Wanting(); i++) wanted.Offer(procs[i].key, static_cast<uint16_t>(i + 1));

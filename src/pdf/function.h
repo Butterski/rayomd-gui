@@ -36,7 +36,7 @@ public:
     int Outputs() const { return outputs_; }
     // Outputs() values for Inputs() values, clamped to /Domain and /Range; never a NaN.
     void Eval(const double* in, double* out) const;
-    // What an Eval takes in units of PageWork::Decode, for those who call it in a loop.
+    // What an Eval takes in units of PageWork::Pay, for those who call it in a loop.
     uint32_t Cost() const { return cost_; }
 
 private:

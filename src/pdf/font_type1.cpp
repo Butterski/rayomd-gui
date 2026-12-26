@@ -360,7 +360,7 @@ bool Type1Interpreter::Accented() {
 bool Type1Outlines::Open(std::string_view data, PageWork& work) {
     // Deciphering a byte and finding the charstrings in what comes out.
     constexpr uint64_t kByteUnits = 32;
-    if (!work.Decode(data.size() * kByteUnits)) return false;
+    if (!work.Pay(data.size() * kByteUnits)) return false;
     // The clear text ends with "eexec"; the encrypted bytes follow, in hexadecimal or as they are.
     std::string_view clear;
     bool encrypted = false, begun = false, hex = false;

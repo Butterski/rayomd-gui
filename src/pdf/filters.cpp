@@ -86,7 +86,7 @@ bool Undo(Filters::Kind kind, Filters::Params params, std::string_view in, size_
     uint64_t units = work.decode;
     const StreamStatus status = Filters::Decode(
         kind, params, in, out, limit, units, {[](void* asked) { return static_cast<PageWork*>(asked)->Poll(); }, &work});
-    if (!work.Decode(units + in.size() + undone * out.size())) return Fail(reason, "budget");
+    if (!work.Pay(units + in.size() + undone * out.size())) return Fail(reason, "budget");
     if (status == StreamStatus::Corrupt && !in.empty()) return Fail(reason, "damaged");
     return !tiff || UndoTiffPredictor(params, out, work) || Fail(reason, work.Stopped() ? "budget" : "damaged");
 }

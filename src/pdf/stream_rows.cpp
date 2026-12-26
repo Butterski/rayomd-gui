@@ -13,7 +13,7 @@
 namespace rgui::pdf {
 namespace {
 
-// What a byte that Flate gives costs, with its predictor, in units of PageWork::Decode.
+// What a byte that Flate gives costs, with its predictor, in units of PageWork::Pay.
 constexpr uint64_t kFlateUnits = 3;
 // ... and a stream of it, whose window and tables are made anew.
 constexpr uint64_t kStreamUnits = 50000;
@@ -76,7 +76,7 @@ public:
         // left to what decodes it whole, and counts them.
         const uint64_t tables = uint64_t(rowBytes_) * static_cast<uint64_t>(shape.height) / 256 + 64;
         const std::string_view bytes = data_.data.bytes;
-        broken_ = !work.Decode(kStreamUnits) ||
+        broken_ = !work.Pay(kStreamUnits) ||
                   !reader_.Start(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
                                  std::numeric_limits<size_t>::max(), 2 * (rowBytes_ + 1),
                                  static_cast<uint32_t>(std::min<uint64_t>(tables, UINT32_MAX)));
@@ -104,7 +104,7 @@ private:
     const uint8_t* PlainRow() {
         const uint8_t* const stored = reader_.Take(rowBytes_);
         const uint64_t undone = predictor_ == Predictor::Tiff ? TiffUnits(bits) : 0;
-        if (!stored || !work_.Decode((kFlateUnits + undone) * rowBytes_)) return nullptr;
+        if (!stored || !work_.Pay((kFlateUnits + undone) * rowBytes_)) return nullptr;
         if (predictor_ == Predictor::None) return stored;
         std::memcpy(rows_.data(), stored, rowBytes_);
         UndoTiffRow(rows_.data(), rowBytes_, components, bits);
@@ -119,7 +119,7 @@ private:
             two = false;  // the data ends within the second
             stored = reader_.Take(rowBytes_ + 1);
         }
-        if (!stored || !work_.Decode((two ? 2 : 1) * kFlateUnits * rowBytes_)) return nullptr;
+        if (!stored || !work_.Pay((two ? 2 : 1) * kFlateUnits * rowBytes_)) return nullptr;
         uint8_t* const base = rows_.data();
         if (!up_) up_ = base;
         uint8_t* const first = up_ == base ? base + rowBytes_ : base;
@@ -140,7 +140,7 @@ private:
     // The row that whole data end in, with zeros for what it lacks; nullptr where they broke or have no more of it.
     const uint8_t* LastRow() {
         const size_t lead = predictor_ == Predictor::Png ? 1 : 0, left = reader_.Left();
-        if (left <= lead || left > rowBytes_ || !work_.Decode(kFlateUnits * rowBytes_)) return nullptr;
+        if (left <= lead || left > rowBytes_ || !work_.Pay(kFlateUnits * rowBytes_)) return nullptr;
         const uint8_t* const stored = reader_.Take(left);
         last_.resize(rowBytes_);
         const size_t there = left - lead;
@@ -171,7 +171,7 @@ private:
             // Room for the image, and for what a filter before the last gives.
             const size_t limit = std::min(kMaxWholeBytes,
                                           rowBytes_ * static_cast<size_t>(height) + 4 * data_.data.bytes.size());
-            const bool read = work_.Decode(kStreamUnits) &&
+            const bool read = work_.Pay(kStreamUnits) &&
                               DecodeSource(file_, source_, limit, work_, whole, nullptr, false);
             rest_ = std::make_unique<StoredRows>(read ? std::move(whole.data) : PdfData(), shape_, next_);
         }

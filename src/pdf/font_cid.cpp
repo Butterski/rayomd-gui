@@ -23,7 +23,7 @@ void ForEachEntry(const PdfFile& file, const PdfValue& list, PageWork& work, con
     // What setting the values of one CID costs, in PageWork's units.
     constexpr uint64_t kCidUnits = 4;
     const auto items = list.Array();
-    if (!work.Decode(items.size() * kCidUnits)) return;
+    if (!work.Pay(items.size() * kCidUnits)) return;
     double v[N];
     const auto read = [&](const PdfSpan<PdfValue>& from, size_t at) {
         for (size_t i = 0; i < N; i++) {
@@ -37,7 +37,7 @@ void ForEachEntry(const PdfFile& file, const PdfValue& list, PageWork& work, con
         const PdfValue& next = file.Resolve(items[i + 1]);
         if (next.IsArray()) {
             const size_t count = std::min(next.Array().size() / N, static_cast<size_t>(kCids - first));
-            if (!work.Decode(count * N * kCidUnits)) return;
+            if (!work.Pay(count * N * kCidUnits)) return;
             for (size_t k = 0; k < count; k++) {
                 if (read(next.Array(), k * N)) use(static_cast<uint32_t>(first) + static_cast<uint32_t>(k), v);
             }
@@ -46,7 +46,7 @@ void ForEachEntry(const PdfFile& file, const PdfValue& list, PageWork& work, con
             const int64_t last = next.Int(-1);
             if (items.size() - i < 2 + N) return;
             if (last >= first && last < kCids && read(items, i + 2)) {
-                if (!work.Decode(static_cast<uint64_t>(last - first + 1) * kCidUnits)) return;
+                if (!work.Pay(static_cast<uint64_t>(last - first + 1) * kCidUnits)) return;
                 for (int64_t cid = first; cid <= last; cid++) use(static_cast<uint32_t>(cid), v);
             }
             i += 2 + N;
@@ -253,7 +253,7 @@ std::string CidFont::Substitute(const PdfFile& file, const PdfValue& dict, const
     }
     const int64_t flags = file.Get(file.Get(cidFont, "FontDescriptor"), "Flags").Int(0);
     const FontStyle style = StyleOf(name, flags);
-    if (!work.Decode(kCids * kLetterUnits)) return "font:budget";
+    if (!work.Pay(kCids * kLetterUnits)) return "font:budget";
     const text::FontFace* const face = index ? FindFace(style, name, ordering, *index) : nullptr;
     if (!face) return "font:no-substitute:" + std::string(name.empty() ? std::string_view("?") : name);
     auto shaped = std::make_shared<ShapedFace>(*face, style.italic && !face->Italic());

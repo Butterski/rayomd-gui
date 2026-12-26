@@ -29,7 +29,7 @@ public:
     bool Row(const uint8_t* packed, size_t pixels, uint32_t* out, PageWork& work);
     // For samples of one bit and one component the pixels of 0 and 1, for gfx::BitReducer; else nullptr.
     const uint32_t* BitColors() const { return way_ == Way::Table && bits_ == 1 ? table_.data() : nullptr; }
-    // Units of PageWork::Decode that a pixel takes at most.
+    // Units of PageWork::Pay that a pixel takes at most.
     uint32_t Cost() const;
 
     // What a row costs beside its pixels, in the same units.

@@ -371,7 +371,7 @@ void Interpreter::SetColorSpace(Ink& ink, const PdfValue& name, const PdfValue& 
 // The colour of components in the ink's space. A function may take long, and a page may ask it at
 // every operator.
 void Interpreter::Mix(Ink& ink, const double* c) {
-    if (ink.space->Kind() == ColorSpace::Family::Tint && !work_.Decode(ink.space->Cost())) return;
+    if (ink.space->Kind() == ColorSpace::Family::Tint && !work_.Pay(ink.space->Cost())) return;
     ink.color = ink.space->Rgb(c);
     ink.paintable = true;
 }

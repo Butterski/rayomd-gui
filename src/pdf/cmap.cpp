@@ -55,7 +55,7 @@ CMap::Section CMap::SectionOf(std::string_view keyword) {
 bool CMap::Add(uint64_t low, uint64_t high, uint32_t to, PageWork& work) {
     high = std::min<uint64_t>(high, CodeTable<uint32_t>::kCodes - 1);
     if (to == kNone || low > high) return true;
-    if (!work.Decode((high - low + 1) * kCodeUnits)) return false;
+    if (!work.Pay((high - low + 1) * kCodeUnits)) return false;
     for (uint64_t code = low; code <= high; code++) map_.At(static_cast<uint32_t>(code)) = to++;
     return true;
 }
@@ -84,7 +84,7 @@ std::shared_ptr<const CMap> CMap::ShiftJis() {
 
 bool CMap::AddIdentity(PageWork& work) {
     constexpr uint32_t kTwoByteCodes = 0x10000;
-    if (!work.Decode(kTwoByteCodes * kCodeUnits)) return false;
+    if (!work.Pay(kTwoByteCodes * kCodeUnits)) return false;
     for (uint32_t code = 0; code < kTwoByteCodes; code++) {
         if (uint32_t& to = map_.At(code); to == 0) to = code;
     }
@@ -93,7 +93,7 @@ bool CMap::AddIdentity(PageWork& work) {
 
 bool CMap::Read(std::string_view data, PageWork& work, std::string_view& base) {
     base = {};
-    if (!work.Decode(data.size() * kByteUnits)) return false;
+    if (!work.Pay(data.size() * kByteUnits)) return false;
     uint8_t lengths[256] = {};
     PdfArena arena;
     syntax::Builder builder(arena);

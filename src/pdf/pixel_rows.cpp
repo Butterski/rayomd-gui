@@ -49,7 +49,7 @@ PixelRows::PixelRows(std::shared_ptr<const ColorSpace> space, int bits, const do
         way_ = Way::Gray;
     } else if (components_ == 1) {
         table_.resize(count);
-        for (size_t code = 0; code < count && work.Decode(space_->Cost()); code++) {
+        for (size_t code = 0; code < count && work.Pay(space_->Cost()); code++) {
             const double v = value(0, code);
             const uint8_t stored = static_cast<uint8_t>(code);
             table_[code] = !key_.empty() && Keyed(&stored) ? 0 : space_->Rgb(&v);
@@ -158,7 +158,7 @@ bool PixelRows::Row(const uint8_t* packed, size_t pixels, uint32_t* out, PageWor
     const gfx::ImageKernels& kernels = gfx::ActiveKernels().image;
     if (const uint32_t* const colors = BitColors()) {
         kernels.bitsToPixels(packed, colors, out, pixels);
-        return work.Decode(pixels / 4 + kRowUnits);
+        return work.Pay(pixels / 4 + kRowUnits);
     }
     if (!packed_.empty()) {
         const size_t each = 8 / static_cast<size_t>(bits_), whole = pixels / each;
@@ -171,7 +171,7 @@ bool PixelRows::Row(const uint8_t* packed, size_t pixels, uint32_t* out, PageWor
         if (whole * each < pixels) {
             std::copy_n(&packed_[packed[whole] * each], pixels - whole * each, out + whole * each);
         }
-        return work.Decode(pixels + kRowUnits);
+        return work.Pay(pixels + kRowUnits);
     }
     if (bits_ != 8) {
         codes_.resize(pixels * components_);
@@ -180,14 +180,14 @@ bool PixelRows::Row(const uint8_t* packed, size_t pixels, uint32_t* out, PageWor
     }
     if (way_ != Way::Any) {
         Fast(packed, pixels, out);
-        return work.Decode(pixels + kRowUnits);
+        return work.Pay(pixels + kRowUnits);
     }
     const size_t step = std::max<size_t>(1, kStep / Cost());
     for (size_t i = 0; i < pixels;) {
         const size_t end = std::min(pixels, i + step);
         uint64_t units = 4 * (end - i);
         for (; i < end; i++) out[i] = Color(packed + i * components_, units);
-        if (!work.Decode(units)) return false;
+        if (!work.Pay(units)) return false;
     }
     return true;
 }

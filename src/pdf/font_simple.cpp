@@ -34,7 +34,7 @@ void ReadEncoding(const PdfFile& file, const PdfValue& dict, const BaseEncoding*
     if (!encoding.IsDict() || !PayLookups(encoding, work)) return;
     // [code /name /name ... code /name ...]
     const auto differences = file.Get(encoding, "Differences").Array();
-    if (!work.Decode(differences.size() * kNameUnits)) return;
+    if (!work.Pay(differences.size() * kNameUnits)) return;
     int64_t code = 0;
     for (const PdfValue& item : differences) {
         const PdfValue& value = file.Resolve(item);
@@ -67,7 +67,7 @@ void MapCff(const text::CffOutlines& cff, const SimpleEncoding& encoding, PageWo
     }
     if (cff.IsCidKeyed()) return;
     NameMatcher wanted(encoding.names, glyphs, work);
-    if (!wanted.Wanting() || !work.Decode(cff.GlyphCount() * kNameUnits)) return;
+    if (!wanted.Wanting() || !work.Pay(cff.GlyphCount() * kNameUnits)) return;
     for (uint16_t glyph = 1; glyph < cff.GlyphCount() && wanted.Wanting(); glyph++) {
         const uint16_t sid = cff.Charset().IdOf(glyph);
         wanted.Offer(sid < text::kCffStandardStringCount ? CffStandardString(sid).text : cff.String(sid), glyph);
@@ -81,7 +81,7 @@ void MapType1(const Type1Outlines& type1, SimpleEncoding& encoding, PageWork& wo
         if (encoding.own && name.empty()) name = type1.Encoding(static_cast<uint8_t>(code));
     }
     NameMatcher wanted(encoding.names, glyphs, work);
-    if (!wanted.Wanting() || !work.Decode(type1.GlyphCount() * kNameUnits)) return;
+    if (!wanted.Wanting() || !work.Pay(type1.GlyphCount() * kNameUnits)) return;
     for (uint16_t glyph = 1; glyph < type1.GlyphCount() && wanted.Wanting(); glyph++) {
         wanted.Offer(type1.NameOf(glyph), glyph);
     }
@@ -90,7 +90,7 @@ void MapType1(const Type1Outlines& type1, SimpleEncoding& encoding, PageWork& wo
 // Offers the glyph names of the 'post' table, formats 1 and 2.
 void OfferPostNames(const text::FontFace& face, PageWork& work, NameMatcher& wanted) {
     const text::TableSpan span = face.Post();
-    if (span.length < 32 || !wanted.Wanting() || !work.Decode(face.GlyphCount() * kNameUnits)) return;
+    if (span.length < 32 || !wanted.Wanting() || !work.Pay(face.GlyphCount() * kNameUnits)) return;
     const std::string_view post(reinterpret_cast<const char*>(face.Data()) + span.offset, span.length);
     const auto u8 = [&](size_t at) { return static_cast<uint8_t>(post[at]); };
     const auto u16 = [&](size_t at) { return static_cast<uint16_t>(u8(at) << 8 | u8(at + 1)); };
@@ -106,7 +106,7 @@ void OfferPostNames(const text::FontFace& face, PageWork& work, NameMatcher& wan
     // What finding one of these names takes.
     constexpr uint64_t kIndexUnits = 8;
     const size_t count = std::min<size_t>(u16(32), (post.size() - kIndexes) / 2);
-    if (!work.Decode(count * kIndexUnits)) return;
+    if (!work.Pay(count * kIndexUnits)) return;
     std::vector<std::string_view> names;
     names.reserve(count);
     for (size_t at = kIndexes + 2 * count; at < post.size() && names.size() < count; at += 1u + u8(at)) {

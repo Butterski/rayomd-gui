@@ -38,7 +38,7 @@ std::shared_ptr<const std::string> ReadFontStream(const PdfFile& file, const Pdf
     // Kept for as long as the font: without the room a decoder's string grew ahead.
     const std::shared_ptr<const std::string>& own = decoded.data.owner;
     if (own && own->capacity() - own->size() <= own->size() / 8) return own;
-    if (!work.Decode(decoded.data.bytes.size())) {
+    if (!work.Pay(decoded.data.bytes.size())) {
         what = "font:budget";
         return nullptr;
     }
@@ -55,7 +55,7 @@ double FontProgram::Advance(uint16_t glyph, PageWork& work) const {
 bool PayLookups(const PdfValue& dict, PageWork& work) {
     // A dozen keys.
     constexpr uint64_t kEntryUnits = 64;
-    return work.Decode(dict.Entries().size() * kEntryUnits);
+    return work.Pay(dict.Entries().size() * kEntryUnits);
 }
 
 std::string_view NameOf(const PdfFile& file, const PdfValue& font) {
@@ -110,7 +110,7 @@ std::shared_ptr<const PdfFont> LoadFont(const PdfFile& file, const PdfValue& fon
                                         PageWork& work, FontCache* cache) {
     // The tables of a font and the search for a face, whatever its program costs.
     constexpr uint64_t kFontUnits = 100000;
-    if (!work.Decode(kFontUnits)) return UnsupportedFont("font:budget");
+    if (!work.Pay(kFontUnits)) return UnsupportedFont("font:budget");
     const PdfValue& dict = file.Resolve(font);
     if (!dict.IsDict()) return UnsupportedFont("font:missing");
     if (!PayLookups(dict, work)) return UnsupportedFont("font:budget");

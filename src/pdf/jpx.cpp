@@ -87,7 +87,7 @@ constexpr uint64_t kBoxUnits = 100, kEntryUnits = 8;
 
 // The boxes from `pos` on, as far as the work goes.
 void ReadHeaderBox(const uint8_t* data, size_t pos, size_t end, Jp2& jp2, PageWork& work) {
-    while (pos < end && work.Decode(kBoxUnits)) {
+    while (pos < end && work.Pay(kBoxUnits)) {
         uint32_t type = 0;
         size_t body = 0, bodyEnd = 0;
         if (!NextBox(data, pos, end, type, body, bodyEnd)) break;
@@ -111,7 +111,7 @@ void ReadHeaderBox(const uint8_t* data, size_t pos, size_t end, Jp2& jp2, PageWo
                 pos = bodyEnd;
                 continue;
             }
-            if (!work.Decode(kEntryUnits * columns)) return;
+            if (!work.Pay(kEntryUnits * columns)) return;
             size_t rowBytes = 0;
             bool ok = true;
             for (int j = 0; j < columns; j++) {
@@ -127,7 +127,7 @@ void ReadHeaderBox(const uint8_t* data, size_t pos, size_t end, Jp2& jp2, PageWo
             jp2.palette.resize(size_t(entries) * columns);
             const uint8_t* q = p + 3 + columns;
             for (int i = 0; i < entries; i++) {
-                if (!work.Decode(kEntryUnits * columns)) return;
+                if (!work.Pay(kEntryUnits * columns)) return;
                 for (int j = 0; j < columns; j++) {
                     const int bytes = (jp2.paletteBits[j] + 7) / 8;
                     uint32_t v = 0;
@@ -147,7 +147,7 @@ void ReadHeaderBox(const uint8_t* data, size_t pos, size_t end, Jp2& jp2, PageWo
             }
         } else if (type == BoxType("cdef") && jp2.definitions.empty() && n >= 2) {
             const size_t count = Be16(p);
-            if (!work.Decode(kEntryUnits * count)) return;
+            if (!work.Pay(kEntryUnits * count)) return;
             for (size_t i = 0; i < count && 2 + 6 * i + 6 <= n; i++) {
                 const uint8_t* e = p + 2 + 6 * i;
                 jp2.definitions.push_back(ChannelDefinition{static_cast<uint16_t>(Be16(e)),
@@ -165,7 +165,7 @@ Result ReadContainer(const uint8_t* data, size_t size, Jp2& jp2, PageWork& work)
         size_t pos = 12;
         bool header = false;
         while (pos < size) {
-            if (!work.Decode(kBoxUnits)) return Result::Stopped;
+            if (!work.Pay(kBoxUnits)) return Result::Stopped;
             uint32_t type = 0;
             size_t body = 0, bodyEnd = 0;
             if (!NextBox(data, pos, size, type, body, bodyEnd)) break;
@@ -475,7 +475,7 @@ Result Rows::Decode(const uint8_t* data, size_t size, const JpxUse& use, int& ap
         const ComponentInfo& component = info.components[static_cast<size_t>(channel.component)];
         Plane plane;
         plane.component = channel.component;
-        if (!work_.Decode(kTableUnits * (uint64_t(1) << component.precision) + across)) return Result::Stopped;
+        if (!work_.Pay(kTableUnits * (uint64_t(1) << component.precision) + across)) return Result::Stopped;
         plane.bytes = BytesOf(channel, component, jp2, !use.indexed);
         plane.dx = component.dx;
         plane.dy = component.dy;
@@ -510,7 +510,7 @@ bool Rows::Make(Plane& plane, const TileComponent& first) {
     if (noRoom_) return false;
     if (first.width == plane.width && first.height == plane.height) return true;
     for (size_t at = 0; at < count; at += kPaidFill) {
-        if (!work_.Decode(kPaidFill / 8)) return false;
+        if (!work_.Pay(kPaidFill / 8)) return false;
         std::memset(plane.samples.get() + at, components == 4 ? 0 : 0xFF, std::min(kPaidFill, count - at));
     }
     return true;
@@ -526,7 +526,7 @@ bool Rows::Tile(const TileComponent* tile) {
         int32_t* const row = samples_.data();
         const uint8_t* const bytes = plane.bytes.data();  // the build checks every [] of a vector
         for (uint32_t j = 0; j < from.height; j++) {
-            if (!work_.Decode(1 + across)) return false;
+            if (!work_.Pay(1 + across)) return false;
             uint8_t* const to = plane.samples.get() + size_t(y + j) * plane.width + x;
             if (plane.bytes.empty()) {
                 from.RowBytes(j, across, to);

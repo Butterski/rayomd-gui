@@ -19,7 +19,7 @@ namespace {
 // What stands for the rows an image and a mask lack.
 constexpr uint32_t kWhite = 0xFFFFFFFFu, kBlack = 0xFF000000u;
 constexpr int kMaxSide = 65535;
-// What an image costs beside its rows, in units of PageWork::Decode: its dictionary, its buffers, a place in the lists.
+// What an image costs beside its rows, in units of PageWork::Pay: its dictionary, its buffers, a place in the lists.
 constexpr uint64_t kImageUnits = 10000;
 
 bool Fail(std::string* reason, std::string what) {
@@ -315,7 +315,7 @@ bool Picture::Next(uint32_t* out, PageWork& work) {
     if (samples_) {
         const uint8_t* const row = rows_->Next();
         if (!row || !samples_->Row(row, width, out, work)) return false;
-    } else if (!rows_->NextPixels(out) || !work.Decode(width + PixelRows::kRowUnits)) {
+    } else if (!rows_->NextPixels(out) || !work.Pay(width + PixelRows::kRowUnits)) {
         return false;
     }
     if (rows_->opacity != ImageRows::Opacity::None) {
@@ -345,7 +345,7 @@ bool Picture::Read(int level, gfx::Image& out, PageWork& work, std::string* reas
     if (TooLarge(width, height, shift)) return Fail(reason, "size");
     int read = 0;
     const auto fill = [&](auto& reducer) {
-        while (read > 0 && read < height && work.Decode(static_cast<uint64_t>(out.width)) &&
+        while (read > 0 && read < height && work.Pay(static_cast<uint64_t>(out.width)) &&
                reducer.FillRow(missing_)) {}
     };
     if (const uint32_t* const colors = samples_ ? samples_->BitColors() : nullptr; colors && shift > 0) {
@@ -353,7 +353,7 @@ bool Picture::Read(int level, gfx::Image& out, PageWork& work, std::string* reas
         const uint64_t units = static_cast<uint64_t>(width) / 8 + PixelRows::kRowUnits;
         for (; read < height; read++) {
             const uint8_t* const row = rows_->Next();
-            if (!row || !work.Decode(units)) break;
+            if (!row || !work.Pay(units)) break;
             reducer.Add(row);
         }
         fill(reducer);
@@ -401,7 +401,7 @@ gfx::Image Stretched(gfx::Image&& image, int width, int height, PageWork& work) 
         xs[static_cast<size_t>(x)] = last ? at - 1 : at;
         ws[static_cast<size_t>(x)] = last ? 256u << 16 : (256 - weight) | weight << 16;
     }
-    for (int y = 0; y < height && work.Decode(across); y++) {
+    for (int y = 0; y < height && work.Pay(across); y++) {
         uint32_t* const row = out.pixels.data() + static_cast<size_t>(y) * across;
         if (plain) {
             std::fill_n(row, across, image.pixels[0]);
@@ -442,7 +442,7 @@ bool ReadTogether(Picture& colors, Picture& mask, const std::optional<uint32_t>&
         }
         Cover(row, grays.data(), matte, grays.size());
         reducer.Add(row);
-        if (!work.Decode(grays.size())) return FailEmpty(work, reason);
+        if (!work.Pay(grays.size())) return FailEmpty(work, reason);
     }
     return true;
 }
@@ -456,7 +456,7 @@ bool ReadApart(Picture& colors, int colorsLevel, Picture& mask, int maskLevel, c
     out = Stretched(std::move(out), drawn.width, drawn.height, work);
     grays = Stretched(std::move(grays), drawn.width, drawn.height, work);
     const size_t across = static_cast<size_t>(drawn.width);
-    for (size_t at = 0; at < out.pixels.size() && work.Decode(across); at += across) {
+    for (size_t at = 0; at < out.pixels.size() && work.Pay(across); at += across) {
         Cover(out.pixels.data() + at, grays.pixels.data() + at, matte, across);
     }
     return true;
@@ -517,7 +517,7 @@ bool ImageSize(const PdfFile& file, const ImageSource& source, int& width, int& 
 
 bool DecodeImage(const PdfFile& file, const ImageSource& source, gfx::Image& out, std::string* reason, int level,
                  PageWork& work, Jbig2GlobalsCache* globals) {
-    if (!work.Decode(kImageUnits)) return FailEmpty(work, reason);
+    if (!work.Pay(kImageUnits)) return FailEmpty(work, reason);
     level = std::clamp(level, 0, kMaxImageLevel);
     Sizes sizes;
     if (!ReadSizes(file, source, sizes)) return Fail(reason, "dimensions");

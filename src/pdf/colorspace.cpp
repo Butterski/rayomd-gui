@@ -139,7 +139,7 @@ private:
         const std::string_view bytes = stored.data.bytes;
         const size_t count = static_cast<size_t>(std::min<int64_t>(last, 255)) + 1;
         const size_t components = static_cast<size_t>(indexed.base_->components_);
-        if (!work_.Decode(count * indexed.base_->Cost())) return nullptr;
+        if (!work_.Pay(count * indexed.base_->Cost())) return nullptr;
         double pairs[2 * kMaxComponents], c[kMaxComponents];
         indexed.base_->DefaultDecode(8, pairs);
         indexed.palette_.resize(count);

@@ -51,7 +51,7 @@ bool DecodeInline(const PdfFile& file, const PdfValue& dict, std::string_view da
 // Undoes TIFF's predictor (2) in a row, each sample the difference to the one of its colour before it.
 // False for a shape no image has: 1 to 32 colours, samples of 1, 2, 4, 8 or 16 bits.
 bool UndoTiffRow(uint8_t* row, size_t size, int colors, int bits);
-// What that costs a byte, in units of PageWork::Decode: samples below a byte are undone one by one.
+// What that costs a byte, in units of PageWork::Pay: samples below a byte are undone one by one.
 constexpr uint64_t TiffUnits(int bits) { return bits < 8 ? 32 / static_cast<uint64_t>(bits) : 2; }
 
 // The decoded operators of forms, glyphs and patterns by PdfFile::ValueHash of their entries, so that

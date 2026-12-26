@@ -94,7 +94,7 @@ public:
     // Reads one function; its index in the parts, or -1.
     int64_t Read(const PdfValue& value, size_t inputs, int depth) {
         const PdfValue& dict = file_.Resolve(value);
-        if (!dict.IsDict() || depth > kMaxDepth || ++read_ > kMaxParts || !work_.Decode(kReadUnits)) return -1;
+        if (!dict.IsDict() || depth > kMaxDepth || ++read_ > kMaxParts || !work_.Pay(kReadUnits)) return -1;
         Part part;
         part.type = static_cast<int>(std::clamp<int64_t>(file_.Get(dict, "FunctionType").Int(-1), -1, 5));
         part.inputs = inputs;
@@ -166,7 +166,7 @@ private:
             return false;
         }
         const size_t depth = static_cast<size_t>(bits);
-        if (data.data.bytes.size() < (count * depth + 7) / 8 || !work_.Decode(4 * count)) return false;
+        if (data.data.bytes.size() < (count * depth + 7) / 8 || !work_.Pay(4 * count)) return false;
         if (decode.size() != part.range.size()) decode = part.range;
         const double most = static_cast<double>((uint64_t(1) << depth) - 1);
         const uint8_t* at = reinterpret_cast<const uint8_t*>(data.data.bytes.data());

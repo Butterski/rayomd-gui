@@ -247,7 +247,7 @@ size_t CcittReader::BytesUsed() const {
 }
 
 bool CcittReader::Pay(uint32_t step) {
-    return step % kSteps != 0 || work_.Decode(kSteps * kCodeUnits);
+    return step % kSteps != 0 || work_.Pay(kSteps * kCodeUnits);
 }
 
 // Fill bits and an end-of-line pattern, when the data stands at one. Zeros up to the data's end are read, and no
@@ -426,7 +426,7 @@ bool CcittReader::Next() {
     lastBroke_ = !good;
     std::fill_n(row_.at.get() + row_.count, kSentinels, columns_);
     rows_++;
-    return work_.Decode(kRowUnits + columns_ / 64 + kCodeUnits * row_.count) || End(false);
+    return work_.Pay(kRowUnits + columns_ / 64 + kCodeUnits * row_.count) || End(false);
 }
 
 void CcittReader::Write(uint8_t* out) const {

@@ -221,7 +221,7 @@ bool InverseRows(Kind kind, const Plane& plane, const Step& step, I8* buf, PageW
     const int32_t dn = static_cast<int32_t>(width - step.lowWidth);
     const uint32_t lowStart = step.xOdd ? 1 : 0;
     for (uint32_t y0 = 0; y0 < step.height; y0 += 8) {
-        if (!work.Decode(kLineUnits * 8 * uint64_t(width))) return false;
+        if (!work.Pay(kLineUnits * 8 * uint64_t(width))) return false;
         const uint32_t rows = std::min<uint32_t>(8, step.height - y0);
         uint32_t i = rows == 8 ? GatherRows(plane, y0, width, buf) : 0;
         for (; i < width; i++) {
@@ -257,7 +257,7 @@ bool InverseColumns(Kind kind, const Plane& plane, const Step& step, I8* buf, Pa
     };
     uint32_t x0 = 0;
     for (; x0 + 16 <= width; x0 += 16) {
-        if (!work.Decode(kLineUnits * 16 * uint64_t(height))) return false;
+        if (!work.Pay(kLineUnits * 16 * uint64_t(height))) return false;
         const auto load = [&](int32_t y) {
             const uint32_t row = static_cast<uint32_t>(y);
             if (row + 16 < height) {
@@ -278,7 +278,7 @@ bool InverseColumns(Kind kind, const Plane& plane, const Step& step, I8* buf, Pa
         }
     }
     for (; x0 < width; x0 += 8) {
-        if (!work.Decode(kLineUnits * 8 * uint64_t(height))) return false;
+        if (!work.Pay(kLineUnits * 8 * uint64_t(height))) return false;
         const size_t bytes = std::min<size_t>(8, width - x0) * kSample;
         const auto load = [&](int32_t y) {
             std::memcpy(lane, plane.At(x0, static_cast<uint32_t>(y)), bytes);

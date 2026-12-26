@@ -53,7 +53,7 @@ void NameMatcher::Offer(std::string_view name, uint16_t glyph) {
     if (name.empty() || name.size() > kMaxName) return;
     for (uint16_t code = first_[Slot(name)]; code != kEnd; code = next_[code]) {
         if (glyphs_[code] != 0 || names_[code].text.size() != name.size()) continue;
-        if (!work_.Decode(kCompareUnits)) {
+        if (!work_.Pay(kCompareUnits)) {
             left_ = 0;
             return;
         }

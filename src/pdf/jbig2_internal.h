@@ -69,7 +69,7 @@ struct Budget {
     PageWork& work;
     uint64_t retained = kMaxRetained;  // bytes left
 
-    bool Spend(uint64_t units) { return work.Decode(units); }
+    bool Spend(uint64_t units) { return work.Pay(units); }
     bool Retain(uint64_t bytes) {
         if (bytes > retained) return false;
         retained -= bytes;

@@ -51,7 +51,7 @@ public:
     uint32_t Rgb(const double* c) const;
     // The /Decode an image has without one: Components() pairs.
     void DefaultDecode(int bits, double* pairs) const;
-    // What an Rgb takes in units of PageWork::Decode.
+    // What an Rgb takes in units of PageWork::Pay.
     uint32_t Cost() const;
 
 private:

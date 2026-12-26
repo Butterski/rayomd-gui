@@ -358,11 +358,11 @@ Result ParseMainHeader(const uint8_t* data, size_t size, Header& h, PageWork& wo
         Segment s{};
         size_t next = 0;
         if (!NextSegment(data, size, pos, marker, s, next)) return Result::Corrupt;
-        if (!work.Decode(kSegmentUnits + s.size)) return Result::Stopped;
+        if (!work.Pay(kSegmentUnits + s.size)) return Result::Stopped;
         Result r = Result::Ok;
         if (first) {
             r = ReadSiz(s, h);
-            if (!work.Decode(h.components.size() * kComponentUnits)) return Result::Stopped;
+            if (!work.Pay(h.components.size() * kComponentUnits)) return Result::Stopped;
             first = false;
         } else if (IsExtensionMarker(marker)) {
             r = Result::Unsupported;
@@ -394,7 +394,7 @@ Result ParseMainHeader(const uint8_t* data, size_t size, Header& h, PageWork& wo
     if (!h.hasCod || !h.hasQcd) return Result::Corrupt;
     h.hasPpm = !packed.Empty();
     for (const Segment& part : packed.Parts()) {
-        if (!work.Decode(1 + part.size)) return Result::Stopped;
+        if (!work.Pay(1 + part.size)) return Result::Stopped;
         h.ppm.insert(h.ppm.end(), part.p, part.p + part.size);
     }
     for (size_t c = 0; c < h.components.size(); c++) {
@@ -431,7 +431,7 @@ Result ScanTileParts(const uint8_t* data, size_t size, Header& h, std::vector<Ti
         size_t end = size;
         if (psot != 0 && psot >= 14 && pos + psot <= size) end = pos + psot;
         if (parts.size() == kMaxTileParts) break;
-        if (!work.Decode(kPartUnits)) return Result::Stopped;
+        if (!work.Pay(kPartUnits)) return Result::Stopped;
         // The tile-part header's segments, up to SOD.
         size_t p = pos + 12;
         part.headerStart = p;
@@ -445,7 +445,7 @@ Result ScanTileParts(const uint8_t* data, size_t size, Header& h, std::vector<Ti
             Segment s{};
             size_t next = 0;
             if (!NextSegment(data, end, p, m, s, next)) break;
-            if (!work.Decode(kSegmentUnits)) return Result::Stopped;
+            if (!work.Pay(kSegmentUnits)) return Result::Stopped;
             const size_t levels = m == kMarkerCod ? 5 : m == kMarkerCoc ? 2 : s.size;
             if (levels < s.size && s.p[levels] <= kMaxLevels) h.tileLevels = std::min<int>(h.tileLevels, s.p[levels]);
             p = next;
@@ -651,7 +651,7 @@ private:
 
 bool TileDecoder::StepOn(uint64_t units) {
     steps_ += units;
-    return steps_ < kStepUnits ? !work_.Stopped() : work_.Decode(std::exchange(steps_, 0));
+    return steps_ < kStepUnits ? !work_.Stopped() : work_.Pay(std::exchange(steps_, 0));
 }
 
 bool TileDecoder::Append(std::vector<uint8_t>& to, const uint8_t* from, size_t count) {
@@ -1396,7 +1396,7 @@ Result TileDecoder::Transform(TileSink& sink) {
         constexpr size_t kPart = size_t(1) << 15;  // a multiple of 8, InverseRct's step
         for (size_t at = 0; at < count; at += kPart) {
             const size_t part = std::min(kPart, count - at);
-            if (!work_.Decode(2 * part)) return Result::Stopped;
+            if (!work_.Pay(2 * part)) return Result::Stopped;
             if (comps_[0].style.reversible) {
                 InverseRct(ints_[0].Data() + at, ints_[1].Data() + at, ints_[2].Data() + at, part);
             } else

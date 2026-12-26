@@ -36,7 +36,7 @@ constexpr int kMaxScans = 1000;
 constexpr int kMaxPasses = 32;
 constexpr int kLookupBits = 9;
 constexpr int kJoinedBits = 10;
-// What decoding costs in units of PageWork::Decode: a block of a sequential scan with its transform, a
+// What decoding costs in units of PageWork::Pay: a block of a sequential scan with its transform, a
 // block of a progressive scan beside a unit for each coefficient it visits, the transform alone.
 constexpr uint64_t kBlockUnits = 300;
 constexpr uint64_t kScanBlockUnits = 16;
@@ -292,7 +292,7 @@ private:
     enum class Model { Gray, YCbCr, Rgb, Cmyk, Ycck };
 
     bool Read(Until until);
-    bool Pay(uint64_t units) { return work_.Decode(units) || Fail("budget"); }
+    bool Pay(uint64_t units) { return work_.Pay(units) || Fail("budget"); }
     bool NextMarker(int& marker);
     bool Segment(const uint8_t*& segment, size_t& length);
     bool ReadFrame(int marker, const uint8_t* s, size_t n);
