@@ -2,6 +2,7 @@
 list(APPEND RGUI_TEST_SOURCES
     headless_platform.cpp
     test_app_docx.cpp
+    test_app_emoji.cpp
     test_app_latency.cpp
     test_app_safefile.cpp
     test_app_model.cpp

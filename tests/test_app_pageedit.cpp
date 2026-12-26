@@ -2,10 +2,12 @@
 // Editing on the DOCX page (app/pageeditor.h): keys on the page against the Markdown they make and what
 // the page then shows, built by the engine and read back as the preview does.
 #include "app_harness.h"
+#include "emoji_font.h"
 #include "runner.h"
 
 #include "app/flowbuild.h"
 #include "app/pageeditor.h"
+#include "text/emoji.h"
 #include "ui/texteditor.h"
 
 #include <cstdio>
@@ -25,7 +27,10 @@ using rgui::doc::TextPosition;
 // An editor with its page, built again after every step as the preview would.
 class Rig {
 public:
-    explicit Rig(std::string_view markdown, bool obsidian = false) : page(editor), builder_(rgui::test::DocFonts()) {
+    // With `emoji`, whose switch is on, emoji are pictures in the editor and on the page.
+    explicit Rig(std::string_view markdown, bool obsidian = false, rgui::doc::FontLibrary* emoji = nullptr)
+        : page(editor), builder_(emoji ? *emoji : rgui::test::DocFonts()) {
+        editor.SetEmoji(emoji != nullptr);
         if (obsidian) options_.dialect = TinyPdf::MarkdownDialect::Obsidian;
         page.SetObsidian(obsidian);
         // "|" is where the caret starts, "^" where the selection does.
@@ -78,6 +83,12 @@ public:
             i += length;
             Build();
         }
+        return *this;
+    }
+    // All at once, as a list of emoji gives it.
+    Rig& TypeWhole(std::string_view text) {
+        page.Type(text);
+        Build();
         return *this;
     }
     // Several characters before the next build comes.
@@ -382,6 +393,28 @@ RGUI_TEST("app.pageedit.moving") {
 // Random keys on documents of every kind of block. What a key did to the page is held against the page before
 // it: a letter typed shows where the caret was and changes nothing else, Backspace takes the character before the
 // caret, a style changes no text; undoing everything gives the document back.
+// Emoji shown as pictures: a step of the caret each, whatever they are made of, and typed and erased whole.
+RGUI_TEST("app.pageedit.emoji") {
+    const rgui::test::UseEmojiFont font(rgui::test::UseEmojiFont::Kind::Layers);
+    rgui::text::FontIndex index;
+    rgui::doc::FontLibrary fonts(index);
+    fonts.SetEmoji(true);
+    for (const std::string emoji : rgui::test::kAllEmoji) {
+        if (emoji == rgui::test::kLacking) continue;
+        const auto rig = [&](const std::string& markdown) { return Rig(markdown, false, &fonts); };
+        CHECK_EQ(rig("a\x01 b").TypeWhole(emoji).Markdown(), "a" + emoji + " b");
+        CHECK_EQ(rig("a" + emoji + "\x01" + emoji).Press(Key::Backspace).Page(), "a|" + emoji);
+        CHECK_EQ(rig("a\x01" + emoji + "b").Press(Key::Delete).Page(), "a|b");
+        CHECK_EQ(rig("a" + emoji + emoji + "\x01" + "b").Press(Key::Left).Page(), "a" + emoji + "|" + emoji + "b");
+        CHECK_EQ(rig("a\x01" + emoji + emoji).Press(Key::Right).Page(), "a" + emoji + "|" + emoji);
+        CHECK_EQ(rig("**a\x01" + emoji + "** b").Press(Key::Right, kShift).Page(), "a[" + emoji + "] b");
+        Rig copied = rig("a\x01" + emoji + "b");
+        copied.Press(Key::Right, kShift).Press(Key::X, kCtrl);
+        CHECK_EQ(copied.clipboard, emoji);
+        CHECK_EQ(copied.Page(), "a|b");
+    }
+}
+
 RGUI_TEST("app.pageedit.random") {
     static const char* const kDocuments[] = {
         "Plain text of one paragraph.",
@@ -396,12 +429,18 @@ RGUI_TEST("app.pageedit.random") {
     const char* env = std::getenv("RGUI_PAGEEDIT_SEEDS");
     const unsigned seeds = env ? static_cast<unsigned>(std::atoi(env)) : 300;
     const char* only = std::getenv("RGUI_PAGEEDIT_SEED");
+    const rgui::test::UseEmojiFont font(rgui::test::UseEmojiFont::Kind::Layers);
+    rgui::text::FontIndex index;
+    rgui::doc::FontLibrary fonts(index);
+    fonts.SetEmoji(true);
     int failures = 0;
     for (unsigned seed = only ? static_cast<unsigned>(std::atoi(only)) : 0; seed < (only ? static_cast<unsigned>(std::atoi(only)) + 1 : seeds) && failures < 10; seed++) {
         std::mt19937 rng(seed);
         const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
         const std::string start = kDocuments[seed % std::size(kDocuments)], rule = std::to_string(static_cast<int>(rgui::doc::Role::Rule)) + ".";
-        Rig rig(start, seed % 5 == 4);
+        // Each sixth with emoji shown as pictures.
+        const bool emoji = seed % 6 == 5;
+        Rig rig(start, seed % 5 == 4, emoji ? &fonts : nullptr);
         std::string log;
         const auto fail = [&](const char* what, const Rig::Model& before, const std::string& markdown) {
             failures++;
@@ -432,9 +471,11 @@ RGUI_TEST("app.pageedit.random") {
             if (only) std::printf("%s\n[[%s]] caret %zu\n", log.c_str(), markdown.c_str(), rig.editor.Caret());
             const size_t what = pick(100);
             if (what < 45) {
-                const std::string typed = kTyped[pick(std::size(kTyped))];
+                const bool picture = emoji && pick(3) == 0;
+                const std::string typed = picture ? rgui::test::kAllEmoji[pick(std::size(rgui::test::kAllEmoji))] : kTyped[pick(std::size(kTyped))];
                 log += " '" + typed + "'";
-                rig.Type(typed);
+                if (picture) rig.TypeWhole(typed);
+                else rig.Type(typed);
                 const Rig::Model after = rig.Read();
                 if (!before.caret || before.selected) continue;
                 // Beside a rule a paragraph starts.
@@ -484,6 +525,8 @@ RGUI_TEST("app.pageedit.random") {
                     std::string& text = wanted[before.paragraph];
                     size_t from = before.at - 1;
                     while (from > 0 && (static_cast<unsigned char>(text[from]) & 0xC0) == 0x80) from--;
+                    size_t begin = 0, end = 0;
+                    if (emoji && rgui::text::EmojiAround(text, from, begin, end)) from = begin;
                     text.erase(from, before.at - from);
                     bool same = after.texts.size() == wanted.size();
                     for (size_t i = 0; same && i < wanted.size(); i++) same = collapsed(after.texts[i]) == collapsed(wanted[i]);

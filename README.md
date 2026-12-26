@@ -200,6 +200,12 @@ fence typed at the top of a document recolours the lines below it a slice of abo
 frame, plain until their colours are known. *Syntax colors*, in the options' Interface section,
 turns them off.
 
+*Color emoji*, in the same section and off by default, shows emoji in the colours of the system's
+emoji font: in the editor, on the EPUB and Word pages and in the app's labels. A sequence, as a
+family, a skin tone, a flag or a keycap, is one picture there and one step of the caret. The text
+is not changed, and neither is an export: a PDF has its own *Color emoji*. It needs a font such as
+Noto Color Emoji (Windows has Segoe UI Emoji); without one the status line says so, and emoji stay text.
+
 Typing helps with the Markdown. Enter continues a list or a quote (`- `, `1. ` counting up,
 `- [ ] `, `> `, at the same indentation) and Enter on an empty item ends it; Tab and Shift+Tab
 indent and outdent a list item. `Ctrl+I`, or the footer's insert button, opens a list at the caret:
@@ -371,6 +377,7 @@ on GitHub's runners (the CI runs of 2026-10-19 and 2026-10-20).
 | The same while an EPUB / a Word document scrolls (2026-12-21) | 2.3 / 3.1 ms, 2.2 / 2.8 ms (the PDF in that run: 2.1 / 3.1) |
 | Syntax colours of a 10 MiB document (363,111 lines): its first scan, or after a fence typed at its top | 85 frames of at most 0.18 ms, 15 ms in all |
 | Syntax colours' memory and size | 2 bytes a line (0.8 MiB for 10 MiB) and the lines in view; 48 KB of program |
+| 2,021 emoji in colour, none shown before, in one 1920×1080 window: until all are drawn; a frame meanwhile, median / largest (2026-12-26, a font of pictures, of layers, of paint graphs) | 210, 66, 145 ms; 0.5 / 0.9 ms |
 | Frames on Windows runners | one at each refresh of their 64 Hz display (15.6 ms apart) |
 | Page 1 of `tester.md` at 1,200 px, first time / with warm caches | 6.5 / 1.1 ms |
 | A 210 × 5080 mm page at 1,200 px (29,042 rows, 15 strips), its first strip / an A4 page whole, new preview thread / all 15 strips | 3.0 / 1.3 / 38 ms |
@@ -383,8 +390,8 @@ animated scrolling used to wait on a 16 ms timer, which the system clock's 15.6 
 into 31 ms; frames now come at each refresh of the display. A keystroke is quicker with syntax
 colours than without them in 1.3.4: each colour's glyphs cover only their own tiles of the
 compositor, where a row's text used to span the pane. The tests `bench.preview_latency`,
-`bench.flow_latency` (EPUB and DOCX), `bench.typing`, `bench.scroll` and `bench.highlight` print these numbers (`RGUI_SYNTAX_COLORS=0`
-runs the first three without syntax colours), `pdf.golden` and `pdf.preview_strips` the page
+`bench.flow_latency` (EPUB and DOCX), `bench.typing`, `bench.scroll`, `bench.highlight` and `bench.emoji` print these numbers (`RGUI_SYNTAX_COLORS=0`
+runs the first three without syntax colours; `RAYOMD_EMOJI_FONT` names the last one's font), `pdf.golden` and `pdf.preview_strips` the page
 renders', `win32.frame_pacer` the Windows frame rate; `--snapshot` prints the startup ones.
 
 ## Boundaries

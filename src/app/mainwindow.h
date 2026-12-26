@@ -62,6 +62,7 @@
 #include "app/platform.h"
 #include "app/previewpages.h"
 #include "app/sourcemap.h"
+#include "ui/emojipictures.h"
 #include "ui/texteditor.h"
 #include "ui/ui.h"
 
@@ -120,8 +121,8 @@ public:
     MainWindow(const MainWindow&) = delete;
     MainWindow& operator=(const MainWindow&) = delete;
 
-    // The `ui.` (theme, editorZoom, previewZoom, splitRatio, optionsVisible, syncScroll,
-    // lastDirectory) and `export.` settings.
+    // The `ui.` (theme, editorZoom, previewZoom, splitRatio, optionsVisible, syncScroll, syntaxColors,
+    // colorEmoji, lastDirectory) and `export.` settings.
     void LoadSettings(const ui::SettingsFile& file);
     void StoreSettings(ui::SettingsFile& file) const;
 
@@ -153,6 +154,9 @@ public:
     // `ui.syncScroll`: scrolling one pane scrolls the other to the same place. Turning it on
     // brings the preview to the editor.
     void SetSyncScroll(bool on);
+    // `ui.colorEmoji`: emoji in the app's own text (the editor, EPUB and DOCX pages, labels) as pictures from
+    // the system's emoji font. Without such a font they stay text, and the status says what to install.
+    void SetColorEmoji(bool on);
     // `[[` completes the document's headings: on with the Obsidian dialect (`export.dialect`),
     // which the settings and the options panel set through it.
     void SetWikiLinks(bool on);
@@ -164,8 +168,8 @@ public:
     std::string ShownStatus(StatusKind* kind = nullptr) const;
     std::string Title() const;
     // The preview shows pages of the newest build, no build is pending, no file is opening, and
-    // every visible page shows its current image (snapshot mode's condition).
-    bool PreviewSettled() const { return settled_; }
+    // every visible page shows its current image, every emoji its picture (snapshot mode's condition).
+    bool PreviewSettled() const { return settled_ && (!emoji_ || emoji_->Settled()); }
     // A file is being opened.
     bool Loading() const { return loading_; }
     // Reloads started: the document's file changed on disk while it was unmodified.
@@ -189,6 +193,8 @@ public:
     // the gap after a page counting as its bottom; 0 without pages.
     double PageOfPreviewY(float y) const;
     bool SyncScroll() const { return syncScroll_; }
+    // Whether emoji are pictures now: SetColorEmoji, and a font for them.
+    bool ColorEmoji() const { return emoji_ != nullptr; }
     // The shown preview's source map (empty before the first preview and for fake builds).
     const SourceMap& Sources() const { return sourceMap_; }
     int RequestedGeneration() const { return requestedGeneration_; }
@@ -249,6 +255,10 @@ private:
         double line;   // the fractional line to show and put the caret on
         float viewY;   // at this y of the editor pane
     };
+
+    // Emoji in colour, or not, from this frame on, as the switch and the system's fonts say.
+    void TakeEmoji(ui::Context& ctx);
+    void SayEmojiMissing();
 
     // Frame parts.
     void ResizeEdges(ui::Context& ctx);
@@ -353,6 +363,7 @@ private:
     float splitRatio_ = 0.5f;
     bool optionsVisible_ = false;
     bool syncScroll_ = true;
+    bool colorEmoji_ = false;       // in the app's own text; the export has its own (ExportSettings::colorEmoji)
     std::string lastDirectory_;
     bool omarchy_ = false;
     std::vector<std::string> themeItems_;
@@ -443,6 +454,9 @@ private:
     double flashUntil_ = 0;
     float previewContent_ = 0;                    // the last PreviewPane's content height and view
     float previewView_ = 0;
+
+    std::unique_ptr<ui::EmojiPictures> emoji_;    // while colorEmoji_ is on and there is a font for them
+    bool emojiMissing_ = false;                   // the system has none; asked once a process
 
     bool focusEditor_ = true;
     bool dirty_ = false;

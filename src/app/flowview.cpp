@@ -224,7 +224,7 @@ void FlowView::DrawPage(ui::Context& ctx, int index, ui::RectF rect) {
     const gfx::RectI device = ctx.ToDevice(rect);
     const float scale = static_cast<float>(device.Width()) / page.width;
     const float x = static_cast<float>(device.x0), y = static_cast<float>(device.y0);
-    app::FlowPainter painter(ctx.List(), *layout_, pictures_, scale);
+    app::FlowPainter painter(ctx.List(), *layout_, pictures_, ctx.Emoji(), scale);
     doc::TextPosition begin, end;
     const bool mine = page_.Map() && &page_.Map()->Of() == layout_.get();
     const ui::DerivedColors& colors = ctx.GetTokens().colors;
@@ -267,7 +267,7 @@ void FlowView::DrawPage(ui::Context& ctx, int index, ui::RectF rect) {
         if (band == doc::kNone) return;
         const doc::Layout& laid = Band(band, width, page.number, pages);
         const float top = foot ? page.height - section.footerAt - HeightOf(*laid.parts[0]) : section.headerAt;
-        app::FlowPainter(ctx.List(), laid, pictures_, scale).Band(x + page.left * scale, y + top * scale);
+        app::FlowPainter(ctx.List(), laid, pictures_, ctx.Emoji(), scale).Band(x + page.left * scale, y + top * scale);
     };
     draw(header, false);
     draw(footer, true);

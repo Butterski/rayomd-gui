@@ -229,6 +229,7 @@ void MainWindow::LoadSettings(const ui::SettingsFile& file) {
     optionsVisible_ = file.GetBool("ui.optionsVisible", false);
     syncScroll_ = file.GetBool("ui.syncScroll", true);
     editor_.SetSyntaxColors(file.GetBool("ui.syntaxColors", true));
+    colorEmoji_ = file.GetBool("ui.colorEmoji", false);
     lastDirectory_ = file.GetString("ui.lastDirectory");
     export_.Load(file);
     popup_.SetWikiLinks(export_.dialect == ExportSettings::kObsidian);
@@ -245,6 +246,7 @@ void MainWindow::StoreSettings(ui::SettingsFile& file) const {
     file.SetBool("ui.optionsVisible", optionsVisible_);
     file.SetBool("ui.syncScroll", syncScroll_);
     file.SetBool("ui.syntaxColors", editor_.SyntaxColors());
+    file.SetBool("ui.colorEmoji", colorEmoji_);
     if (lastDirectory_.empty() || !file.SetString("ui.lastDirectory", lastDirectory_)) file.Erase("ui.lastDirectory");
     export_.Store(file);
 }
@@ -274,6 +276,13 @@ void MainWindow::SetSyncScroll(bool on) {
         leader_ = ScrollLeader::Editor;
         syncPreviewNow_ = true;
     }
+    hooks_.settingsChanged();
+    Dirty();
+}
+
+void MainWindow::SetColorEmoji(bool on) {
+    colorEmoji_ = on;
+    if (on && emojiMissing_) SayEmojiMissing();
     hooks_.settingsChanged();
     Dirty();
 }
@@ -323,9 +332,38 @@ std::string MainWindow::Title() const {
 
 // ---- The frame ----
 
+void MainWindow::TakeEmoji(ui::Context& ctx) {
+    const bool on = colorEmoji_ && !emojiMissing_;
+    if (on != (emoji_ != nullptr)) {
+        emoji_.reset();
+        if (on) {
+            emoji_ = std::make_unique<ui::EmojiPictures>(
+                [this](std::function<void()> task) { platform_.PostToUi(std::move(task)); },
+                [this] {
+                    if (hooks_.requestFrame) hooks_.requestFrame();
+                },
+                [this] {
+                    emojiMissing_ = true;
+                    SayEmojiMissing();
+                    if (hooks_.requestFrame) hooks_.requestFrame();
+                });
+        }
+        editor_.SetEmoji(on);
+        fonts_->SetEmoji(on);
+        if (export_.format != ExportSettings::kPdf) MarkPreviewDirty();
+    }
+    ctx.SetEmoji(emoji_.get());
+    if (emoji_) emoji_->BeginFrame();
+}
+
+void MainWindow::SayEmojiMissing() {
+    SetStatus("No color emoji font (install Noto Color Emoji)", StatusKind::Warning);
+}
+
 void MainWindow::Frame(ui::Context& ctx) {
     dirty_ = false;
     inFrame_ = true;
+    TakeEmoji(ctx);
     RectF win = ctx.WindowRect();
     // Back in the window: the files the preview shows may have changed meanwhile.
     if (ctx.WindowFocused() != windowFocused_) {
@@ -412,6 +450,7 @@ void MainWindow::Frame(ui::Context& ctx) {
         (pageFocused_ ? flow_->Page().GhostOf().at : doc::kNoSource) != ghost_.at) {
         previewDirty_ = true;
     }
+    if (emoji_) emoji_->EndFrame();
     // This frame's edits are all in: build them.
     MaybeStartPreview();
     if (dirty_) ctx.RequestAnimation();
@@ -739,6 +778,13 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
         editor_.SetSyntaxColors(syntax);
         hooks_.settingsChanged();
         Dirty();
+    }
+    {
+        const char* const label = "Color emoji##interface";
+        const RectF r = row();
+        bool emoji = colorEmoji_;
+        if (ui::Checkbox(ctx, label, emoji, r)) SetColorEmoji(emoji);
+        ui::Tooltip(ctx, ctx.MakeId(label), r, kEmojiTooltip);
     }
 
     height = column.y - top;
