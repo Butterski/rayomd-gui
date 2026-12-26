@@ -155,6 +155,7 @@ public:
         ClampEdit(e_, text_);
         std::string pasted;
         if (ctx_.TakeClipboard(id_, pasted) && !readOnly_) Insert(pasted, false);
+        LeaveEmoji();
         const auto& events = ctx_.Events();
         for (size_t i = 0; i < events.size(); i++) {
             if (ctx_.IsConsumed(i)) continue;
@@ -169,11 +170,18 @@ public:
             } else if (ev.type == InputEvent::Type::KeyDown) {
                 if (other(ev) || Key(ev)) ctx_.ConsumeEvent(i);
             }
+            LeaveEmoji();
         }
         return changed_;
     }
 
 private:
+    // What was typed or taken out may have joined the characters around it.
+    void LeaveEmoji() {
+        e_.caret = OutOfEmoji(ctx_, text_, e_.caret, true);
+        e_.anchor = OutOfEmoji(ctx_, text_, e_.anchor, true);
+    }
+
     void Snapshot(bool typing) {
         if (!(typing && e_.lastTyping)) {
             e_.undo = text_;
@@ -203,7 +211,7 @@ private:
         Snapshot(typing);
         if (HasSelection(e_)) Erase(SelStart(e_), SelEnd(e_));
         text_.insert(e_.caret, clean);
-        e_.caret = OutOfEmoji(ctx_, text_, e_.caret + clean.size(), true);
+        e_.caret += clean.size();
         e_.anchor = e_.caret;
         changed_ = true;
     }

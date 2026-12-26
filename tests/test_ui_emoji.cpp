@@ -12,13 +12,17 @@
 #include "ui/theme.h"
 #include "ui/tokens.h"
 #include "ui/ui.h"
+#include "ui/widgets.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <random>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 using namespace rgui;
@@ -60,6 +64,64 @@ bool Whole(const ui::TextEditor& editor) {
     }
     return rows == wrap.RowCount() && !inside[editor.Caret()] && !inside[editor.Anchor()];
 }
+
+// A Context that draws emoji of the font made here among letters of DejaVu Sans Mono, 800 x 600.
+struct Stage {
+    text::FontIndex index;
+    text::FontSet fonts;
+    const UseEmojiFont font{UseEmojiFont::Kind::Layers};
+    test::HeadlessPlatform platform;
+    ui::EmojiPictures pictures{[this](std::function<void()> task) { platform.PostToUi(std::move(task)); }, [] {}, [] { CHECK(false); }};
+    const ui::Tokens tokens = ui::BuildTokens(ui::BundledPalette(*ui::FindBundledTheme("tokyo-night")), ui::TokenSources{});
+    ui::Context ctx;
+    double now = 1000;
+    ui::FrameOutput out;
+
+    Stage() {
+        index.SetDirectories({"/usr/share/fonts"});
+        ctx.SetTokens(&tokens);
+        ctx.SetEmoji(&pictures);
+    }
+    bool Ready(const char* test) {
+        if (fonts.Load(index, {"DejaVu Sans Mono"}, {"DejaVu Sans"})) {
+            ctx.SetFonts(&fonts);
+            return true;
+        }
+        std::printf("skip %s: DejaVu Sans Mono not installed\n", test);
+        return false;
+    }
+    // A frame of what `draw` draws; whether all its pictures are there.
+    template <class Draw>
+    bool Frame(Draw&& draw) {
+        pictures.BeginFrame();
+        ctx.BeginFrame(800, 600, 1.0, now += 16);
+        draw();
+        out = ctx.EndFrame();
+        pictures.EndFrame();
+        return pictures.Settled();
+    }
+    template <class Draw>
+    void Settle(Draw&& draw) {
+        CHECK(platform.PumpUntil([&] { return Frame(draw); }, 10000));
+    }
+    std::vector<gfx::RectF> Images() const {
+        std::vector<gfx::RectF> images;
+        for (const ui::Command& c : out.displayList->Commands()) {
+            if (c.type == ui::CommandType::Image) images.push_back(c.rect);
+        }
+        return images;
+    }
+    // Glyphs of a colour with their pen at `x`.
+    int Letters(float x, uint32_t color) const {
+        int letters = 0;
+        for (const ui::Command& c : out.displayList->Commands()) {
+            if (c.type != ui::CommandType::Glyphs || c.color != color) continue;
+            const ui::GlyphInstance* const glyphs = out.displayList->GlyphArena().data() + c.glyphBegin;
+            for (uint32_t i = 0; i < c.glyphCount; i++) letters += std::abs(glyphs[i].x - x) < 0.01f;
+        }
+        return letters;
+    }
+};
 
 } // namespace
 
@@ -118,6 +180,16 @@ RGUI_TEST("ui.emoji_columns") {
             CHECK_EQ(editor.Caret(), at);
         }
     }
+    // The column the arrows keep is not that of before the switch.
+    editor.SetEmoji(false);
+    editor.SetText(std::string("0123456\nx") + test::kWarning + "\n0123456");
+    editor.Select(9 + std::string_view(test::kWarning).size(), 9 + std::string_view(test::kWarning).size());
+    editor.HandleKey(Key::Up, 0, nullptr);
+    editor.HandleKey(Key::Down, 0, nullptr);
+    CHECK_EQ(editor.CaretColumn(), 2);
+    editor.SetEmoji(true);
+    editor.HandleKey(Key::Up, 0, nullptr);
+    CHECK_EQ(editor.Caret(), size_t(3));
 }
 
 // The switch turned with the caret at each character of an emoji, and with a selection that ends there.
@@ -153,53 +225,66 @@ RGUI_TEST("ui.emoji_switched") {
 
 // What a frame has: a picture within its two cells, the selection behind both, and the letter after them.
 RGUI_TEST("ui.emoji_drawn") {
-    text::FontIndex index;
-    index.SetDirectories({"/usr/share/fonts"});
-    text::FontSet fonts;
-    if (!fonts.Load(index, {"DejaVu Sans Mono"}, {"DejaVu Sans"})) {
-        std::printf("skip ui.emoji_drawn: DejaVu Sans Mono not installed\n");
-        return;
-    }
-    const UseEmojiFont font(UseEmojiFont::Kind::Layers);
-    test::HeadlessPlatform platform;
-    ui::EmojiPictures pictures([&](std::function<void()> task) { platform.PostToUi(std::move(task)); }, [] {}, [] { CHECK(false); });
-    const ui::Tokens tokens = ui::BuildTokens(ui::BundledPalette(*ui::FindBundledTheme("tokyo-night")), ui::TokenSources{});
-    ui::Context ctx;
-    ctx.SetFonts(&fonts);
-    ctx.SetTokens(&tokens);
-    ctx.SetEmoji(&pictures);
+    Stage stage;
+    if (!stage.Ready("ui.emoji_drawn")) return;
     ui::TextEditor editor;
     editor.SetEmoji(true);
-    double now = 1000;
-    const ui::DisplayList* list = nullptr;
-    const auto frame = [&] {
-        pictures.BeginFrame();
-        ctx.BeginFrame(800, 600, 1.0, now += 16);
-        editor.Frame(ctx, {0, 0, 800, 600});
-        list = ctx.EndFrame().displayList;
-        pictures.EndFrame();
-        return pictures.Settled();
-    };
+    const uint32_t ink = stage.tokens.colors.text.Premultiplied(), selection = stage.tokens.colors.selection.Premultiplied();
+    const auto draw = [&] { editor.Frame(stage.ctx, {0, 0, 800, 600}); };
     for (const std::string_view emoji : kE) {
         editor.SetText("a" + std::string(emoji) + "b");
         editor.Select(1, 1 + emoji.size());
-        CHECK(platform.PumpUntil(frame, 10000));
+        stage.Settle(draw);
         const float column = editor.ColumnWidth(), left = 24 + column, right = left + 2 * column;
-        int images = 0, behind = 0, letters = 0;
-        for (const ui::Command& c : list->Commands()) {
-            if (c.type == ui::CommandType::Image) {
-                images++;
-                CHECK(c.rect.x >= left - 1 && c.rect.Right() <= right + 1 && c.rect.w > column);
-            } else if (c.type == ui::CommandType::Rect && c.color == tokens.colors.selection.Premultiplied()) {
-                behind++;
-                CHECK_NEAR(c.rect.x, left, 1.0);
-                CHECK_NEAR(c.rect.Right(), right, 1.0);
-            } else if (c.type == ui::CommandType::Glyphs && c.color == tokens.colors.text.Premultiplied()) {
-                const ui::GlyphInstance* const glyphs = list->GlyphArena().data() + c.glyphBegin;
-                for (uint32_t i = 0; i < c.glyphCount; i++) letters += std::abs(glyphs[i].x - right) < 0.01f;
-            }
+        const std::vector<gfx::RectF> images = stage.Images();
+        CHECK_EQ(images.size(), size_t(1));
+        for (const gfx::RectF& image : images) CHECK(image.x >= left - 1 && image.Right() <= right + 1 && image.w > column);
+        CHECK_EQ(stage.Letters(right, ink), 1);
+        int behind = 0;
+        for (const ui::Command& c : stage.out.displayList->Commands()) {
+            if (c.type != ui::CommandType::Rect || c.color != selection) continue;
+            behind++;
+            CHECK_NEAR(c.rect.x, left, 1.0);
+            CHECK_NEAR(c.rect.Right(), right, 1.0);
         }
-        CHECK(images == 1 && behind == 1 && letters == 1);
+        CHECK_EQ(behind, 1);
+    }
+}
+
+// The input method's text, not in the document yet, has emoji as the document will have them.
+RGUI_TEST("ui.emoji_preedit") {
+    Stage stage;
+    if (!stage.Ready("ui.emoji_preedit")) return;
+    ui::TextEditor editor;
+    editor.SetEmoji(true);
+    const uint32_t ink = stage.tokens.colors.text.Premultiplied();
+    const auto draw = [&] {
+        editor.Frame(stage.ctx, {0, 0, 800, 600});
+        stage.ctx.SetFocus(editor.WidgetId());
+    };
+    for (const std::string_view emoji : kE) {
+        editor.SetText("ab");
+        editor.Select(1, 1);
+        stage.Frame(draw);
+        InputEvent event;
+        event.type = InputEvent::Type::Preedit;
+        event.text = "x" + std::string(emoji) + "y";
+        event.preeditCursor = static_cast<int>(1 + emoji.size());
+        stage.ctx.AddEvent(event, stage.now);
+        stage.Settle(draw);
+        const float column = editor.ColumnWidth();
+        const auto at = [&](int col) { return 24 + static_cast<float>(col) * column; };
+        const std::vector<gfx::RectF> images = stage.Images();
+        CHECK_EQ(images.size(), size_t(1));
+        for (const gfx::RectF& image : images) CHECK(image.x >= at(2) - 1 && image.Right() <= at(4) + 1);
+        // a, x, the emoji, y, b; the input method's caret is behind the emoji.
+        CHECK(stage.Letters(at(1), ink) == 1 && stage.Letters(at(4), ink) == 1 && stage.Letters(at(5), ink) == 1);
+        int carets = 0;
+        for (const ui::Command& c : stage.out.displayList->Commands()) {
+            carets += c.type == ui::CommandType::Rect && c.color == stage.tokens.colors.caret.Premultiplied() && c.rect.w == 1 && std::abs(c.rect.x - at(4)) <= 1;
+        }
+        CHECK_EQ(carets, 1);
+        CHECK_EQ(editor.CopyText(), std::string("ab"));
     }
 }
 
@@ -247,6 +332,11 @@ RGUI_TEST("ui.emoji_caret") {
         editor.HandleKey(Key::Left, kModCtrl, nullptr);
         CHECK(editor.Caret() == 0);
     }
+    // A double click takes the whole keycap, whose first character is no letter.
+    editor.SetText("a #\xEF\xB8\x8F\xE2\x83\xA3 b");
+    editor.PointerDown(24 + 22, 20, 2, false);
+    editor.PointerUp();
+    CHECK_EQ(editor.SelectedText(), std::string("#\xEF\xB8\x8F\xE2\x83\xA3"));
     // Typed one after the other, a sequence closes around the caret; a joiner put between two makes them one.
     editor.SetText("");
     editor.HandleText("\xF0\x9F\x91\xA9");
@@ -263,6 +353,28 @@ RGUI_TEST("ui.emoji_caret") {
     CHECK_EQ(editor.CaretColumn(), 4);
     editor.HandleKey(Key::Left, 0, nullptr);
     CHECK_EQ(editor.Caret(), size_t(7));
+}
+
+// Undo and Redo set places from before the switch, and those of a caller: they go out of an emoji too.
+RGUI_TEST("ui.emoji_undo") {
+    const std::string text = std::string("a") + test::kCoder + "b";
+    ui::TextEditor editor;
+    Grid(editor, 20);
+    editor.SetText(text);
+    editor.Select(5, 5);                    // between the woman and the joiner
+    editor.HandleText("x");
+    editor.SetEmoji(true);
+    editor.Undo();
+    CHECK(Whole(editor));
+    editor.HandleKey(Key::Backspace, 0, nullptr);
+    CHECK_EQ(editor.CopyText(), std::string("ab"));
+
+    editor.SetText("a");
+    editor.ReplaceAll({{1, 0, std::string(test::kCoder) + "b"}}, 5, 5);
+    editor.Undo();
+    editor.Redo();
+    CHECK_EQ(editor.CopyText(), text);
+    CHECK(Whole(editor));
 }
 
 // Random edits with the parts of emoji among them: rows as a full wrap has them, however an edit joins and parts emoji.
@@ -285,12 +397,22 @@ RGUI_TEST("ui.emoji_random_edits") {
             size_t from = a;
             while (from > 0 && from < size && (static_cast<unsigned char>(editor.Buffer().At(from)) & 0xC0) == 0x80) from--;
             editor.Select(from, from);
-            switch (rng() % 6) {
+            const std::string_view piece = pieces[rng() % 20];
+            switch (rng() % 9) {
             case 0: editor.HandleKey(Key::Backspace, 0, nullptr); break;
             case 1: editor.HandleKey(Key::Delete, 0, nullptr); break;
             case 2: editor.Undo(); break;
-            case 3: editor.HandleKey(Key::Left, kModShift, nullptr); editor.PasteText(pieces[rng() % 20]); break;
-            default: editor.HandleText(pieces[rng() % 20]); break;
+            case 3: editor.Redo(); break;
+            case 4: editor.HandleKey(Key::Left, kModShift, nullptr); editor.PasteText(piece); break;
+            case 5: editor.ReplaceAll({{from, 0, std::string(piece)}}, from, from); break;
+            case 6:
+                // An edit with the switch off, at a place that is none with it on.
+                editor.SetEmoji(false);
+                editor.Select(from, from);
+                editor.HandleText(piece);
+                editor.SetEmoji(true);
+                break;
+            default: editor.HandleText(piece); break;
             }
             while (editor.SettleWrap(rng() % 256)) {}
             ok = Whole(editor);
@@ -371,4 +493,95 @@ RGUI_TEST("ui.emoji_pictures_no_font") {
         pictures.BeginFrame();
     }
     platform.Pump();   // tasks of one that is gone do nothing
+}
+
+// A frame that no longer shows an emoji does not have it drawn.
+RGUI_TEST("ui.emoji_pictures_scrolled_by") {
+    const UseEmojiFont font(UseEmojiFont::Kind::Layers);
+    test::HeadlessPlatform platform;
+    // The thread that draws is held when it tells of its first picture.
+    std::atomic<bool> told{false}, held{true};
+    ui::EmojiPictures pictures(
+        [&](std::function<void()> task) {
+            told = true;
+            while (held) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            platform.PostToUi(std::move(task));
+        },
+        [] {}, [] { CHECK(false); });
+    ui::DisplayList list;
+    const auto frame = [&](int first, int last) {
+        pictures.BeginFrame();
+        list.Reset(400, 400, 1.0);
+        for (int size = first; size < last; size++) pictures.Draw(list, test::kRocket, 0, 200, static_cast<float>(size), 0, 0xFF000000u);
+        pictures.EndFrame();
+        return pictures.Settled();
+    };
+    frame(20, 60);
+    CHECK(platform.PumpUntil([&] { return told.load(); }, 10000));
+    frame(100, 101);
+    held = false;
+    CHECK(platform.PumpUntil([&] { return frame(100, 101); }, 10000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));   // time for others, were there any
+    frame(20, 60);
+    CHECK_EQ(list.Commands().size(), size_t(1));
+}
+
+// Labels and fields: an emoji is two letters wide, one step of the caret, and whole where text wraps.
+RGUI_TEST("ui.emoji_field") {
+    Stage stage;
+    if (!stage.Ready("ui.emoji_field")) return;
+    ui::Context& ctx = stage.ctx;
+    const float letter = ctx.TextWidth("M", 14);
+    for (const std::string_view emoji : kE) {
+        CHECK_NEAR(ctx.TextWidth(emoji, 14), 2 * letter, 0.01);
+        const std::string three = std::string(emoji) + std::string(emoji) + std::string(emoji);
+        const auto lines = ui::WrapText(ctx, three, 14, 3 * letter);
+        CHECK_EQ(lines.size(), size_t(3));
+        for (const std::string_view line : lines) CHECK_EQ(line, emoji);
+    }
+    // What was shaped for pictures is forgotten with the switch.
+    const std::string coder = test::kCoder;
+    ctx.SetEmoji(nullptr);
+    const float asText = ctx.TextWidth(coder, 14);
+    ctx.SetEmoji(&stage.pictures);
+    CHECK_NEAR(ctx.TextWidth(coder, 14), 2 * letter, 0.01);
+    ctx.SetEmoji(nullptr);
+    CHECK_NEAR(ctx.TextWidth(coder, 14), asText, 0.01);
+    ctx.SetEmoji(&stage.pictures);
+
+    std::string field;
+    const auto draw = [&] {
+        ctx.SetFocus(ctx.MakeId("name"));
+        ui::TextField(ctx, "name", field, {10, 10, 300, 28});
+    };
+    const auto keys = [&](std::initializer_list<Key> pressed) {
+        for (const Key key : pressed) {
+            InputEvent e;
+            e.type = InputEvent::Type::KeyDown;
+            e.key = key;
+            ctx.AddEvent(e, stage.now);
+            stage.Frame(draw);
+        }
+    };
+    for (const std::string_view emoji : kE) {
+        const std::string one(emoji);
+        field = "a" + one + one + "b";
+        keys({Key::Home, Key::Right, Key::Right, Key::Delete});   // behind the first
+        CHECK_EQ(field, "a" + one + "b");
+        keys({Key::Backspace});
+        CHECK_EQ(field, std::string("ab"));
+        field = "a" + one + one + "b";
+        keys({Key::End, Key::Left, Key::Left, Key::Backspace});
+        CHECK_EQ(field, "a" + one + "b");
+    }
+    // A letter taken out from between the woman and the joiner makes them one, which then goes whole.
+    field = "\xF0\x9F\x91\xA9x\xE2\x80\x8D\xF0\x9F\x92\xBB";
+    keys({Key::Home, Key::Right, Key::Delete});
+    CHECK_EQ(field, coder);
+    keys({Key::Backspace});
+    CHECK_EQ(field, std::string());
+    // Its picture is behind the letter.
+    field = "a" + coder;
+    stage.Settle(draw);
+    CHECK_EQ(stage.Images().size(), size_t(1));
 }

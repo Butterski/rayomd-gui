@@ -188,8 +188,9 @@ bool TextEditor::Undo() {
     for (auto it = group.edits.rbegin(); it != group.edits.rend(); ++it) {
         Apply(it->pos, it->inserted.size(), it->removed);
     }
-    caret_ = std::min(group.caretBefore, buffer_.Size());
-    anchor_ = std::min(group.anchorBefore, buffer_.Size());
+    // Out of an emoji: the group may be older than the switch.
+    caret_ = OutOfEmoji(std::min(group.caretBefore, buffer_.Size()), true);
+    anchor_ = OutOfEmoji(std::min(group.anchorBefore, buffer_.Size()), true);
     redo_.push_back(std::move(group));
     atRowEnd_ = false;
     desiredCol_ = -1;
@@ -204,8 +205,8 @@ bool TextEditor::Redo() {
     UndoGroup group = std::move(redo_.back());
     redo_.pop_back();
     for (const EditRecord& edit : group.edits) Apply(edit.pos, edit.removed.size(), edit.inserted);
-    caret_ = std::min(group.caretAfter, buffer_.Size());
-    anchor_ = std::min(group.anchorAfter, buffer_.Size());
+    caret_ = OutOfEmoji(std::min(group.caretAfter, buffer_.Size()), true);
+    anchor_ = OutOfEmoji(std::min(group.anchorAfter, buffer_.Size()), true);
     undo_.push_back(std::move(group));
     atRowEnd_ = false;
     desiredCol_ = -1;
@@ -962,9 +963,9 @@ void TextEditor::Draw(Context& ctx, RectF rect, bool focused) {
 }
 
 // They are drawn once the selection behind them is.
-void TextEditor::NoteEmoji(std::string_view emoji, int col, int cells, int slot) {
+void TextEditor::NoteEmoji(std::string_view emoji, int col, int slot) {
     emojiText_ += emoji;
-    emoji_.push_back({static_cast<uint32_t>(emojiText_.size()), col, cells, slot});
+    emoji_.push_back({static_cast<uint32_t>(emojiText_.size()), col, slot});
 }
 
 void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool focused) {
@@ -1043,7 +1044,7 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
             if (const size_t emoji = wrap_.Emoji() ? text::EmojiLength(preedit_, i) : 0) {
                 len = emoji;
                 w = text::kEmojiCells;
-                NoteEmoji(std::string_view(preedit_).substr(i, len), col, w, 0);
+                NoteEmoji(std::string_view(preedit_).substr(i, len), col, 0);
             } else {
                 place(cp, w, 0);
             }
@@ -1076,7 +1077,7 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
                 len = emoji;
                 w = text::kEmojiCells;
                 std::string scratch;
-                NoteEmoji(buffer_.Range(p, len, scratch), col, w, selected ? kSelectedSlot : slot);
+                NoteEmoji(buffer_.Range(p, len, scratch), col, selected ? kSelectedSlot : slot);
             } else {
                 place(cp, w, selected ? kSelectedSlot : slot);
             }
@@ -1111,15 +1112,15 @@ void TextEditor::DrawRow(Context& ctx, RectF rect, size_t row, float y, bool foc
         &colors.text,        &colors.syntaxMarker, &colors.syntaxHeading, &colors.syntaxCode,    &colors.syntaxLink,
         &colors.syntaxUrl,   &colors.syntaxMath,   &colors.syntaxInfo,    &colors.syntaxComment, &colors.selectedText,
     };
-    const float em = fontSize_ * scale;
+    const float em = fontSize_ * scale, room = text::kEmojiCells * colWidth_ * scale;
     size_t emojiBegin = 0;
     for (const RowEmoji& e : emoji_) {
         const std::string_view emoji = std::string_view(emojiText_).substr(emojiBegin, e.end - emojiBegin);
         emojiBegin = e.end;
-        const float x = (textX + static_cast<float>(e.col) * colWidth_) * scale, room = static_cast<float>(e.cells) * colWidth_ * scale;
+        const float x = (textX + static_cast<float>(e.col) * colWidth_) * scale;
         if (ctx.Emoji() && ctx.Emoji()->Draw(ctx.List(), emoji, x, baseline, em, room, ctx.Color(*roleColors[e.slot]))) continue;
         cell.col = e.col;
-        place(text::FirstCharacter(emoji), e.cells, e.slot);
+        place(text::FirstCharacter(emoji), text::kEmojiCells, e.slot);
     }
     emoji_.clear();
     emojiText_.clear();

@@ -252,6 +252,9 @@ private:
     size_t StepBack(size_t pos) const { return OutOfEmoji(buffer_.Prev(pos), false); }
     size_t StepOn(size_t pos) const { return OutOfEmoji(buffer_.Next(pos), true); }
 
+    // Has the row being drawn show an emoji at `col`.
+    void NoteEmoji(std::string_view emoji, int col, int slot);
+
     // The cells of [rowStart, pos) on one row.
     int ColumnOf(size_t rowStart, size_t pos) const;
     // The position on visual row `row` nearest column `col` (cells, fractional).
@@ -317,12 +320,10 @@ private:
     struct RowEmoji {
         uint32_t end = 0;     // in emojiText_
         int col = 0;
-        int cells = 0;
         int slot = 0;         // of glyphs_
     };
     std::vector<RowEmoji> emoji_;
     std::string emojiText_;
-    void NoteEmoji(std::string_view emoji, int col, int cells, int slot);
 
     MarkdownHighlighter highlight_;
     bool syntaxColors_ = true;
