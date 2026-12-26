@@ -7,6 +7,7 @@
 #include "text/emoji.h"
 #include "ui/displaylist.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -42,7 +43,7 @@ public:
     // does not have: its first character is to be drawn as text.
     bool Draw(DisplayList& list, std::string_view emoji, float x, float baseline, float em, float room, uint32_t color);
     // Whether every picture the last frame asked for is there.
-    bool Settled() const { return wanted_.empty(); }
+    bool Settled() const { return settled_; }
     size_t Bytes() const { return bytes_; }
 
 private:
@@ -89,16 +90,17 @@ private:
     // UI thread.
     std::unordered_map<Key, std::unique_ptr<Entry>, KeyHash> entries_;
     std::vector<Wanted> wanted_;            // by this frame, and not there
+    bool settled_ = true;
     std::vector<Drawn> came_;
     size_t bytes_ = 0;                      // of the entries
     uint64_t frame_ = 0;
 
     std::mutex mutex_;
     std::condition_variable wake_;
-    std::vector<Wanted> queue_;             // the four guarded by mutex_; the queue's end comes first
+    std::vector<Wanted> queue_;             // the three guarded by mutex_; the queue's end comes first
     Wanted drawing_;                        // what the thread is at
     std::vector<Drawn> drawn_;
-    bool stop_ = false;
+    std::atomic<bool> stop_{false};         // set under mutex_; the thread looks between two glyphs too
     std::thread thread_;
 };
 

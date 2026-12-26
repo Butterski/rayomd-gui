@@ -26,7 +26,7 @@ uint32_t In64ths(float pixels) {
 size_t EmojiPictures::KeyHash::operator()(const Key& key) const {
     const uint64_t sizes = static_cast<uint64_t>(key.em64) << 32 | key.room64;
     const uint64_t hash = Fnv1a64(key.emoji, sizes * 0x9E3779B97F4A7C15ull);
-    return static_cast<size_t>(hash ^ hash >> 32);
+    return hash ^ hash >> 32;
 }
 
 size_t EmojiPictures::Cost(const Entry& entry) { return kEntryBytes + gfx::HeldBytes(entry.picture.image.pixels); }
@@ -76,19 +76,20 @@ void EmojiPictures::BeginFrame() {
         it = entries_.erase(it);
     }
     frame_++;
-    wanted_.clear();
 }
 
 void EmojiPictures::EndFrame() {
+    settled_ = wanted_.empty();
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         // Only what this frame shows is still to be drawn, from its top on.
         queue_.clear();
         for (size_t i = wanted_.size(); i-- > 0;) {
-            if (!(wanted_[i] == drawing_)) queue_.push_back(wanted_[i]);
+            if (!(wanted_[i] == drawing_)) queue_.push_back(std::move(wanted_[i]));
         }
     }
-    if (wanted_.empty()) return;
+    wanted_.clear();
+    if (settled_) return;
     if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
     wake_.notify_one();
 }
@@ -134,7 +135,7 @@ void EmojiPictures::Run() {
         Drawn drawn;
         drawn.wanted = drawing_;
         lock.unlock();
-        drawn.drawn = face->Draw(drawn.wanted.emoji, static_cast<float>(drawn.wanted.em64) / 64, static_cast<float>(drawn.wanted.room64) / 64, drawn.picture);
+        drawn.drawn = face->Draw(drawn.wanted.emoji, static_cast<float>(drawn.wanted.em64) / 64, static_cast<float>(drawn.wanted.room64) / 64, drawn.picture, &stop_);
         drawn.picture.image.id = g_nextImage.fetch_add(1, std::memory_order_relaxed);
         lock.lock();
         drawing_ = {};

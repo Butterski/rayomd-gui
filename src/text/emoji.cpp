@@ -5,7 +5,6 @@
 #include "common/text_utils.h"
 #include "core/color_tile.h"
 #include "core/emoji.h"
-#include "core/png_codec.h"
 #include "gfx/canvas.h"
 
 #include <emmintrin.h>
@@ -21,6 +20,8 @@ namespace rgui::text {
 using RayoMd::ExactMath::Ceil;
 using RayoMd::ExactMath::Floor;
 using TinyPdf::Internal::ColorFont;
+
+static_assert(kEmojiWindow == TinyPdf::Internal::kMaxEmojiBytes, "what is asked for one emoji is all the engine reads");
 
 size_t EmojiLengthAt(std::string_view text, size_t at) { return TinyPdf::Internal::EmojiEnd(text, at) - at; }
 
@@ -68,9 +69,6 @@ struct EmojiFace::Impl {
     };
     // Emoji looked up; past that all are forgotten.
     static constexpr size_t kMaxShapes = 65536;
-    // What all glyphs looked at may take (ColorFont::Glyph::work), as those of a document of the engine: all of Noto's take
-    // 10 million.
-    static constexpr uint64_t kMaxWork = 16000000;
     // The longest side drawn; what is shown larger is enlarged.
     static constexpr double kMaxSide = 768;
 
@@ -79,7 +77,6 @@ struct EmojiFace::Impl {
     const ColorFont& font;
     TinyPdf::Internal::EmojiShaper shaper;
     std::unordered_map<std::string, Shape> shapes;
-    uint64_t work = 0;
     TinyPdf::Internal::TileRoom room;
     gfx::Canvas canvas;
 
@@ -88,18 +85,8 @@ struct EmojiFace::Impl {
         const auto [entry, added] = shapes.try_emplace(std::string(emoji));
         Shape& shape = entry->second;
         if (!added) return shape;
-        std::vector<uint16_t> glyphs;
-        shaper.Shape(emoji, glyphs);
-        int advance = 0;
-        for (const uint16_t glyph : glyphs) {
-            if (glyph == 0 || work > kMaxWork) return shape;
-            const ColorFont::Glyph& look = font.Look(glyph);
-            work += look.work;
-            if (!look.drawable) return shape;
-            advance += font.Advance(glyph);
-        }
-        shape.glyphs = std::move(glyphs);
-        shape.advance = advance;
+        shaper.Shape(emoji, shape.glyphs);
+        for (const uint16_t glyph : shape.glyphs) shape.advance += font.Advance(glyph);
         return shape;
     }
 
@@ -115,13 +102,7 @@ struct EmojiFace::Impl {
             place = {static_cast<double>(drawn.width), 0, 0, static_cast<double>(drawn.height), 0, 0};
         } else {
             const double width = (look.right - look.left) * scale;
-            TinyPdf::Internal::PngParts parts;
-            if (!TinyPdf::Internal::ReadPngParts(look.png, parts)) return false;
-            // Halved as often as it stays at least as large as it is shown.
-            int level = 0;
-            while (level < 3 && parts.width >> (level + 1) >= width) level++;
-            uint64_t budget = UINT64_MAX;   // Look has seen how large it is
-            if (!TinyPdf::Internal::DecodePng(look.png, drawn, budget, level, false, font.Indexes(glyph, false).get())) return false;
+            if (!TinyPdf::Internal::ReadStrike(font, glyph, TinyPdf::Internal::StrikeLevel(font, glyph, width), drawn)) return false;
             place = {width, 0, 0, (look.top - look.bottom) * scale, x + look.left * scale, y - look.top * scale};
         }
         gfx::Image layer;
@@ -147,7 +128,7 @@ float EmojiFace::Advance(std::string_view emoji) {
     return static_cast<float>(impl_->ShapeOf(emoji).advance) / static_cast<float>(impl_->font.UnitsPerEm());
 }
 
-bool EmojiFace::Draw(std::string_view emoji, float em, float room, Picture& picture) {
+bool EmojiFace::Draw(std::string_view emoji, float em, float room, Picture& picture, const std::atomic<bool>* cancel) {
     const Impl::Shape& shape = impl_->ShapeOf(emoji);
     if (shape.glyphs.empty() || !(em > 0)) return false;
     double scale = static_cast<double>(em) / impl_->font.UnitsPerEm(), pen = 0;
@@ -181,6 +162,7 @@ bool EmojiFace::Draw(std::string_view emoji, float em, float room, Picture& pict
     gfx::Fill(image.pixels, static_cast<size_t>(image.width) * static_cast<size_t>(image.height), 0);
     impl_->canvas.SetTarget(image.AsSurface());
     for (const uint16_t glyph : shape.glyphs) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
         if (!impl_->DrawGlyph(glyph, scale * shrink, (pen - left) * shrink, -top * shrink, image)) return false;
         pen += impl_->font.Advance(glyph) * scale;
     }

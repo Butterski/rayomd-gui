@@ -7,6 +7,7 @@
 #include "text/emoji.h"
 
 #include <algorithm>
+#include <atomic>
 #include <random>
 #include <string>
 #include <string_view>
@@ -141,9 +142,29 @@ RGUI_TEST("text.emoji_face") {
         CHECK_EQ(Middle(picture.image, 0, 0.4), layers ? 0xFF00FF00u : 0xFFFF0000u);
         CHECK_EQ(Middle(picture.image, 0.4, 0.6), 0u);
         CHECK_EQ(Middle(picture.image, 0.6, 1), layers ? 0xFF00FF00u : 0xFFFF0000u);
+        const std::atomic<bool> cancel{true};
+        CHECK(!face->Draw(test::kRocket, 100, 0, picture, &cancel));
         // A very large one is drawn smaller than it is shown.
         CHECK(face->Draw(test::kRocket, 4000, 0, picture));
         CHECK_EQ(picture.width, 3200);
         CHECK_EQ(picture.image.width, 768);
     }
+}
+
+// What the font may take is counted by its glyphs, not by the texts they are in: however many sequences were met, the next
+// emoji is a picture still.
+RGUI_TEST("text.emoji_face_many") {
+    const UseEmojiFont font(UseEmojiFont::Kind::Pictures);      // 100 a glyph, of 16 million
+    const auto face = text::EmojiFace::Open();
+    CHECK(face != nullptr);
+    if (!face) return;
+    const std::string_view parts[] = {"\xF0\x9F\x91\xA9", "\xF0\x9F\x92\xBB", "\xF0\x9F\x91\x8D", "\xE2\x9C\x85"};
+    size_t text = 0;
+    for (int number = 0; number < 1 << 15; number++) {
+        std::string joined(parts[number & 3]);
+        for (int digit = 2; digit < 16; digit += 2) (joined += "\xE2\x80\x8D") += parts[number >> digit & 3];
+        text += face->Advance(joined) <= 0;
+    }
+    CHECK_EQ(text, size_t(0));
+    CHECK_NEAR(face->Advance(test::kRocket), 1.2, 1e-6);
 }
