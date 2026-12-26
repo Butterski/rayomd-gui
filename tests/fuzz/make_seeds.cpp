@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rgui-fuzz-seeds <source dir> <out dir>: the starting corpus of every harness, in
 // <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few export
-// variants), the font programs embedded in them plus two system fonts, the JPEG test data and the JPEGs inside
+// variants), the font programs embedded in them plus two system fonts, emoji fonts made here, the JPEG test data and the JPEGs inside
 // the PDFs, functions, colour spaces, shadings, transparency groups, tiles and images, fonts of PDF files, the bundled
 // Omarchy themes and the theme fixtures, an EPUB and a DOCX the engine builds, EPUB chapters and style sheets,
 // pictures of every type, fontconfig files, a settings file, Markdown for the editor's helpers, DOCX bodies, the
@@ -11,6 +11,7 @@
 
 #include "../ccitt_encoder.h"
 #include "../doc_testing.h"
+#include "../emoji_font.h"
 #include "../font_testing.h"
 #include "../jbig2_encoder.h"
 #include "../jpx_encoder.h"
@@ -829,6 +830,8 @@ int main(int argc, char** argv) {
     Shadings();
     Tiles();
     Groups();
+    Write("emoji", "layers", rgui::test::EmojiFontBytes(rgui::test::UseEmojiFont::Kind::Layers));
+    Write("emoji", "pictures", rgui::test::EmojiFontBytes(rgui::test::UseEmojiFont::Kind::Pictures));
     Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");

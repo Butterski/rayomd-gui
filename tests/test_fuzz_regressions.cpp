@@ -31,6 +31,7 @@ const Harness kHarnesses[] = {
     {"jbig2", rgui::fuzz::FuzzJbig2},
     {"jpx", rgui::fuzz::FuzzJpx},
     {"font", rgui::fuzz::FuzzFont},
+    {"emoji", rgui::fuzz::FuzzEmoji},
     {"theme", rgui::fuzz::FuzzTheme},
     {"fontconf", rgui::fuzz::FuzzFontconf},
     {"settings", rgui::fuzz::FuzzSettings},
