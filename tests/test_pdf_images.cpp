@@ -284,6 +284,12 @@ RGUI_TEST("pdf.image_filters") {
     CHECK(Decode({ImageStream(Compress(rows), 3, 5,
                               gray + "/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 3 >>")})
               .image.pixels == Decode({ImageStream(plain, 3, 5, gray)}).image.pixels);
+    // A pixel of three colours of four bits takes two bytes in PNG's.
+    const std::string four = "/ColorSpace /DeviceRGB /BitsPerComponent 4 ";
+    CHECK(Decode({ImageStream(Compress(Hex("01123405")), 2, 1,
+                              four + "/Filter /FlateDecode /DecodeParms << /Predictor 11 /Columns 2 /Colors 3 "
+                                     "/BitsPerComponent 4 >>")})
+              .image.pixels == Decode({ImageStream(Hex("123417"), 2, 1, four)}).image.pixels);
     // TIFF's of 16 bits carries from the lower byte to the upper.
     CHECK(Decode({ImageStream(Compress(Hex("00FF0002")), 2, 1,
                               "/ColorSpace /DeviceGray /BitsPerComponent 16 /Filter /FlateDecode /DecodeParms << "

@@ -113,7 +113,7 @@ private:
         if (!up_) up_ = base;
         uint8_t* const first = up_ == base ? base + rowBytes_ : base;
         uint8_t* const second = up_ == base + 2 * rowBytes_ ? base + rowBytes_ : base + 2 * rowBytes_;
-        const size_t pixelBytes = std::max<size_t>(1, static_cast<size_t>(components) * static_cast<size_t>(bits) / 8);
+        const size_t pixelBytes = (static_cast<size_t>(components) * static_cast<size_t>(bits) + 7) / 8;
         const uint8_t* const next = stored + rowBytes_ + 1;
         if (two ? !TinyPdf::Internal::UnfilterPngRows(stored[0], stored + 1, next[0], next + 1, up_, rowBytes_,
                                                       pixelBytes, first, second)

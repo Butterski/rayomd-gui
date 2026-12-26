@@ -13,6 +13,7 @@
 #include "../doc_testing.h"
 #include "../font_testing.h"
 #include "../jbig2_encoder.h"
+#include "../jpx_encoder.h"
 
 #include "common/crc32.h"
 #include "common/file_io.h"
@@ -259,6 +260,13 @@ void Jpx(const fs::path& source) {
               "<< /Subtype /Image /Width 19 /Height 15 /ColorSpace /DeviceGray /SMaskInData 1 /Filter /JPXDecode "
               "/Length " +
                   std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream");
+    }
+    for (uint32_t seed = 0; seed < 40; seed++) {
+        rgui::jbig2test::g_seed = seed * 7919 + 1;
+        const auto coded = rgui::jpxtest::Encode(rgui::jpxtest::RandomOptions(), [](int x, int y, int) {
+            return (x ^ y) & 1;
+        });
+        Write("jpx", "made-" + std::to_string(seed), static_cast<char>(37 * number++) + coded.data);
     }
 }
 

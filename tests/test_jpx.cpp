@@ -254,76 +254,10 @@ RGUI_TEST("jpx.vectors") {
 
 // Codestreams of every option, made by the tests' own encoder without loss: the samples come back, and at half the size
 // and less the lowest bands, whatever the order, the tiles and the headers' place.
-jpxtest::Options RandomOptions() {
-    using jpxtest::Any;
-    const auto from = [](int low, int high) {
-        return low + static_cast<int>(Any(static_cast<uint32_t>(high - low + 1)));
-    };
-    const auto coding = [&] {
-        jpxtest::Coding c;
-        c.levels = from(0, 5);
-        c.blockWidth = from(2, 6);
-        c.blockHeight = from(2, 6);
-        c.style = static_cast<int>(Any(2) ? Any(64) : 0);
-        for (int r = 0; Any(2) && r <= c.levels; r++) {
-            c.precincts.push_back({from(r > 0 ? 1 : 0, 6), from(r > 0 ? 1 : 0, 6)});
-        }
-        if (static_cast<int>(c.precincts.size()) <= c.levels) c.precincts.clear();
-        c.guard = from(3, 5);
-        return c;
-    };
-    jpxtest::Options o;
-    o.x0 = from(0, 1) * from(0, 20);
-    o.y0 = from(0, 1) * from(0, 20);
-    o.x1 = o.x0 + from(4, 70);
-    o.y1 = o.y0 + from(4, 50);
-    o.tileX0 = from(0, o.x0);
-    o.tileY0 = from(0, o.y0);
-    o.tileWidth = o.x0 - o.tileX0 + from(12, 80);
-    o.tileHeight = o.y0 - o.tileY0 + from(12, 80);
-    const int components = from(1, 4);
-    o.colours = components >= 3 && Any(2);
-    const int precision = from(1, 16);
-    for (int c = 0; c < components; c++) {
-        jpxtest::CodedComponent component;
-        component.precision = precision;
-        if (!o.colours || c == 3) {
-            component = {from(1, 3), from(1, 3), from(1, 16), Any(2) == 1};
-        }
-        o.components.push_back(component);
-    }
-    const auto codings = [&] {
-        std::vector<jpxtest::Coding> all;
-        for (size_t c = 0; c < o.components.size(); c++) all.push_back(!all.empty() && Any(2) ? all[0] : coding());
-        for (size_t c = 0; c < all.size(); c++) {
-            // Just above every magnitude there is without it, while thirty bits hold both.
-            const int bits = o.components[c].precision + (o.colours ? 1 : 0) + (all[c].levels > 0 ? 3 : 0);
-            if (Any(4) == 0 && 2 * bits <= 30) all[c].region = bits;
-        }
-        return all;
-    };
-    o.main = codings();
-    for (int t = 0; t < 4; t++) o.tiles.push_back(Any(3) == 0 ? codings() : std::vector<jpxtest::Coding>());
-    o.layers = from(1, 4);
-    o.order = from(0, 4);
-    o.sop = Any(3) == 0;
-    o.eph = Any(3) == 0;
-    for (int i = from(0, 3); i > 0; i--) {
-        const int r = from(0, 3), c = from(0, components - 1);
-        o.changes.push_back({r, c, from(1, o.layers), from(r + 1, 6), from(c + 1, 4), from(0, 4)});
-    }
-    if (!o.changes.empty()) o.changes.push_back({0, 0, o.layers, 33, 4, from(0, 4)});
-    o.changesInTiles = Any(2);
-    o.headers = static_cast<jpxtest::Headers>(Any(3));
-    o.parts = from(1, 4);
-    o.openEnd = Any(2);
-    return o;
-}
-
 RGUI_TEST("jpx.encoded") {
     for (uint32_t seed = 0; seed < 250; seed++) {
         jbig2test::g_seed = seed * 7919 + 1;
-        const jpxtest::Options o = RandomOptions();
+        const jpxtest::Options o = jpxtest::RandomOptions();
         const uint32_t noise = jpxtest::Any(3) == 0 ? 0 : jpxtest::Any(65536);
         const jpxtest::Coded coded = jpxtest::Encode(o, [&](int x, int y, int c) {
             const jpxtest::CodedComponent& s = o.components[static_cast<size_t>(c)];
@@ -517,7 +451,7 @@ RGUI_TEST("jpx.places") {
     int compared = 0;
     for (uint32_t seed = 0; seed < 150; seed++) {
         jbig2test::g_seed = seed * 104729 + 3;
-        jpxtest::Options o = RandomOptions();
+        jpxtest::Options o = jpxtest::RandomOptions();
         if (o.components.size() == 3 || o.colours) continue;  // three may be colours to convert
         for (jpxtest::CodedComponent& c : o.components) c.precision = 8, c.isSigned = false;
         for (jpxtest::Coding& c : o.main) c.region = 0;
