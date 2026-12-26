@@ -160,14 +160,14 @@ void FlowPainter::Text(const doc::Typeface& face, std::string_view text, float s
     const doc::Glyph* const latin = face.Latin();
     float pen = x;
     for (size_t i = 0; i < text.size();) {
-        size_t length = 1;
-        const uint32_t cp = doc::CharacterAt(text, i, length);
-        if (cp == ' ') {
+        const unsigned char byte = static_cast<unsigned char>(text[i]);
+        if (byte == ' ') {
             pen += latin[' '].advance * pixels + space * scale_;
             i++;
             continue;
         }
-        const doc::Glyph& glyph = cp < 0x80 ? latin[cp] : face.Find(cp);
+        size_t length = 1;
+        const doc::Glyph& glyph = byte < 0x80 ? latin[byte] : face.Find(doc::CharacterAt(text, i, length));
         if (glyph.advance > 0 || glyph.id != latin[' '].id) glyphs_.push_back({&face.FaceAt(glyph.face), glyph.id, pen, baseline});
         pen += glyph.advance * pixels;
         i += length;

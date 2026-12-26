@@ -1550,7 +1550,7 @@ bool StyleSheet::NamesId(std::string_view id) const {
 uint64_t StyleSheet::Following(const CssElement& element, size_t* work) const {
     uint64_t after = 0;
     size_t steps = 0;
-    for (size_t i = 0; i < impl_->siblings.size(); i++) {
+    for (size_t i = 0; i < impl_->siblings.size() && steps <= kMaxSteps; i++) {
         if (impl_->Matches(impl_->siblings[i], element, steps)) after |= uint64_t(2) << i;
     }
     if (work) *work += steps;
