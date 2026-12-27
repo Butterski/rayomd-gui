@@ -427,6 +427,7 @@ private:
     size_t plainBegin_ = doc::kNoSource, plainEnd_ = doc::kNoSource;
     bool inCode_ = false;           // a code block or inline code: nothing in it is syntax
     bool inCodeBlock_ = false;
+    bool inIndented_ = false;       // in one by its indentation, without a fence
     bool inCell_ = false;
     bool inHeading_ = false;
     Caption inCaption_ = Caption::None;

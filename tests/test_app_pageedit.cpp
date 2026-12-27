@@ -254,6 +254,11 @@ RGUI_TEST("app.pageedit.moving") {
     CHECK_EQ(Rig("| a | b\x01 |\n|---|---|\n| c | d |").Press(Key::Tab).Page(), "a\nb\n|c\nd");
     CHECK_EQ(Rig("| a | b\x01 |\n|---|---|\n\nc").Press(Key::Tab).Type("d").Markdown(), "| a | b |\n|---|---|\n| d |  |\n\nc");
     CHECK_EQ(Rig("| a | b |\n|---|---|\n| c | d\x01 |").Press(Key::Tab).Type("e").Markdown(), "| a | b |\n|---|---|\n| c | d |\n| e |  |");
+    // What the page has only for the caret is no place to stop at, and only where it needs that.
+    CHECK_EQ(Rig("a\x01\n\nb").Type(" ").Press(Key::Right).Page(), "a\n|b");
+    for (const std::string_view markdown : {"# a \x01`b`", "| a \x01`b` |\n|---|", "```\n    \x01\nb\n```"}) {
+        CHECK_EQ(Rig(markdown).page.GhostOf().at, rgui::doc::kNoSource);
+    }
 }
 
 // Emoji shown as pictures: a step of the caret each, whatever they are made of, and typed and erased whole.
@@ -521,6 +526,7 @@ RGUI_TEST("app.pageedit.indented_code") {
     CHECK_EQ(code.Press(Key::Enter).Type("y").Markdown(), "    code\n    y\n\nx");
     CHECK_EQ(code.Press(Key::Enter).Press(Key::Enter).Type("z").Markdown(), "    code\n    y\n\nz\n\nx");
     CHECK_EQ(Rig("- i\n\n      code\x01").Press(Key::Enter).Type("y").Markdown(), "- i\n\n      code\n      y");
+    CHECK_EQ(Rig("\tcode\x01\n\nx").Press(Key::Enter).Type("y").Markdown(), "\tcode\n\ty\n\nx");
 }
 
 // What is only Obsidian's stays as it is written when its paragraph is written anew.

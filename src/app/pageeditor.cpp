@@ -22,7 +22,7 @@ void PageEditor::SetMap(std::shared_ptr<const doc::PageMap> map, uint64_t revisi
 doc::Ghost PageEditor::GhostOf() const {
     doc::Ghost ghost;
     const size_t at = editor_.Caret();
-    if (!editor_.HasSelection() && (inCodeBlock_ ? EndsCode(at) : Placeless(at))) {
+    if (!editor_.HasSelection() && (inCodeBlock_ ? inIndented_ && EndsCode(at) : Placeless(at))) {
         ghost.at = at;
         ghost.bytes = kGhost.size();
     }
@@ -67,10 +67,8 @@ bool PageEditor::Placeless(size_t at) const {
 // Whether the caret at `at` is in a blank line at the end of code by its indentation, which the page shows without those.
 bool PageEditor::EndsCode(size_t at) const {
     const size_t start = LineStart(at), end = LineEnd(at);
-    if (at - start < 4 || end - start > ui::markdown::kLinePrefixBytes || !AllBlank(Copy(start, end))) return false;
-    if (end >= editor_.Buffer().Size() || BlankAt(end + 1)) return true;
-    const std::string next = Copy(end + 1, LineEnd(end + 1));
-    return !IsFence(NoIndent(next)) && next.find_first_not_of(' ') < 4;
+    if (end - start > ui::markdown::kLinePrefixBytes || !AllBlank(Copy(start, end)) || !Indented(Copy(start, at))) return false;
+    return end >= editor_.Buffer().Size() || BlankAt(end + 1) || !Indented(Copy(end + 1, LineEnd(end + 1)));
 }
 
 // Whether the space before `at` shows nowhere: Markdown drops those a paragraph or a cell ends with, and the page shows none
@@ -90,7 +88,7 @@ bool PageEditor::LosesSpace(size_t at) const {
     if (begins("<br") || (obsidian_ && begins("]]")) || (next > at && begins("$$"))) return true;
     if (begins("<!--") && head.size() > ui::markdown::ParseLinePrefix(head + " ").markerEnd) return true;
     if (titled && (begins("#") || NameOf(rest) == 0)) return true;
-    if ((inCell_ || titled) && (begins("](") || begins("</") || begins("`"))) return true;
+    if ((inCell_ || titled) && (begins("](") || begins("</") || (begins("`") && CodeBegin(head) != std::string::npos))) return true;
     if (inCell_) return next < end && buffer.At(next) == '|';
     const std::string lead = head.substr(0, ui::markdown::kLinePrefixBytes);
     if (next < end || OnlyOf(lead, " \t#") || head.size() <= ui::markdown::ParseLinePrefix(lead + " ").markerEnd) return false;
@@ -143,7 +141,7 @@ void PageEditor::Take() {
     }
     // What is around the caret, for the keys pressed before the next map comes.
     plainBegin_ = plainEnd_ = caret;
-    inCode_ = inCodeBlock_ = inCell_ = inHeading_ = false;
+    inCode_ = inCodeBlock_ = inIndented_ = inCell_ = inHeading_ = false;
     inCaption_ = Caption::None;
     size_t textBegin = 0, textEnd = 0;
     // Beside a paragraph's text the caret is in none of it.
@@ -154,6 +152,7 @@ void PageEditor::Take() {
     Paragraph p;
     if (!Find(caret_, p)) return;
     inCodeBlock_ = p.code;
+    inIndented_ = p.code && Indented(p.prefix);
     inCell_ = p.cell;
     inHeading_ = p.style->role == doc::Role::Heading;
     inCaption_ = p.caption;
@@ -545,10 +544,15 @@ void PageEditor::Settle() {
     moves_ = moves;
 }
 
-// The place a letter, or a word, from `p`.
+// The place a letter, or a word, from `p`, past a ghost, which is not there.
 PageEditor::Position PageEditor::Beyond(const Position& p, bool forward, bool word) const {
-    if (word) return forward ? map_->NextWord(p) : map_->PreviousWord(p);
-    return forward ? map_->Next(p) : map_->Previous(p);
+    const auto next = [&](const Position& from) {
+        if (word) return forward ? map_->NextWord(from) : map_->PreviousWord(from);
+        return forward ? map_->Next(from) : map_->Previous(from);
+    };
+    const Position to = next(p);
+    const bool ghost = OneParagraph(p, to) && map_->ChunkOf(p).Text(std::min(p.at, to.at), std::max(p.at, to.at)) == kGhost;
+    return ghost ? next(to) : to;
 }
 
 // Moves the caret on by a letter or a word, until a place that belongs to the document.

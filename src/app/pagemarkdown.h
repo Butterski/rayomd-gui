@@ -43,6 +43,12 @@ inline bool Ends(std::string_view text, std::string_view with) {
 }
 inline bool OnlyOf(std::string_view text, std::string_view signs) { return text.find_first_not_of(signs) == std::string_view::npos; }
 
+// Whether `line` begins with the blanks that make code of it.
+inline bool Indented(std::string_view line) {
+    const std::string_view blanks = line.substr(0, line.find_first_not_of(" \t"));
+    return blanks.size() >= 4 || Has(blanks, '\t');
+}
+
 // Where the comment ends that `text` begins with; 0 for none.
 inline size_t CommentEnd(std::string_view text) {
     const size_t end = Begins(text, "<!--") ? text.find("-->") : std::string_view::npos;
@@ -200,6 +206,20 @@ inline size_t BehindLink(std::string_view line, size_t at) {
     if (Begins(rest, "</a>")) return at + 4;
     return Begins(rest, "](") ? std::min(line.find(')', at), line.size() - 1) + 1 : at;
 }
+
+// Whether a blank, or the line's end, is behind the marks or the end of a link that `line` begins with.
+inline bool BlankBehindMarks(std::string_view line) {
+    for (size_t at = 0; at < line.size(); at++) {
+        if (Has("*_~=`", line[at])) continue;
+        const char end = line.compare(at, 2, "](") == 0 ? ')' : line.compare(at, 2, "</") == 0 ? '>' : '\0';
+        if (end == '\0') return Blank(line[at]);
+        at = std::min(line.find(end, at), line.size());
+    }
+    return true;
+}
+
+// Where the inline code begins, behind its marks, that `line` has no end of; npos without one.
+size_t CodeBegin(std::string_view line);
 
 // Whether what is written so is one thing of the page, not letters.
 inline bool IsThing(std::string_view source) { return IsPicture(source) || IsFormula(source) || IsNote(source); }

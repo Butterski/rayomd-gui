@@ -82,11 +82,13 @@ std::string Differs(const std::string& markdown, size_t caret, bool obsidian, rg
         rig->editor.Select(caret, caret);
         rig->Build();
     }
+    bool ghosts = false;
     for (const Press& press : presses) {
         // An empty paragraph, or a space at an end, has its place as long as the page was built with the caret there: a step from
-        // it is one from a place that is only there, or not, by when the page came.
+        // it, or back, is one from a place that is only there, or not, by when the page came.
         const bool step = press.text.empty() && (press.key == Key::Left || press.key == Key::Right || press.key == Key::Delete);
-        if (step && slow.page.GhostOf().at != rgui::doc::kNoSource) return {};
+        ghosts = ghosts || slow.page.GhostOf().at != rgui::doc::kNoSource;
+        if (step && ghosts) return {};
         for (PageRig* const rig : {&slow, &fast}) {
             if (press.text.empty()) rig->page.Key(press.key, press.mods, nullptr, 600);
             else rig->page.Type(press.text);

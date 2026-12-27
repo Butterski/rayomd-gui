@@ -100,19 +100,11 @@ bool CertainCode(std::string_view text, std::string_view before, std::string_vie
     const bool within = element != std::string_view::npos && (mark == std::string_view::npos || mark < element);
     if (within) return !AllBlank(text) && std::none_of(text.begin(), text.end(), Punctuation);
     if (text.find('`') != std::string_view::npos || before.empty() || after.empty()) return false;
-    size_t open = 0;   // how many marks began the code
-    for (size_t at = 0; at < before.size();) {
-        if (before[at] == '\\' && open == 0) {
-            at += 2;
-            continue;
-        }
-        const size_t end = before[at] == '`' ? std::min(before.find_first_not_of('`', at), before.size()) : at + 1;
-        if (before[at] == '`') open = open == 0 ? end - at : open == end - at ? 0 : open;
-        at = end;
-    }
-    if (open == 0) return false;   // behind its end
+    const size_t begin = CodeBegin(before);
+    if (begin == std::string_view::npos) return false;   // behind its end
     const bool first = before.back() == '`', last = after[0] == '`';
-    if (((first || last) && AllBlank(text)) || (first && after[0] == ' ') || (last && before.back() == ' ')) return false;
+    if (((first || last) && AllBlank(text)) || (first && after[0] == ' ')) return false;
+    if (last && before.back() == ' ' && before[begin] == ' ') return false;
     return text[0] != '|' || before.back() != '\\';
 }
 

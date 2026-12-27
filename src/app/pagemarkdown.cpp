@@ -362,6 +362,23 @@ bool ClosesHeading(std::string_view content) {
     return text == std::string_view::npos ? !content.empty() : text + 1 < content.size() && Blank(content[text]);
 }
 
+size_t CodeBegin(std::string_view line) {
+    size_t open = 0, begin = std::string_view::npos;   // how many marks began it
+    for (size_t at = 0; at < line.size();) {
+        if (line[at] == '\\' && open == 0) {
+            at += 2;
+            continue;
+        }
+        const size_t end = line[at] == '`' ? std::min(line.find_first_not_of('`', at), line.size()) : at + 1;
+        if (line[at] == '`' && (open == 0 || open == end - at)) {
+            open = open == 0 ? end - at : 0;
+            begin = open == 0 ? std::string_view::npos : end;
+        }
+        at = end;
+    }
+    return begin;
+}
+
 bool HeadingText(std::string_view line) {
     const size_t mark = std::min(line.find_first_not_of(" \t>"), line.size());
     return !AllBlank(line.substr(std::min(line.find_first_not_of('#', mark), line.size())));

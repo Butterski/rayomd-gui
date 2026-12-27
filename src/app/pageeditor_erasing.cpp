@@ -378,10 +378,7 @@ bool PageEditor::EraseSpace(const Paragraph& p, bool word) {
 
 // Takes the letter or the word next to the caret in its paragraph; false when there is none.
 bool PageEditor::EraseStep(bool forward, bool word) {
-    Position to = Beyond(caret_, forward, word);
-    const bool within = OneParagraph(to, caret_);
-    const uint32_t from = std::min(to.at, caret_.at), stop = std::max(to.at, caret_.at);
-    if (within && map_->ChunkOf(caret_).Text(from, stop) == kGhost) to = Beyond(to, forward, word);   // which is not there
+    const Position to = Beyond(caret_, forward, word);
     if (!OneParagraph(to, caret_) || to == caret_) return false;
     // What stands before a paragraph's own text (a task's box, a heading's number) is not to erase.
     size_t begin = 0, end = 0;
@@ -762,6 +759,7 @@ void PageEditor::EraseSeveral(const Position& from, const Position& to, const Pa
     ApplyErasure(std::move(all));
     // The caret is in the first one, for its place before the page tells (GhostOf).
     inCode_ = inCodeBlock_ = a.code;
+    inIndented_ = a.code && Indented(a.prefix);
     inCell_ = a.cell;
     inHeading_ = a.style->role == doc::Role::Heading;
     inCaption_ = a.caption;
