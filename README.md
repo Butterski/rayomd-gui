@@ -177,6 +177,8 @@ made it, and what you type while a build runs goes into the next one.
   2 ms. A page far taller than it is wide (a custom 210 × 5080 mm page, 14,400 points, the engine's
   tallest) is drawn in strips of 2,048 rows, only the ones in view and next to them: its top shows as
   fast as an A4 page does. A document with `marp: true` in its front matter is a slide deck, a page a slide.
+  Pages of other programs' PDF files that a document shows are drawn too, with their fonts, pictures (JPEG 2000, JBIG2 and
+  fax among them), gradients, patterns and masks: 0.5/255 from poppler on average over 453 such pages.
 - **EPUB:** the chapters as an e-reader flows them, as wide as the pane allows up to a comfortable
   line; `Ctrl+wheel` changes the text's size. Links open with a click.
 - **DOCX:** Word's pages, with its headers, footers, notes, lists, tables and formulas, laid out by
@@ -218,11 +220,13 @@ dialect, `[[` the document's headings and the names of the notes in its vault (`
 names alone); type to filter, Enter or a click picks, Escape closes.
 
 Figures, tables, equations, listings and sections with a name are numbered, and `@fig:rig` refers to one
-([how they are written](https://github.com/Butterski/rayomd/blob/main/docs/development/native_crossref.md)). `@` and a letter
+([how they are written](https://github.com/Butterski/rayomd/blob/master/docs/development/native_crossref.md)). `@` and a letter
 list the document's names with their captions, in a group (`[@fig:rig; @tbl:runs]`) too. For a new figure, table or
 equation the insert list takes the caption and proposes names made of its words that nothing else has.
 The status line names what is referred to and has no name, or has the same twice, and the editor
 shows those in red.
+
+<img src="assets/screenshot-references.png" alt="A report: a chart that is a page of another PDF file, a formula and a table, each with a name on the left and its number on the right, references to them in the text, and emoji in colour in the editor and on the page">
 
 An image dropped on a saved document, or picked in the insert list (PNG, JPEG or SVG, at most 32 MB),
 is copied into an `images` folder beside it, never over an existing file, and linked at the caret. So is
@@ -310,7 +314,7 @@ footers, comments and tracked changes stay behind.
 
 The engine's export options, in the panel on the right (`Ctrl+,`), those of the format shown:
 
-<img src="assets/screenshot-options.png" alt="The options panel beside a Word document in a light theme: Markdown dialect, style, margins, page size, footnotes, theme file, contents, page breaks, code colours, diagrams, linked notes">
+<img src="assets/screenshot-options.png" alt="The options panel beside a PDF in a light theme: Markdown dialect, style, margins, page size, footnotes, theme file, contents, page breaks, code colours, diagrams, colour emoji, photos, PDF/UA, PDF/A">
 
 - **Document:** the Markdown dialect (GitHub's, or Obsidian's: callouts with titles,
   `==highlights==`, `%%comments%%`, `[[wiki links]]` and `![[images]]`), style (Elegant, Modern,
