@@ -21,7 +21,9 @@ namespace {
 
 using rgui::Key;
 using rgui::PageEditor;
+using rgui::pagemarkdown::AllBlank;
 using rgui::pagemarkdown::Begins;
+using rgui::pagemarkdown::BlankBehindMarks;
 using rgui::pagemarkdown::ClosingBracket;
 using rgui::pagemarkdown::Has;
 using rgui::pagemarkdown::IsNote;
@@ -151,9 +153,15 @@ bool SideBySide(std::string_view text) {
     return false;
 }
 
-// A text as two are compared: blanks aside, a picture without its words, which are its caption's too, a reference without the
-// brackets that only set it off, one to a name that is `lost` as the text it is then.
-std::string Told(std::string_view text, const std::vector<std::string>& lost) {
+// Names that lead nowhere now; with `loose`, blanks do not count.
+struct Lost : std::vector<std::string> {
+    bool loose = false;
+};
+
+// A text as two are compared: a run of blanks as one, none beside a picture or a formula that may be a block, a picture without
+// its words, which are its caption's too, a reference without the brackets that only set it off, one to a name that is `lost` as
+// the text it is then.
+std::string Told(std::string_view text, const Lost& lost) {
     std::string out;
     for (size_t at = 0; at < text.size();) {
         if (text[at] == kLoose && at + 1 < text.size() && Blank(text[at + 1])) at++;
@@ -179,6 +187,11 @@ std::string Told(std::string_view text, const std::vector<std::string>& lost) {
             }
             continue;
         }
+        if (PictureEnd(thing) > 0 || Begins(thing, "$$")) {
+            while (!out.empty() && Blank(out.back())) out.pop_back();
+            const auto blank = [&](size_t i) { return i < text.size() && Blank(text[i]); };
+            while (blank(at) || (at < text.size() && text[at] == kLoose && blank(at + 1))) at++;
+        }
         out += kThing;
         // The page has a picture alone or with the link it is in.
         if (Begins(thing, "<a")) thing = thing.substr(std::min(thing.find("<img"), thing.size()));
@@ -198,7 +211,7 @@ std::string Told(std::string_view text, const std::vector<std::string>& lost) {
         }
         out += kThingEnd;
     }
-    return Compact(out);
+    return lost.loose ? Compact(out) : Collapsed(out);
 }
 
 std::string Unmarked(std::string text) {
@@ -218,7 +231,7 @@ std::string Bare(std::string_view text) {
 
 // The box of a task without text shows as text.
 std::string Unboxed(std::string out) {
-    for (const std::string_view box : {"[]", "[x]"}) {
+    for (const std::string_view box : {"[ ]", "[]", "[x]"}) {
         for (size_t at = out.find(box); at != kNone; at = out.find(box, at)) out.erase(at, box.size());
     }
     return out;
@@ -230,7 +243,6 @@ std::string Word(const PageLine& line) {
     return space == kNone ? std::string() : line.made.substr(0, space);
 }
 
-using Lost = std::vector<std::string>;
 std::vector<std::string> Texts(const PageView& view, const Lost& lost) {
     std::vector<std::string> texts;
     for (const PageLine& line : view.lines) {
@@ -269,6 +281,7 @@ struct Wanted {
     bool all = false;             // comments, names and files in it too, not only the targets of links
     bool joined = false;          // paragraphs may be joined or split
     bool caret = true;
+    bool loose = false;           // blanks do not count: the ends of paragraphs that are lines of one then, or the other way round
     bool now = false;             // the page is as it is
     bool fence = false;           // code begins, whose first line may have a name
     bool names = false;           // a heading that becomes something else has no name any more
@@ -434,7 +447,7 @@ private:
         for (const PageLine& line : view.lines) all += line.text.empty() ? Compact(line.made) : Told(line.text, lost);
         all = Bare(all);
         for (size_t at = all.find("\xEF\xBF\xBC"); at != kNone; at = all.find("\xEF\xBF\xBC", at)) all.erase(at, 3);
-        return all;
+        return Compact(all);
     }
     // The same where each paragraph's text has a place before and after: a cell the engine finds in the Markdown only now is not
     // the edit's.
@@ -503,6 +516,13 @@ private:
         return false;
     }
 
+    // The same with `text` typed at the caret.
+    std::string Check(Wanted wanted, const std::string& text) {
+        wanted.view.lines[before_.caret.line].text.insert(before_.caret.at, text);
+        wanted.view.caret.at += std::min(text.size(), text.find_last_not_of(' ') + 1);
+        return Check(std::move(wanted));
+    }
+
     // Holds the page and the Markdown against what is wanted.
     std::string Check(Wanted wanted) {
         const PageView after = rgui::test::ViewOf(rig_);
@@ -522,6 +542,7 @@ private:
         // Nothing unseen is gone but what may go, as often as it stands there.
         std::vector<Unseen> left = UnseenOf(markdown, after);
         Lost lost;
+        lost.loose = wanted.loose;
         std::vector<Unseen> gone;
         for (const Unseen& one : UnseenOf(markdown_, before_)) {
             // A name is text then; what else is there is seen now.
@@ -599,7 +620,7 @@ private:
                 if (Twice(markdown_) || PictureInHeading()) return {};
                 if (markdown_.find("\n-\n") != kNone || (markdown_.size() > 1 && markdown_.compare(markdown_.size() - 2, 2, "\n-") == 0)) {
                     // A '-' alone is an item, text or the line under a heading by all that is above and below it.
-                    const auto dashes = [](std::string text) { return Without(std::move(text), [](char c) { return Has("-=", c); }); };
+                    const auto dashes = [](std::string text) { return Without(std::move(text), [](char c) { return Has("-= ", c); }); };
                     if (dashes(Joined(wanted.view, lost)) == dashes(Joined(after, lost))) return {};
                 }
                 // Nor is the name of a caption that is another block's now.
@@ -616,14 +637,14 @@ private:
                 if (!lost.empty() && Has(markdown, "](http") && Has(Joined(after, lost), "](http")) return {};
                 // A reference to what went is text, with what stands around it.
                 const auto letters = [](std::string text) {
-                    return Without(std::move(text), [](char c) { return Has("[]()@:;.-<>\x03\x04", c); });
+                    return Without(std::move(text), [](char c) { return Has(" []()@:;.-<>\x03\x04", c); });
                 };
                 if (!lost.empty() && letters(Joined(wanted.view, lost)) == letters(Joined(after, lost))) return {};
-                const auto marks = [](std::string text) { return Without(std::move(text), [](char c) { return Has("*_~`", c); }); };
+                const auto marks = [](std::string text) { return Without(std::move(text), [](char c) { return Has(" *_~`", c); }); };
                 // The sentence around a formula that went is read as one.
                 if (wanted.all && marks(Joined(wanted.view, lost)) == marks(Joined(after, lost))) return {};
                 // What stood around a bracket that went may be a reference now.
-                const bool same = Unmarked(Joined(wanted.view, lost)) == Unmarked(Joined(after, lost));
+                const bool same = Compact(Unmarked(Joined(wanted.view, lost))) == Compact(Unmarked(Joined(after, lost)));
                 return same && (wanted.all || wanted.names) ? "" : "the text is another";
             }
             std::vector<std::string> words, others;
@@ -718,14 +739,18 @@ private:
                                                    "-[]", "-[x]", "1.", "1)"};
             const bool number = !head.empty() && head.find_first_not_of("0123456789") == head.size() - 1 && Has(".)", head.back());
             const bool marker = number || std::find(std::begin(kMarkers), std::end(kMarkers), head) != std::end(kMarkers);
+            Lost loosely;
+            loosely.loose = true;
             const auto tasks = [](const PageView& of) { return CountLines(of, [](const PageLine& one) { return Has(one.kind, "task"); }); };
-            if (marker && (Texts(after, {}) != Texts(before_, {}) || tasks(after) != tasks(before_))) {
+            if (marker && (Texts(after, loosely) != Texts(before_, loosely) || tasks(after) != tasks(before_))) {
                 line.text.erase(0, before_.caret.at);
                 wanted.view.caret.at = 0;
                 wanted.joined = true;   // a picture is a block in it
                 return Check(wanted);
             }
-            if (std::string problem = Check(wanted); !problem.empty()) return problem;
+            if (!Check(wanted).empty()) {
+                if (std::string problem = Check(wanted, " "); !problem.empty()) return problem;
+            }
             // Behind a character the space shows.
             const size_t at = before_.caret.at, shown = caret_ > 0 ? markdown_.find_last_not_of(" >", caret_ - 1) : kNone;
             const bool behind = at > 0 && !Blank(line.text[at - 1]) && line.text[at - 1] != kThingEnd;
@@ -751,6 +776,10 @@ private:
                 if (Check(one).empty()) return {};
             }
         }
+        // Of two blanks side by side the page shows one, both with text between them.
+        const bool blank = before_.caret.at > 0 && Blank(line.text[before_.caret.at - 1]);
+        const bool hidden = blank && BlankBehindMarks(std::string_view(markdown_).substr(caret_, markdown_.find('\n', caret_) - caret_));
+        if (hidden && Check(wanted, text + " ").empty()) return {};
         line.text.insert(before_.caret.at, text);
         wanted.view.caret.at += text.size();
         if (AtBlock()) wanted.joined = true;
@@ -863,7 +892,7 @@ private:
         if (from == to || text[from] == kLoose) {
             // At an end of the paragraph it joins the next one, takes the marker off it, or only the caret moves on.
             if (Titled()) return rgui::test::CheckPlaces(rig_);
-            wanted.joined = wanted.names = wanted.fence = true;   // a formula in the item is a block then, which has a name
+            wanted.joined = wanted.loose = wanted.names = wanted.fence = true;   // a formula in the item is a block then, which has a name
             return Check(wanted);
         }
         line.text.erase(from, to - from);
@@ -889,6 +918,10 @@ private:
             TakeCaptions(wanted.view, before_.caret.line);
         }
         if (line.code && text.compare(0, 3, "```") == 0) wanted.joined = true;   // it was no fence for what goes
+        std::string problem = Check(wanted);
+        // One of two blanks side by side, of which the page shows one.
+        if (problem.empty() || !AllBlank(text.substr(from, to - from))) return problem;
+        line.text = text;
         return Check(wanted);
     }
 
@@ -910,7 +943,7 @@ private:
             return Apart(wanted, {}, before_.caret.line, std::min(before_.caret.line + 2, before_.lines.size()));
         }
         if (Titled() || markdown_.find(")  ![") != kNone) return rgui::test::CheckPlaces(rig_);
-        wanted.joined = true;
+        wanted.joined = wanted.loose = true;
         if (before_.caret.Valid() && !soft && Line().kind[0] != '8' && !Line().code && rig_.Markdown() != markdown_) {
             const PageView after = rgui::test::ViewOf(rig_);
             const auto before = [&] { return after.lines[after.caret.line].text.substr(0, after.caret.at); };
@@ -959,7 +992,7 @@ private:
 
     // What is left without the selected text. A picture stays when some of its caption does.
     // `codeStays`: that before the caption that is its, where the selection begins.
-    Wanted WithoutSelected(bool codeStays = false) const {
+    Wanted WithoutSelected(bool codeStays = false, bool together = false) const {
         Wanted wanted;
         wanted.view = before_;
         wanted.joined = wanted.all = true;
@@ -998,8 +1031,25 @@ private:
             else if (i == to.line) lines[i].text.erase(0, to.at);
             else lines[i].text.clear();
         }
+        if (together) {
+            lines[from.line].text += lines[to.line].text;
+            lines[to.line].text.clear();
+        }
         wanted.view.caret = from;
         return wanted;
+    }
+    // Checks it with the rest of the last paragraph behind what is left of the first, or as one of its own; `with`: behind that.
+    std::string CheckWithout(bool codeStays, const std::string& with = {}) {
+        std::string problem;
+        for (const bool together : {true, false}) {
+            Wanted wanted = WithoutSelected(codeStays, together);
+            wanted.view.lines[before_.from.line].text.insert(before_.from.at, with);
+            wanted.view.caret.at += with.size();
+            wanted.caret = with.empty();
+            problem = Check(wanted);
+            if (problem.empty()) break;
+        }
+        return problem;
     }
 
     std::string EraseSelected() {
@@ -1027,11 +1077,12 @@ private:
             log_ += " Backspace over it";
             rig_.Press(Key::Backspace);
             if (rig_.Markdown() == markdown_) return {};   // it cannot be written without
-            return Check(wanted).empty() ? std::string() : Check(WithoutSelected(true));
+            return CheckWithout(false).empty() ? std::string() : CheckWithout(true);
         case 1:
             log_ += " 'Q' over it";
             rig_.Type("Q");
             if (rig_.Markdown() == markdown_) return {};
+            if (CheckWithout(false, "Q").empty()) return {};
             line.text.insert(before_.from.at, "Q");
             wanted.view.caret.at++;
             wanted.caret = false;
@@ -1047,18 +1098,14 @@ private:
                 wanted.view.lines.insert(wanted.view.lines.begin() + static_cast<std::ptrdiff_t>(before_.from.line), PageLine());
                 wanted.view.lines[before_.from.line].text = "Q";
             }
-            if (Check(wanted).empty()) return {};
-            wanted = WithoutSelected(true);
-            wanted.view.lines[before_.from.line].text.insert(before_.from.at, "Q");
-            wanted.caret = false;
-            return Check(wanted);
+            return Check(wanted).empty() ? std::string() : CheckWithout(true, "Q");
         default: break;
         }
         log_ += " Cut";
         rig_.clipboard.clear();
         rig_.Press(Key::X, kCtrl);
         if (rig_.Markdown() == markdown_) return {};
-        const std::string problem = Check(wanted).empty() ? std::string() : Check(WithoutSelected(true));
+        const std::string problem = CheckWithout(false).empty() ? std::string() : CheckWithout(true);
         if (!problem.empty() || rig_.clipboard.empty()) return problem;
         // What was cut from one paragraph comes back as it was, but where nothing of it is left.
         const std::string& whole = before_.lines[before_.from.line].text;
@@ -1096,8 +1143,8 @@ private:
         const bool names = obsidian_ && before_.caret.at > 0 && Line().text[before_.caret.at - 1] == '^';   // a block
         if (before_.named == after.named && before_.caret.Valid() && !names) {
             // All there was is before the text and behind it; behind a figure or a note that may be further on.
-            const std::string had = Joined(before_, {}), now = Joined(after, {});
-            const size_t head = Joined(before_, {}, before_.caret).size();
+            const std::string had = Compact(Joined(before_, {})), now = Compact(Joined(after, {}));
+            const size_t head = Compact(Joined(before_, {}, before_.caret)).size();
             const size_t front = static_cast<size_t>(std::mismatch(had.begin(), had.end(), now.begin(), now.end()).first - had.begin());
             const size_t back = static_cast<size_t>(std::mismatch(had.rbegin(), had.rend(), now.rbegin(), now.rend()).first - had.rbegin());
             const bool apart = AtBlock() || Line().kind == "10.0" || text[0] == '|';   // a table takes a caption below it
@@ -1154,7 +1201,7 @@ private:
                                             Block::Code, Block::Bullets, Block::Numbers, Block::Tasks};
         Wanted wanted;
         wanted.view = before_;
-        wanted.joined = true;
+        wanted.joined = wanted.loose = true;
         const size_t which = random_(std::size(kBlocks) + 2);
         if (which >= std::size(kBlocks)) {
             const bool back = random_(2) != 0;
