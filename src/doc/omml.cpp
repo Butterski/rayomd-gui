@@ -241,6 +241,7 @@ void OmmlReader::ReadProperties(Properties& p) {
 void OmmlReader::Columns(Properties& p) {
     const size_t inside = xml_.Depth();
     p.columns = static_cast<uint32_t>(tree_.columns.size());
+    p.columnCount = 0;   // of a matrix with two m:mcs the last holds
     int count = 1;
     uint8_t align = kColumnCentre;
     for (;;) {
