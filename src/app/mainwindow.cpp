@@ -336,7 +336,7 @@ std::string MainWindow::Title() const {
 // ---- The frame ----
 
 void MainWindow::TakeEmoji(ui::Context& ctx) {
-    const bool on = colorEmoji_ && !emojiMissing_;
+    const bool on = RAYOMD_EMOJI && colorEmoji_ && !emojiMissing_;
     if (on != (emoji_ != nullptr)) {
         emoji_.reset();
         if (on) {
@@ -730,7 +730,7 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
     }
     check("Highlight code", export_.highlightCode);
     check("Mermaid diagrams", export_.diagrams);
-    if (pdf) {
+    if (pdf && RAYOMD_EMOJI) {
         const RectF r = row();
         changed |= ui::Checkbox(ctx, "Color emoji", export_.colorEmoji, r);
         ui::Tooltip(ctx, ctx.MakeId("Color emoji"), r, kEmojiTooltip);
@@ -785,7 +785,7 @@ void MainWindow::OptionsContent(ui::Context& ctx, RectF column, float& height) {
         hooks_.settingsChanged();
         Dirty();
     }
-    {
+    if (RAYOMD_EMOJI) {
         const char* const label = "Color emoji##interface";
         const RectF r = row();
         bool emoji = colorEmoji_;

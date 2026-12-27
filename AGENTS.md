@@ -178,7 +178,8 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   One picture serves every colour of text, but where the font paints with the text's colour (COLR's entry
   0xFFFF): those have one for each. Text in a box of its own (`ObjectKind::Label`), list markers and the
   texts of objects stay text. The tests make their fonts (`tests/emoji_font.h`); `bench.emoji` needs
-  `RAYOMD_EMOJI_FONT`.
+  `RAYOMD_EMOJI_FONT`. A build with `RAYOMD_EMOJI=OFF` has `text/emoji_off.cpp` in place of `emoji.cpp`, where no
+  character is an emoji, neither switch, and no tests.
 - Files the app reads or writes on its own (documents, exports, settings, Omarchy and PDF theme
   files, fonts.conf) go through `src/app/safefile.h`: `ReadRegularFile` (regular files only,
   never blocks on a FIFO, size-capped) and `WriteFileAtomically` (a random, exclusively created

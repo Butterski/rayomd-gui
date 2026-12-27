@@ -450,6 +450,8 @@ cmake --preset windows-mingw && cmake --build --preset windows-mingw
 build/windows/tests/rayomd-gui-tests.exe
 ```
 
+`-DRAYOMD_EMOJI=OFF` builds the app without emoji in colour and without its two switches, 80 KB smaller.
+
 `tests/e2e/run_compositor.sh weston|sway` runs the app on a headless compositor and checks its
 snapshot; ctest runs both when weston and sway are installed. On Arch, `linux/pkgbuild` builds a
 package of the working tree: `cd linux/pkgbuild && makepkg -f`.

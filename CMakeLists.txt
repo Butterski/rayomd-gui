@@ -71,13 +71,14 @@ endif()
 
 # The formats the app shows and exports; the engine's others (PPTX, ODT, HTML, PNG) would only make it larger.
 set(RAYOMD_FORMATS "pdf;epub;docx" CACHE STRING "Output formats of the engine")
-add_subdirectory(external/rayomd EXCLUDE_FROM_ALL)   # RAYOMD_USE_CURL stays OFF: libc only on Linux
+# RAYOMD_USE_CURL stays OFF: libc only on Linux. With RAYOMD_EMOJI=OFF the app is without emoji in colour too, and has no tests.
+add_subdirectory(external/rayomd EXCLUDE_FROM_ALL)
 add_subdirectory(src)
 if(RGUI_FUZZ)
     add_subdirectory(tests/fuzz)
 endif()
 
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND RAYOMD_EMOJI)
     add_subdirectory(tests)
 endif()
