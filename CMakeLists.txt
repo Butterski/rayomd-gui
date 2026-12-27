@@ -51,6 +51,11 @@ else()
     add_link_options("$<$<CONFIG:Release>:-Wl,-z,relro,-z,now;-Wl,-z,noexecstack>")
 endif()
 
+# No multiply-add fused into one operation with one rounding, as GCC makes them by itself where the CPU it builds for has
+# them (-march=native, a compiler set to x86-64-v3): the kernels then give the pixels of the C++ they are held to in every
+# build. Plain x86-64 has no such operation: its code is the same with and without the flag.
+add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off>")
+
 # libFuzzer harnesses of the app's readers of outside data (tests/fuzz, preset linux-fuzz): every
 # object, the engine's included, gets coverage instrumentation, ASan and UBSan (any finding aborts).
 option(RGUI_FUZZ "Build the libFuzzer harnesses of tests/fuzz (Clang on Linux)" OFF)

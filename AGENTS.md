@@ -117,7 +117,8 @@ The Markdown in the text editor is the only document: an edit made on a DOCX pag
   D-Bus wire, Hyprland IPC) and the CRC-32 table. x86-64 GNU assembly (`.S`, through the C
   preprocessor) for the older pixel and JPEG kernels, SSE2 and AVX2 intrinsics
   (`__attribute__((target("avx2")))`, chosen once by `ActiveKernels`) for new ones; every
-  kernel has a C++ scalar reference, and the two must agree bit for bit (`kernels.*` tests).
+  kernel has a C++ scalar reference, and the two must agree bit for bit (`kernels.*` tests), in builds for newer
+  CPUs too: `-ffp-contract=off` keeps GCC from fusing multiply-adds there (try `-DCMAKE_CXX_FLAGS=-march=x86-64-v3`).
 - Toolchain: GCC or Clang only (MinGW-w64 UCRT64 on Windows), x86-64 only, CMake 3.21 or newer.
 - No libm calls: rounding, floor, ceil and sqrt go through `RayoMd::ExactMath`
   (`external/rayomd/src/common/exact_math.h`). Nothing needs trigonometry: icons have no arcs,
