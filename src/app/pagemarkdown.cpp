@@ -37,6 +37,26 @@ std::string Plain(std::string_view text) {
     return out;
 }
 
+namespace {
+
+// `text` from the first thing it shows on.
+std::string_view FromShown(std::string_view text) {
+    for (;;) {
+        text.remove_prefix(std::min(text.find_first_not_of(" \n\t"), text.size()));
+        if (text.substr(0, kGhost.size()) != kGhost) return text;
+        text.remove_prefix(kGhost.size());
+    }
+}
+
+} // namespace
+
+bool ShowsNothing(std::string_view text) { return FromShown(text).empty(); }
+
+bool IsObject(std::string_view text) {
+    text = FromShown(text);
+    return text.substr(0, doc::kObjectBytes) == doc::kObject && ShowsNothing(text.substr(doc::kObjectBytes));
+}
+
 std::string Letters(std::string_view text) {
     std::string out;
     for (const char c : Plain(text)) {
@@ -401,6 +421,16 @@ std::string NoComments(std::string text) {
     return text;
 }
 
+size_t BehindHidden(std::string_view line) {
+    size_t text = 0;
+    while (line.compare(text, 2, "%%") == 0) {
+        const size_t close = line.find("%%", text + 2);
+        if (close == std::string_view::npos) break;
+        text = std::min(line.find_first_not_of(" \t", close + 2), line.size());
+    }
+    return text;
+}
+
 std::string DialectMarks(std::string_view line) {
     std::string marks(line.size(), 0);
     const auto mark = [&](size_t from, size_t to) { std::fill(marks.begin() + static_cast<std::ptrdiff_t>(from), marks.begin() + static_cast<std::ptrdiff_t>(to), 1); };
@@ -486,6 +516,7 @@ bool MadePicture(std::string_view content, std::string_view shows) {
 }
 
 bool IsPicture(std::string_view source) {
+    if (source.substr(0, 2) == "<a") return source.find("<img") != std::string_view::npos;   // one in a link
     return source.substr(0, 2) == "![" || source.substr(0, 3) == "[![" || source.substr(0, 4) == "<img";
 }
 

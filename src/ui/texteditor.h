@@ -99,6 +99,8 @@ public:
     std::string_view Text() { return buffer_.View(); }
     std::string CopyText() const { return buffer_.CopyText(); }
     const TextBuffer& Buffer() const { return buffer_; }
+    // The place before `pos`, to which Backspace takes: a character back, or an emoji shown as a picture.
+    size_t StepBack(size_t pos) const { return OutOfEmoji(buffer_.Prev(pos), false); }
     // Counts every change of the text (edits, undo, redo; not SetText).
     uint64_t Revision() const { return revision_; }
     // Called after every change of the text.
@@ -254,7 +256,6 @@ private:
     }
     // `pos`, or where that is inside an emoji shown as a picture, the emoji's end (`after`) or start.
     size_t OutOfEmoji(size_t pos, bool after) const;
-    size_t StepBack(size_t pos) const { return OutOfEmoji(buffer_.Prev(pos), false); }
     size_t StepOn(size_t pos) const { return OutOfEmoji(buffer_.Next(pos), true); }
 
     // Has the row being drawn show an emoji at `col`.

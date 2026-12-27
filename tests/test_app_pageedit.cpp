@@ -65,6 +65,14 @@ RGUI_TEST("app.pageedit.enter") {
     CHECK_EQ(Rig("- [x] a\x01").Press(Key::Enter).Type("b").Markdown(), "- [x] a\n- [ ] b");
     CHECK_EQ(Rig("- [x] \x01" "a").Press(Key::Enter).Markdown(), "- [ ] \n- [x] a");
     CHECK_EQ(Rig("9. \x01" "a\n10. b").Press(Key::Enter).Type("c").Markdown(), "9. \n10. ca\n11. b");
+    // A task without text ends the list as any item does, and a deeper one goes up a level.
+    CHECK_EQ(Rig("- [ ] a\x01").Press(Key::Enter).Press(Key::Enter).Type("b").Markdown(), "- [ ] a\n\nb");
+    CHECK_EQ(Rig("- [ ] a\n- [ ] \n- [ ] c\x01").Press(Key::Up).Press(Key::Enter).Type("b").Markdown(), "- [ ] a\n\nb\n\n- [ ] c");
+    CHECK_EQ(Rig("- [ ] a\n  - [ ] \x01").Press(Key::Enter).Type("b").Markdown(), "- [ ] a\n- [ ] b");
+    // A rule is there still, and a formula as it is written: in one line its comment would take the rest.
+    CHECK_EQ(Rig("a\n\n\x01---\n\nb").Press(Key::Enter).Type("x").Markdown(), "a\n\n---\n\nx\n\nb");
+    CHECK_EQ(Rig("a\n\n$x$ \x02" "b\n\nc\x01").Press(Key::Enter).Markdown(), "a\n\n$x$\n\n");
+    CHECK_EQ(Rig("a\n\n\x01$$\nx % c\n+ y\n$$ {#eq:q}").Press(Key::Enter).Markdown(), "a\n\n\n\n$$\nx % c\n+ y\n$$ {#eq:q}");
     CHECK_EQ(Rig("> a\x01").Press(Key::Enter).Type("b").Page(), "> a\n> b|");
     CHECK_EQ(Rig("> a\x01").Press(Key::Enter).Press(Key::Enter).Type("b").Page(), "> a\nb|");
     CHECK_EQ(Rig("> a\x01\n>\n> - ").Press(Key::Right).Type("b").Markdown(), "> a\n>\n> - b");   // not on the quote's blank line
@@ -90,6 +98,11 @@ RGUI_TEST("app.pageedit.erasing") {
     // A picture that is missing shows its words, and stays a picture.
     CHECK_EQ(Rig("a ![p q](gone.png)\x01 b").Type("x").Markdown(), "a ![p q](gone.png)x b");
     CHECK_EQ(Rig("a ![p q](gone.png)\x01 b").Press(Key::Backspace).Markdown(), "a  b");
+    // One of HTML is a thing as any other, by itself and in a link, which stays around it.
+    CHECK_EQ(Rig("a <img src=\"gray.jpg\"> b \x01" "c d").Type("*x").Markdown(), "a <img src=\"gray.jpg\"> b *xc d");
+    CHECK_EQ(Rig("<a href=\"u\"><img alt=\"p\" src=\"x.svg\"></a>\x01\n\nb").Type("a").Markdown(), "<a href=\"u\"><img alt=\"p\" src=\"x.svg\"></a>\n\na\n\nb");
+    CHECK_EQ(Rig("a <a href=\"u\"><img src=\"gray.jpg\"></a> **b\x01 c**").Press(Key::Enter).Markdown(), "a [<img src=\"gray.jpg\">](u) **b**\n\n**c**");
+    CHECK_EQ(Rig("[![p](gray.jpg)](u) **b\x01 c**").Press(Key::Enter).Markdown(), "[![p](gray.jpg)](u) **b**\n\n**c**");
     CHECK_EQ(Rig("a ![p q](gone.png)\x01 b").Press(Key::Left).Type("*").Markdown(), "a *![p q](gone.png) b");
     CHECK_EQ(Rig("\x01![p q](gone.png)").Type("x").Markdown(), "x\n\n![p q](gone.png)");
     CHECK_EQ(Rig("- [ ] ![p q](gone.png)\x01").Type("x").Markdown(), "- [ ] ![p q](gone.png)\n\n  x");
@@ -227,6 +240,12 @@ RGUI_TEST("app.pageedit.emoji") {
         copied.Press(Key::Right, kShift).Press(Key::X, kCtrl);
         CHECK_EQ(copied.clipboard, emoji);
         CHECK_EQ(copied.Page(), "a|b");
+        // Before the next build too.
+        Rig fast = rig("a **" + emoji + "\x01** b");
+        fast.page.Type("x");
+        for (int i = 0; i < 2; i++) fast.page.Key(Key::Backspace, 0, nullptr, 600);
+        fast.Build();
+        CHECK_EQ(fast.Markdown(), "a  b");
     }
 }
 
@@ -408,6 +427,7 @@ RGUI_TEST("app.pageedit.fast_backspace_in_style") {
 RGUI_TEST("app.pageedit.spaces_erased") {
     CHECK_EQ(Rig("n\x01").Type("  ").Press(Key::Backspace).Markdown(), "n ");
     CHECK_EQ(Rig("n\x01").Type("  ").Press(Key::Backspace).Press(Key::Backspace).Markdown(), "n");
+    CHECK_EQ(Rig("a hot\x01\ncode").Type(" ").Press(Key::Backspace).Markdown(), "a hot\ncode");
     CHECK_EQ(Rig("| a\x01 |\n|---|").Type(" ").Press(Key::Backspace).Markdown(), "| a |\n|---|");
     CHECK_EQ(Rig("```\na\x01 b\n```").Type(" ").Press(Key::Backspace).Markdown(), "```\na b\n```");
 }
@@ -452,6 +472,8 @@ RGUI_TEST("app.pageedit.stays_text") {
 RGUI_TEST("app.pageedit.note_links") {
     const auto entered = [](const std::string& markdown) { return Rig(markdown, true).Press(Key::Enter).Markdown(); };
     CHECK_EQ(entered("See [[note]] for more\x01 of it."), "See [[note]] for more\n\nof it.");
+    CHECK_EQ(Rig("See for\x01 %%not now%% more", true).Press(Key::Enter).Type("a").Markdown(), "See for\n\n%%not now%% amore");
+    CHECK_EQ(Rig("**for\x01 %%not now%% more**", true).Press(Key::Enter).Type("a").Page(), "for\na|more");
     CHECK_EQ(entered("See [[note|that]] **for\x01 more** of%%not now%% it. ^id"), "See [[note|that]] **for**\n\n**more** of%%not now%% it. ^id");
     CHECK_EQ(Rig("See [[note]]\x01 for", true).Press(Key::Enter, kShift).Markdown(), "See [[note]]  \nfor");
     CHECK_EQ(Rig("- ![[note]] b\x01", true).Press(Key::Enter, kShift).Type("c").Markdown(), "- ![[note]] b  \n  c");

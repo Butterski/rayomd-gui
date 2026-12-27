@@ -183,7 +183,7 @@ bool PageEditor::Waiting(Event event) {
     if (queue_.empty() && event.kind == Event::Kind::Key && event.key == rgui::Key::Backspace && event.mods == 0 && !editor_.HasSelection() &&
         plainBegin_ != kNoSource && editor_.Caret() > plainBegin_ && editor_.Caret() <= plainEnd_) {
         // Inside text that shows as it is written the character before goes without a map.
-        const size_t at = editor_.Caret(), before = editor_.Buffer().Prev(at), line = LineStart(at);
+        const size_t at = editor_.Caret(), before = editor_.StepBack(at), line = LineStart(at);
         const size_t from = std::max(line, at - std::min(at, ui::markdown::kMaxFilterBytes)), to = std::min(LineEnd(at), at + ui::markdown::kMaxFilterBytes);
         if ((before > plainBegin_ && !Refers(Copy(from, at), {}, Copy(at, to))) || inCodeBlock_) {
             editor_.HandleKey(rgui::Key::Backspace, 0, nullptr);
@@ -270,9 +270,10 @@ bool PageEditor::FindThing(Paragraph& out) const {
             if (from == to && IsFence(source) && source.compare(3, 4, "math") != 0) return false;   // nor is what its place is not known of
         }
         const std::string first = Copy(out.begin, std::min(out.end, out.begin + 4));
-        const bool object = Plain(chunk.Text(paragraph)) == std::string_view(doc::kObject, doc::kObjectBytes);
+        const bool object = IsObject(chunk.Text(paragraph));
+        const bool picture = IsPicture(first) || (from != to && first.compare(0, 2, "<a") == 0 && IsPicture(PieceSource(out, *from)));
         out.whole = (object && first.find_first_of("$!`\\[<") == 0 && (first[0] != '`' || IsFence(first)) && first.compare(0, 2, "[^") != 0 && first != "<!--") ||
-                    (IsPicture(first) && std::all_of(from, to, [&](const doc::Piece& piece) { return !piece.copied && piece.source == from->source; }));
+                    (picture && std::all_of(from, to, [&](const doc::Piece& piece) { return !piece.copied && piece.source == from->source; }));
     }
     if (out.whole && out.end > out.begin && editor_.Buffer().At(out.end - 1) == '}') {
         const std::string tail = Copy(std::max(out.begin, out.end - std::min(out.end, kMaxLabel)), out.end);

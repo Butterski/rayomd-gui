@@ -344,7 +344,7 @@ void PageEditor::EraseNow(bool forward, bool word) {
 }
 
 // Takes the space before the caret where the page does not show it as a character of its own: the one typed in an empty
-// paragraph, or one of those side by side, of which the page has one. False when there is none.
+// paragraph, or one of those side by side, a line's end among them, of which the page has one. False when there is none.
 bool PageEditor::EraseSpace(const Paragraph& p, bool word) {
     const size_t at = editor_.Caret(), line = LineStart(at);
     const auto blank = [&](size_t i) { return i < editor_.Buffer().Size() && Blank(editor_.Buffer().At(i)); };
@@ -354,7 +354,8 @@ bool PageEditor::EraseSpace(const Paragraph& p, bool word) {
         const size_t from = p.style->role == doc::Role::Heading ? p.begin : line + (prefix.list || prefix.quote ? prefix.markerEnd : 0);
         goes = at > from && blank(at - 1) && (!p.cell || (at > 1 && blank(at - 2)));
     } else if (!p.empty && !word) {
-        goes = at > p.begin + 1 && at <= LineEnd(p.end) && blank(at - 1) && (blank(at - 2) || blank(at)) && Copy(line, at).find_first_not_of(" \t>") != std::string::npos;
+        goes = at > p.begin + 1 && at <= LineEnd(p.end) && blank(at - 1) && (blank(at - 2) || blank(at) || at == LineEnd(at)) &&
+               Copy(line, at).find_first_not_of(" \t>") != std::string::npos;
     }
     if (goes) Apply({{at - 1, 1, ""}}, at - 1);
     return goes;

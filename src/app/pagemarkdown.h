@@ -39,6 +39,10 @@ inline bool AllBlank(std::string_view text) { return std::all_of(text.begin(), t
 // no ghosts, none behind a formula or picture either: behind a display formula in a sentence the page shows none.
 std::string Plain(std::string_view text);
 
+// Whether `text` shows nothing, and whether it shows one object and nothing else: what Plain would tell, without the copy.
+bool ShowsNothing(std::string_view text);
+bool IsObject(std::string_view text);
+
 // `text` without its spaces, line ends and ghosts.
 std::string Letters(std::string_view text);
 
@@ -145,6 +149,9 @@ std::string Continuation(std::string_view prefix);
 std::string Relined(std::string_view content, std::string_view from, const std::string& to);
 
 std::string NoComments(std::string text);
+
+// Where the text of a line begins behind words between "%%", which Obsidian's dialect hides; 0 for a line that begins with none.
+size_t BehindHidden(std::string_view line);
 
 // Which bytes of a line are marks that only Obsidian's dialect takes for some, each 1: "[[note|" and "]]" of a link to a note,
 // "==" around marked text, "%%words%%".

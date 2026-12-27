@@ -102,6 +102,10 @@ size_t PageEditor::BehindEnds(size_t at, size_t end) const {
     }
 }
 
+// How much of `tail`, the second part as it is written, stands before what the page shows of it: there the caret would be in the
+// paragraph above.
+size_t PageEditor::HiddenFirst(const Split& split, std::string_view tail) const { return obsidian_ && split.last.empty() ? BehindHidden(tail) : 0; }
+
 // Splits with the text on both sides left as it is written; false when that does not say it.
 bool PageEditor::SplitPlainly(Split& split) {
     const Paragraph& p = split.p;
@@ -131,7 +135,7 @@ bool PageEditor::SplitPlainly(Split& split) {
         if (!p.cell && PartsTurn(split, before, behind, head, tail)) return false;
         const std::string text = split.first + split.between + split.last;
         split.edits.insert(split.edits.begin(), {stop, start - stop, text + (tail.empty() ? Below(p, split.between) : std::string())});
-        Apply(std::move(split.edits), stop + text.size());
+        Apply(std::move(split.edits), stop + text.size() + HiddenFirst(split, behind));
         return true;
     }
     return false;
@@ -179,7 +183,7 @@ void PageEditor::SplitAnew(Split& split) {
         if (LineEnd(p.end) > p.end) tail = NoLastMark(std::move(tail));
         if (IsRule(split.marker + tail)) tail.insert(0, 1, '\\');
     }
-    const size_t caret = p.begin + head.size() + split.between.size() + split.last.size();
+    const size_t caret = p.begin + head.size() + split.between.size() + split.last.size() + HiddenFirst(split, tail);
     size_t end = p.end;
     if (tail.empty()) {
         while (p.followed && split.edits.empty() && end < editor_.Buffer().Size() && Blank(editor_.Buffer().At(end))) end++;   // up to the formula
@@ -283,13 +287,11 @@ std::vector<ui::TextEditor::Replacement> PageEditor::NumbersBehind(const Paragra
 
 // The next item of a list, or no item any more where the one there is has no text.
 void PageEditor::EnterInItem(const Paragraph& p, const ui::markdown::LinePrefix& prefix) {
-    if (p.empty) {
-        RemoveMarker(p);
-        return;
-    }
-    if (LoneBox(p)) {
-        const size_t from = p.lineStart + prefix.quoteEnd;
-        Apply({{from, p.end - from, ""}}, from);
+    const bool box = LoneBox(p);   // which goes with the marker
+    if (box || ShowsNothing(map_->ChunkOf(p.at).Text(FirstAt(p.at), p.textEnd))) {
+        Paragraph bare = p;
+        if (box) bare.begin = bare.end = LineEnd(p.end);
+        RemoveMarker(bare);
         return;
     }
     // At the start of its text the new item comes above it, set off from text it would make a heading of.
@@ -341,6 +343,12 @@ void PageEditor::EnterInHeading(const Paragraph& p, const std::string& continuat
 
 // A paragraph of what is behind the caret in a paragraph of text, or an empty one between blank lines.
 void PageEditor::EnterInText(const Paragraph& p, const std::string& continuation, const std::string& between) {
+    if (p.whole && !p.led && caret_.at == p.at.at) {
+        // Above a picture or a formula, which stays as it is written, or below a rule, which has one side.
+        if (p.textEnd > p.at.at) Apply({{p.begin, 0, between}}, p.begin + between.size());
+        else TypeBeside(p, {});
+        return;
+    }
     if (caret_.at == p.textEnd) {
         const size_t line = LineEnd(p.end);
         if (line < editor_.Buffer().Size() && !BlankAt(line + 1)) {

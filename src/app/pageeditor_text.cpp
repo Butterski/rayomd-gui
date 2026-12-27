@@ -104,7 +104,7 @@ size_t PageEditor::BehindLetters(std::string_view content, size_t letters, doc::
     for (const TinyPdf::Internal::InlinePiece& piece : pieces) {
         const std::string_view source = std::string_view(line).substr(piece.from, piece.size);
         if (!piece.copied && source.compare(0, 4, "![](") == 0 && place == doc::InlinePlace::Heading) continue;   // which does not show
-        if (!piece.copied && (source[0] == '$' || source.compare(0, 2, "![") == 0 || (source.size() > 2 && source.compare(0, 2, "\\(") == 0) || source.compare(0, 2, "[^") == 0)) {
+        if (!piece.copied && (source[0] == '$' || IsPicture(source) || (source.size() > 2 && source.compare(0, 2, "\\(") == 0) || IsNote(source))) {
             seen += doc::kObjectBytes;   // one thing of the page
             if (seen >= letters) return piece.from + piece.size;
             continue;
@@ -494,7 +494,9 @@ std::vector<doc::InlineSpan> PageEditor::Spans(const Paragraph& p, uint32_t from
             const bool known = map_->SourceRange({p.at.part, p.at.paragraph, a}, b, begin, end);
             doc::InlineSpan whole = RawSpan(known && !piece.copied ? Copy(begin, end) : std::string());
             if (whole.text.size() > 1 && (IsPicture(whole.text) || IsFormula(whole.text) || IsNote(whole.text) || (map_->References() && IsReference(whole)))) {
-                if (IsReference(whole)) whole.link = gaps.links[of];
+                const bool picture = IsPicture(whole.text) && whole.text[0] != '[' && whole.text[1] != 'a';   // without the link it may be in
+                if (picture || IsReference(whole)) whole.link = gaps.links[of];
+                if (picture && !marks && whole.link.empty() && run.link != kNone) whole.link = chunk.Text(chunk.links[run.link].begin, chunk.links[run.link].end);
                 if (begin != thing) spans.push_back(std::move(whole));
                 thing = begin;
                 continue;

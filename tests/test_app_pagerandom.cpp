@@ -708,6 +708,9 @@ private:
         Wanted wanted;
         wanted.view = before_;
         if (!before_.caret.Valid()) return rgui::test::CheckPlaces(rig_);
+        if (!forward && caret_ > 0 && markdown_[caret_ - 1] == ' ' && markdown_[caret_] == '\n' && rig_.Markdown() == std::string(markdown_).erase(caret_ - 1, 1)) {
+            return rgui::test::CheckPlaces(rig_);   // the space at a line's end, which the page has once with that
+        }
         PageLine& line = wanted.view.lines[before_.caret.line];
         const std::string text = line.text;
         size_t from = before_.caret.at, to = from;

@@ -238,6 +238,7 @@ private:
     std::string HeadingEnd(const Paragraph& p, std::vector<Replacement>& edits) const;
     std::string Below(const Paragraph& p, const std::string& between) const;
     void SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits = {}, const std::string& first = {}, const std::string& last = {});
+    size_t HiddenFirst(const Split& split, std::string_view tail) const;
     bool SplitPlainly(Split& split);
     void SplitAnew(Split& split);
     void BreakLine(const Paragraph& p, const std::string& between);
