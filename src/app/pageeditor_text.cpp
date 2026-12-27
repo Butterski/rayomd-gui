@@ -176,7 +176,9 @@ struct PageEditor::Placing {
     bool part = false;          // of a sentence, in the rest of which a mark could end
     size_t k = 0;               // which of the spans
     bool before = false;        // a reference or a picture is behind
-    std::string ahead{};        // the end of what is written before it, where a name may begin
+    std::string words{};        // it behind what is written before it from the last "{" on, where a name would begin
+    size_t start = 0;           // where it begins in `words`
+    size_t brace = 0;           // and where the last "{" up to the sign is; npos without one
     std::vector<TinyPdf::Internal::InlinePiece> pieces{};   // it as references are looked for in it
 };
 
@@ -187,6 +189,8 @@ std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpa
         else spans.push_back(span);
     }
     const doc::ReferenceWriter* const references = map_ ? map_->References() : nullptr;
+    const auto link = std::find_if(spans.rbegin(), spans.rend(), [](const doc::InlineSpan& span) { return IsReference(span) || ShowsPicture(span); });
+    const size_t beforeLinks = static_cast<size_t>(spans.rend() - link);   // that many spans, up to the last reference or picture
     std::vector<doc::InlineSpan> out;
     out.reserve(spans.size());
     Placing one{spans, caption, place, part};
@@ -198,9 +202,13 @@ std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpa
         }
         const std::string& text = spans[k].text;
         one.k = k;
-        one.ahead.clear();
-        for (size_t from = out.size(); from > 0 && one.ahead.size() < 64;) one.ahead.insert(0, out[--from].text);
-        one.before = std::any_of(spans.begin() + static_cast<std::ptrdiff_t>(k), spans.end(), [](const doc::InlineSpan& span) { return IsReference(span) || ShowsPicture(span); });
+        one.words.clear();
+        for (size_t from = out.size(); from > 0 && one.words.size() < 64;) one.words.insert(0, out[--from].text);
+        one.words.erase(0, std::min(one.words.rfind('{'), one.words.size()));
+        one.brace = one.words.empty() ? std::string::npos : 0;
+        one.start = one.words.size();
+        one.words += text;
+        one.before = k < beforeLinks;
         one.pieces.clear();
         if (references && text.find('@') != std::string::npos) {
             std::string read = text;
@@ -219,6 +227,7 @@ std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpa
         };
         size_t from = 0;
         for (size_t at = 0; at < text.size() && !like.code; at++) {
+            if (text[at] == '{') one.brace = one.start + at;
             std::string written = SignAt(one, at);
             if (written.empty()) continue;
             if (at > from) add(text.substr(from, at - from), false);
@@ -268,7 +277,7 @@ std::string PageEditor::SignAt(const Placing& one, size_t at) const {
     case '"': return one.caption == Caption::Fence ? Backslashed('"') : "";
     case '`': return one.caption == Caption::Fence ? kBacktick : "";
     case '}': {
-        const auto names = [&](size_t end) { return engine::LabelEnds(one.ahead + text.substr(0, end)).kind != engine::Label::None; };
+        const auto names = [&](size_t end) { return engine::LabelAt(std::string_view(one.words).substr(0, one.start + end), one.brace).end == one.start + end; };
         return names(at + 1) || (at > 0 && text[at - 1] == '}' && names(at)) ? std::string(kBrace) : std::string();
     }
     case '@': {
@@ -465,10 +474,12 @@ std::vector<doc::InlineSpan> PageEditor::Spans(const Paragraph& p, uint32_t from
     const doc::CharStyle base = Base(p);
     const Gaps gaps = ReadGaps(p, marks);
     size_t thing = kNoSource;   // where the last reference or picture is written, whose other texts are the same one
+    uint32_t first = paragraph.pieceBegin;   // of a run's pieces: both are in the order of the text
     for (uint32_t i = paragraph.runBegin; i < paragraph.runEnd; i++) {
         const doc::Run& run = chunk.runs[i];
         const doc::InlineSpan like = LookOf(run, base);
-        for (uint32_t k = paragraph.pieceBegin; k < paragraph.pieceEnd; k++) {
+        while (first < paragraph.pieceEnd && chunk.pieces[first].end <= run.begin) first++;
+        for (uint32_t k = first; k < paragraph.pieceEnd && chunk.pieces[k].begin < run.end; k++) {
             const doc::Piece& piece = chunk.pieces[k];
             const uint32_t a = std::max({piece.begin, run.begin, from}), b = std::min({piece.end, run.end, to});
             if (a >= b) continue;

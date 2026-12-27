@@ -474,17 +474,14 @@ bool PageMap::SourceRange(const TextPosition& from, uint32_t to, size_t& begin, 
     const Paragraph& paragraph = ParagraphOf(from);
     if (base == kNoSource || !paragraph.sourced) return false;
     const std::vector<Piece>& pieces = ChunkOf(from).pieces;
-    bool any = false;
-    for (uint32_t i = paragraph.pieceBegin; i < paragraph.pieceEnd; i++) {
-        const Piece& piece = pieces[i];
-        if (piece.end <= from.at || piece.begin >= to) continue;
-        const uint32_t a = piece.copied && from.at > piece.begin ? piece.source + (from.at - piece.begin) : piece.source;
-        const uint32_t b = piece.copied && to < piece.end ? piece.source + (to - piece.begin) : piece.sourceEnd;
-        if (!any) begin = WithoutGhost(base + a);
-        end = WithoutGhost(base + b);
-        any = true;
-    }
-    return any;
+    const auto start = pieces.begin() + paragraph.pieceBegin, stop = pieces.begin() + paragraph.pieceEnd;
+    const auto first = std::partition_point(start, stop, [&](const Piece& a) { return a.end <= from.at; });
+    const auto behind = std::partition_point(first, stop, [&](const Piece& a) { return a.begin < to; });
+    if (first == behind) return false;
+    const Piece& last = *(behind - 1);
+    begin = WithoutGhost(base + first->source + (first->copied && from.at > first->begin ? from.at - first->begin : 0));
+    end = WithoutGhost(base + (last.copied && to < last.end ? last.source + (to - last.begin) : last.sourceEnd));
+    return true;
 }
 
 bool PageMap::ParagraphRange(const TextPosition& p, size_t& begin, size_t& end) const {
