@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Keys pressed on a page before it shows the ones before them are to do what they do when each waits for the page: the same
 // keys on the same document, once with a build after each and once with one after all.
+// Each sixth document has emoji shown as pictures.
 #include "runner.h"
 
+#include "emoji_font.h"
 #include "page_random.h"
+
+#include "text/emoji.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -28,7 +32,7 @@ struct Press {
     std::string name;
 };
 
-Press RandomPress(Random& random) {
+Press RandomPress(Random& random, bool emoji) {
     static const char* const kTexts[] = {"a", "b", "Z", "7", " ", " ", "*", "_", "`", "[", "]", "(", ")", "<", ">", "&", "~", "#", "-", "+", ".", "!", "|", "\\", "$", ":", "=", "@", "\"", "{", "}",
                                          "^", "%", "\xC5\xBC", "is"};
     static const struct {
@@ -37,7 +41,7 @@ Press RandomPress(Random& random) {
     } kKeys[] = {{Key::Backspace, "Backspace"}, {Key::Backspace, "Backspace"}, {Key::Enter, "Enter"}, {Key::Left, "Left"}, {Key::Right, "Right"}, {Key::Delete, "Delete"}};
     Press press;
     if (random(5) < 3) {
-        press.text = random(kTexts);
+        press.text = emoji && random(3) == 0 ? random(rgui::test::kAllEmoji) : random(kTexts);
         press.name = "'" + press.text + "'";
     } else {
         const auto& key = kKeys[random(std::size(kKeys))];
@@ -68,9 +72,10 @@ std::string Seen(const PageRig& rig) {
 
 std::string Marked(const PageRig& rig) { return rig.Markdown().insert(rig.editor.Caret(), "\xE2\x96\xAE"); }
 
-// Empty, or what differs after `presses` on `markdown` with the caret at `caret`.
-std::string Differs(const std::string& markdown, size_t caret, bool obsidian, const std::vector<Press>& presses) {
-    PageRig slow(markdown, obsidian), fast(markdown, obsidian);
+// Empty, or what differs after `presses` on `markdown` with the caret at `caret`; with `emoji`, whose switch is on, those are
+// pictures.
+std::string Differs(const std::string& markdown, size_t caret, bool obsidian, rgui::doc::FontLibrary* emoji, const std::vector<Press>& presses) {
+    PageRig slow(markdown, obsidian, false, emoji), fast(markdown, obsidian, false, emoji);
     for (PageRig* const rig : {&slow, &fast}) {
         rig->editor.Select(caret, caret);
         rig->Build();
@@ -103,8 +108,13 @@ RGUI_TEST("app.pageedit.fast") {
     };
     const bool one = std::getenv("RGUI_PAGEEDIT_SEED") != nullptr;
     const unsigned from = one ? number("RGUI_PAGEEDIT_SEED", 0) : number("RGUI_PAGEEDIT_FROM", 0), seeds = one ? 1 : number("RGUI_PAGEEDIT_SEEDS", 300);
+    const rgui::test::UseEmojiFont font(rgui::test::UseEmojiFont::Kind::Layers);
+    rgui::text::FontIndex index;
+    rgui::doc::FontLibrary fonts(index);
+    fonts.SetEmoji(true);
     unsigned failures = 0;
     for (unsigned seed = from; seed < from + seeds && failures < number("RGUI_PAGEEDIT_FAILURES", 5); seed++) {
+        rgui::doc::FontLibrary* const emoji = seed % 6 == 5 ? &fonts : nullptr;
         Random random(seed);
         const bool obsidian = random(5) == 0;
         std::string document = PageRig(rgui::test::RandomDocument(random, obsidian), obsidian).Markdown();
@@ -112,14 +122,14 @@ RGUI_TEST("app.pageedit.fast") {
             size_t caret = random(document.size() + 1);
             while (caret > 0 && caret < document.size() && (static_cast<unsigned char>(document[caret]) & 0xC0) == 0x80) caret--;
             std::vector<Press> presses(2 + random(6));
-            for (Press& press : presses) press = RandomPress(random);
-            std::string problem = Differs(document, caret, obsidian, presses);
+            for (Press& press : presses) press = RandomPress(random, emoji != nullptr);
+            std::string problem = Differs(document, caret, obsidian, emoji, presses);
             if (problem.empty()) continue;
             // As few keys, and as few lines, as still differ.
             for (size_t i = 0; i < presses.size();) {
                 std::vector<Press> fewer = presses;
                 fewer.erase(fewer.begin() + static_cast<std::ptrdiff_t>(i));
-                if (Differs(document, caret, obsidian, fewer).empty()) i++;
+                if (Differs(document, caret, obsidian, emoji, fewer).empty()) i++;
                 else presses = std::move(fewer);
             }
             for (size_t size = document.size(); one && size > 0; size /= 2) {
@@ -128,7 +138,7 @@ RGUI_TEST("app.pageedit.fast") {
                     const std::string less = document.substr(0, at) + document.substr(end);
                     const size_t place = caret >= end ? caret - (end - at) : std::min(caret, at);
                     const auto within = [](const std::string& text, size_t i) { return i < text.size() && (static_cast<unsigned char>(text[i]) & 0xC0) == 0x80; };
-                    if (within(document, at) || within(document, end) || Differs(less, place, obsidian, presses).empty()) {
+                    if (within(document, at) || within(document, end) || Differs(less, place, obsidian, emoji, presses).empty()) {
                         at = end;
                         continue;
                     }
@@ -138,7 +148,7 @@ RGUI_TEST("app.pageedit.fast") {
             }
             std::string keys;
             for (const Press& press : presses) keys += " " + press.name;
-            std::printf("app.pageedit.fast seed %u:%s\n%s\n%s", seed, keys.c_str(), std::string(document).insert(caret, "\xE2\x96\xAE").c_str(), Differs(document, caret, obsidian, presses).c_str());
+            std::printf("app.pageedit.fast seed %u:%s\n%s\n%s", seed, keys.c_str(), std::string(document).insert(caret, "\xE2\x96\xAE").c_str(), Differs(document, caret, obsidian, emoji, presses).c_str());
             failures++;
             break;
         }

@@ -452,6 +452,10 @@ RGUI_TEST("app.pageedit.around_a_key") {
     CHECK_EQ(Rig("# On\x01" "e {x}\n\nt").Press(Key::Enter).Markdown(), "# On\n\ne {x}\n\nt");   // no name
     CHECK_EQ(Rig("# On\x01" "e {#sec:x}\n\nt").Press(Key::Enter).Markdown(), "# On {#sec:x}\n\ne\n\nt");
     CHECK_EQ(Rig("*a* \x01 *b*").Type("`").Page(), "a `|b");
+    CHECK_EQ(Rig("b\x01$$y$$ {#eq:e}").Type("\\").Markdown(), "b\\\\$$y$$ {#eq:e}");   // no escape for the formula
+    CHECK_EQ(Rig("[]\x01$$y$${#eq:e}]()}").Press(Key::Backspace).Markdown(), "\\[$$y$${#eq:e}]()}");   // no link around it
+    CHECK_EQ(Rig("a\n~~b\x01~~ r").Press(Key::Backspace).Markdown(), "a\n r");   // no fence
+    CHECK_EQ(Rig("1. +\x01+\n   a").Press(Key::Enter, kShift).Markdown(), "1. \\+  \n   \\+\n   a");   // no item, whatever comes behind it
 }
 
 // What an edit puts at a line's start, or into another block, stays the text it was.
