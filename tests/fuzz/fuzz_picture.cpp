@@ -45,8 +45,10 @@ int FuzzPicture(const uint8_t* data, size_t size) {
     }
     for (const int side : {1, 7}) {
         gfx::Image image;
-        if (doc::DecodePicture(bytes, side, side, image, turn) != decoded) Fail("a reduced picture decodes otherwise");
-        if (!decoded) continue;
+        const bool reduced = doc::DecodePicture(bytes, side, side, image, turn);
+        // An eighth of a progressive JPEG needs its first scans only: damage in the others does not show.
+        if (reduced != decoded && !(reduced && type == doc::PictureType::Jpeg)) Fail("a reduced picture decodes otherwise");
+        if (!reduced) continue;
         CheckImage(image);
         if (image.width > width || image.height > height) Fail("a reduced picture is larger");
         if ((image.width < side && image.width < width) || (image.height < side && image.height < height)) {

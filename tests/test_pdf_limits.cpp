@@ -86,12 +86,12 @@ void Print(const char* what, const RenderStats& stats, double ms) {
 const char kHelvetica[] = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
                           "/Encoding /WinAnsiEncoding >> >> >>";
 
-// The page of 30 half-transparent page-size fills at 4000 px: ~0.5 G blended pixels, within the
-// pixel limit, slow on purpose.
+// A page slow on purpose, whatever the machine: three fills of the page, half-transparent and in the mode that takes longest,
+// 48 M pixels at 4000 across, near the pixel limit.
 std::string HeavyPage() {
     std::string content;
-    for (int i = 0; i < 30; i++) content += "q /G gs 0." + std::to_string(10 + i) + " g 0 0 100 100 re f Q\n";
-    return PagePdf(content, "<< /ExtGState << /G << /ca 0.5 >> >> >>");
+    for (const char* red : {"0.1", "0.5", "0.9"}) content += "q /G gs " + std::string(red) + " 0.2 0.7 rg 0 0 100 100 re f Q\n";
+    return PagePdf(content, "<< /ExtGState << /G << /ca 0.5 /BM /Saturation >> >> >>");
 }
 
 // A Flate-compressed DeviceGray image of `size` x `size` pixels of value `gray`.
