@@ -4,6 +4,10 @@
 #include "emoji_font.h"
 #include "page_rig.h"
 
+#include "common/file_io.h"
+#include "ui/textbuffer.h"
+
+#include <algorithm>
 #include <string>
 #include <string_view>
 
@@ -86,6 +90,7 @@ RGUI_TEST("app.pageedit.enter") {
     CHECK_EQ(Rig("| a\x01 | b |\n|---|---|\n| c | d |").Press(Key::Enter).Type("x").Markdown(), "| a<br>x | b |\n|---|---|\n| c | d |");
     // A picture's tag alone on a line would begin a block of HTML.
     CHECK_EQ(Rig("<img src=\"gray.jpg\">\x01 a").Press(Key::Enter, kShift).Markdown(), "<img src=\"gray.jpg\"><br>a");
+    CHECK_EQ(Rig("<img src=\"gray.jpg\"> **\x01" "b** c").Press(Key::Enter, kShift).Markdown(), "<img src=\"gray.jpg\"> <br>**b** c");
 }
 
 RGUI_TEST("app.pageedit.erasing") {
@@ -154,6 +159,11 @@ RGUI_TEST("app.pageedit.erasing") {
              "<a href=\"u\"><img src=\"gray.jpg\"></a>**b**");
     // An address between '<' and '>' is no HTML.
     CHECK_EQ(Rig("1. \x01<https://a.b>").Press(Key::Backspace).Markdown(), "<https://a.b>");
+    // A line's end in a listing, delimiters without text in a heading, and a link whose address has parentheses.
+    CHECK_EQ(Rig("```\na\x02" "b\n\x01" "cd\n```").Press(Key::Backspace).Markdown(), "```\nacd\n```");
+    CHECK_EQ(Rig("# ~~\x01x~~ y").Press(Key::Delete).Markdown(), "#  y");   // as after any word
+    CHECK_EQ(Rig("[![](gray.jpg)](https://e.com/a_(b))\x02 c\n\nd\x01").Press(Key::Backspace).Markdown(),
+             "[![](gray.jpg)](https://e.com/a_(b))");
 }
 
 RGUI_TEST("app.pageedit.clipboard") {
@@ -240,6 +250,8 @@ RGUI_TEST("app.pageedit.set_block") {
     CHECK_EQ(marked.Markdown(), "# a\n---\n\nb");
     // A picture's tag that was in an item does not take the next item into its HTML.
     CHECK_EQ(Rig("1. \x01" "a\n\n   <img src=\"gray.jpg\">\n2. b").Press(Key::Backspace).Markdown(), "a\n\n<img src=\"gray.jpg\">\n\n2. b");
+    CHECK_EQ(Rig("- x\n  - \x01" "a\n\n    <img src=\"gray.jpg\">\n  - b").Press(Key::Backspace).Markdown(),
+             "- x\n- a\n\n  <img src=\"gray.jpg\">\n\n  - b");
 }
 
 RGUI_TEST("app.pageedit.moving") {
@@ -503,6 +515,9 @@ RGUI_TEST("app.pageedit.replacing") {
     // At a line's end or start, of which the page shows a blank.
     CHECK_EQ(over("`a`\n\x02" "b\x01 c"), "`a`\nQ c");
     CHECK_EQ(over("a\n**\x02" "b\x01 c**"), "a\nQ **c**");
+    CHECK_EQ(over("> a\n> \x02`b`,\x01 c"), "> a\n> Q c");
+    CHECK_EQ(over("[\x02One\x01 two](u)"), "Q [two](u)");
+    CHECK_EQ(over("a\n\n    \x02" "b\x01\n    c"), "a\n\n    Q\n    c");
     CHECK_EQ(over("`a` \x02" "b\x01\nc"), "`a` Q\nc");
     // Below a heading and behind a line break, where the line stays empty until then.
     CHECK_EQ(over("# One\n\x02two\x01\n\nx"), "# One\nQ\n\nx");
@@ -513,6 +528,39 @@ RGUI_TEST("app.pageedit.replacing") {
     // The last items of a list.
     CHECK_EQ(over("1. a\n2. \x02" "b\n3. c\x01\n4. d"), "1. a\n2. Q\n4. d");
     CHECK_EQ(over("- a\n- \x02![Rig](gray.jpg){#fig:r}\n\nb\x01"), "- a\n- Q");
+    // Behind a line's end, above text that is right below a heading that goes, and a paste.
+    CHECK_EQ(over("a\n\x02" "b\n\nc\x01"), "a Q");
+    CHECK_EQ(over("\x02" "a\n# b\x01\nc"), "Q\n\nc");
+    CHECK_EQ(over("a\x02" "b\n# c\x01\nd"), "aQ\n\nd");
+    CHECK_EQ(Rig("- \x02One\x01 two\n  - b").Paste("Q").Markdown(), "- Q two\n  - b");
+}
+
+// Words of real documents typed over: the page has the letter in their place, and all else as it was.
+RGUI_TEST("app.pageedit.words") {
+    for (const char* const name : {"/README.md", "/external/rayomd/tester.md"}) {
+        std::string markdown;
+        CHECK(RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(std::string(rgui::test::SourceDir()) + name), 1u << 20, markdown));
+        markdown = rgui::ui::NormalizeEditorText(markdown);
+        Rig rig(markdown);
+        size_t words = 0, next = 0;
+        for (size_t from = 0, to = 0; from < markdown.size(); from = to + 1) {
+            to = std::min(markdown.find_first_of(" \n", from), markdown.size());
+            const std::string word = markdown.substr(from, to - from);
+            const bool letters = std::all_of(word.begin(), word.end(), [](char c) { return (c | 32) >= 'a' && (c | 32) <= 'z'; });
+            if (from < next || word.empty() || !letters) continue;
+            rig.editor.Select(from, to);
+            rig.Build();
+            const std::string selected = "[" + word + "]";
+            std::string wanted = rig.Page();
+            const size_t at = wanted.find(selected);
+            if (at == std::string::npos || wanted.find(selected, at + 1) != std::string::npos) continue;   // not shown, or not told apart
+            CHECK_EQ(rig.Type("Q").Page(), wanted.replace(at, selected.size(), "Q|"));
+            while (rig.editor.Undo()) {}
+            words++;
+            next = to + markdown.size() / 150;
+        }
+        CHECK(words > 50);
+    }
 }
 
 // What a key would make of the text around it is written as text, and what shows nothing there stays.

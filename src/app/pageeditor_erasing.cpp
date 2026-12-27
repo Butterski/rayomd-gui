@@ -455,6 +455,14 @@ void PageEditor::Lead(bool kept) {
     kept_ = kept;
 }
 
+// Puts the blank back that would not stand there without text before it, which comes now.
+void PageEditor::KeepLead() {
+    const size_t at = editor_.Caret();
+    if (at != leads_ || kept_) return;
+    Apply({{at, 0, " "}}, at);
+    Lead(true);
+}
+
 // Takes [begin, end) out of a paragraph's content, with what would mean something else without it.
 void PageEditor::EraseText(const Paragraph& p, size_t begin, size_t end, uint32_t upTo, bool more) {
     const size_t size = editor_.Buffer().Size();
@@ -530,8 +538,12 @@ bool PageEditor::EraseSimply(const Paragraph& a, size_t begin, size_t end, uint3
         const std::string line = head + tail;
         // A link or an element left without text shows nothing, but is there.
         const bool hollow = (Ends(head, "[") && Begins(tail, "](")) || (Ends(head, ">") && Begins(tail, "</"));
+        // Nor do delimiters without text, as in a heading.
+        const auto same = std::mismatch(tail.begin(), tail.end(), head.rbegin(), head.rend());
+        const size_t marks = std::min<size_t>(static_cast<size_t>(same.first - tail.begin()), tail.find_first_not_of("*_~"));
+        const bool bare = marks > 0 && Says(a, head.substr(0, head.size() - marks) + tail.substr(marks), wanted);
         const bool escapes = !head.empty() && head.back() == '\\' && !tail.empty() && Punctuation(tail[0]);   // what is a backslash itself
-        if (!hollow && !escapes && Balanced(Copy(begin, end)) && Says(a, line, wanted)) {
+        if (!hollow && !bare && !escapes && Balanced(Copy(begin, end)) && Says(a, line, wanted)) {
             EraseText(a, begin, end, upTo, widen > 0);
             return true;
         }
@@ -599,7 +611,9 @@ void PageEditor::EraseWithin(const Position& from, const Position& to, const Par
             end = a.end;
         }
     }
-    if (EraseSimply(a, begin, end, from.at, wanted)) return;
+    // The blank behind the first word of a link would be one at the link's start, which does not show.
+    const bool leads = from.at == a.at.at && begin > a.begin && end < a.end && Blank(editor_.Buffer().At(end));
+    if (!leads && EraseSimply(a, begin, end, from.at, wanted)) return;
     // What shows nothing before the text stays.
     std::vector<doc::InlineSpan> hidden = Spans(a, from.at, to.at);
     const auto shows = [&](const doc::InlineSpan& span) { return !span.raw || !Shown(span.text, doc::InlinePlace::Line).empty(); };
@@ -608,12 +622,13 @@ void PageEditor::EraseWithin(const Position& from, const Position& to, const Par
     if (!Rewritten(a, from.at, to.at, hidden, anew)) return;
     // As in EraseText, the blank behind it stays, or the line break.
     const char next = to.at < a.textEnd ? map_->ChunkOf(to).text[to.at] : '\0';
-    const bool begins = anew.begin == a.begin && anew.last == a.begin, leads = begins && (next == ' ' || next == '\n');
+    const bool begins = anew.begin == a.begin && anew.last == a.begin, stays = begins && (next == ' ' || next == '\n');
     const bool kept = next == '\n' || MayLead(a, 1);
     if (begins) anew.text.erase(0, std::min(anew.text.find_first_not_of(' '), anew.text.size()));
-    if (leads && kept) anew.text.insert(0, next == '\n' ? "<br>" : " ");
+    if (stays && Begins(anew.text, "[ ")) anew.text.erase(1, 1);   // a link's own
+    if (stays && kept) anew.text.insert(0, next == '\n' ? "<br>" : " ");
     Put(anew, anew.last);
-    if (leads) Lead(kept);
+    if (stays) Lead(kept);
 }
 
 // Takes what is before `to` in `b` with the lines from the first one of `a` on; `b` stays what it is.
@@ -638,7 +653,7 @@ void PageEditor::EraseLines(const Position& to, const Paragraph& a, const Paragr
         // What is typed next would go on in the text right above: an item stays, without text.
         const std::string container = a.prefix.substr(0, over.quoteEnd);
         const std::string left = !GoesOn(a.lineStart) ? std::string() : over.list ? a.prefix : TrimmedEnd(container) + "\n" + container;
-        std::vector<Replacement> edits(1, {a.lineStart, EndOf(b) - a.lineStart, left});
+        std::vector<Replacement> edits(1, {a.lineStart, EndOf(b) - a.lineStart, left + TextBelow(b)});
         if (b.item && LineEnd(b.end) < editor_.Buffer().Size()) MoveInside(LineEnd(b.end) + 1, b, container, edits);
         Apply(std::move(edits), a.lineStart + left.size());
         return;
@@ -807,6 +822,10 @@ void PageEditor::EraseRange(const Position& from, const Position& to) {
         return;
     }
     if (!Find(to, b)) return;
+    if (OneListing(a, b)) {
+        PutCode(a, map_->SourceOf(from), map_->SourceOf(to), {});
+        return;
+    }
 
     // From a paragraph's start on: the lines before the last one go, and that stays what it is.
     const auto stays = [](const Paragraph& p) {
@@ -824,23 +843,52 @@ void PageEditor::EraseRange(const Position& from, const Position& to) {
     else EraseAcross(from, to, a, b);
 }
 
+// Whether two lines of code are of one block.
+bool PageEditor::OneListing(const Paragraph& a, const Paragraph& b) const {
+    Paragraph p = a;
+    Position at = a.at;
+    while (p.code && !OneParagraph(at, b.at)) {
+        const size_t next = LineEnd(p.end) + 1;
+        if (!NextParagraph(at, at) || !Find(at, p) || p.lineStart != next) return false;
+    }
+    return p.code;
+}
+
+// What keeps the text right below the heading `p` a paragraph of its own when that goes: a blank line.
+std::string PageEditor::TextBelow(const Paragraph& p) const {
+    const size_t line = LineEnd(EndOf(p)) + 1;
+    if (p.style->role != doc::Role::Heading || line >= editor_.Buffer().Size() || BlankAt(line)) return {};
+    const std::string below = Copy(line, LineEnd(line));
+    const bool text = !StartsBlock(std::string_view(below).substr(ui::markdown::ParseLinePrefix(below).quoteEnd));
+    return text ? "\n" + TrimmedEnd(Continuation(p.prefix)) : std::string();
+}
+
 // Takes [from, to) out, from within `a` to within `b`: the first goes on with the rest of the last.
 void PageEditor::EraseAcross(const Position& from, const Position& to, const Paragraph& a, const Paragraph& b) {
-    const std::string head = Copy(a.begin, std::max(a.begin, map_->SourceOf(from)));
+    std::string head = Copy(a.begin, std::max(a.begin, map_->SourceOf(from)));
     size_t tailAt = b.end, tailEnd = b.end;
     map_->SourceRange(to, b.textEnd, tailAt, tailEnd);
     std::string tail = Relined(Copy(tailAt, b.end), Continuation(b.prefix), Continuation(a.prefix));
     if (AllBlank(tail)) tail.clear();
+    // Behind the last line's end there would be no place: a blank stands for it, but for a line break.
+    const size_t last = head.find_last_not_of("\n >");
+    size_t blank = 0;
+    if (tail.empty() && last != std::string::npos && head[last + 1] == '\n') {
+        head.resize(last + 1);
+        tail = " ";
+        blank = 1;
+    }
     const bool flat = a.style->role == doc::Role::Heading;
+    const std::string below = flat ? std::string() : TextBelow(b);
     if (flat) tail = OneLine(tail);
     const std::string wanted = Plain(TextOf(a, a.at.at, from.at) + TextOf(b, to.at, b.textEnd));
     const std::string line = OneLine(head + tail), blanks = Copy(EndOf(b), LineEnd(EndOf(b)));   // behind which a mark alone is an item's
     const bool ruled = flat && !Has(a.prefix, '#');   // by the line under it
     if (!ruled && Balanced(line) && Plain(Shown(line, a.Place())) == wanted && !StartsBlock(line + blanks)) {
         const size_t begin = a.begin + head.size();
-        std::vector<Replacement> edits(1, {begin, EndOf(b) - begin, tail + a.label});
+        std::vector<Replacement> edits(1, {begin, EndOf(b) - begin, tail + a.label + below});
         if (InItem(a) != InItem(b)) KeepDash(EndOf(b), InItem(b), edits);
-        Apply(std::move(edits), begin);
+        Apply(std::move(edits), begin + blank);
         return;
     }
     size_t caret = 0;
@@ -851,7 +899,7 @@ void PageEditor::EraseAcross(const Position& from, const Position& to, const Par
     caret = Behind(TextOf(a, a.at.at, from.at), text, a);
     if (flat) text = OneLine(text);
     const std::string marks = flat && a.prefix.find('#') == std::string::npos ? Hashes(a) : std::string();   // for the line under it
-    std::vector<Replacement> edits(1, {a.begin, EndOf(b) - a.begin, marks + text + a.label});
+    std::vector<Replacement> edits(1, {a.begin, EndOf(b) - a.begin, marks + text + a.label + below});
     if (InItem(a) != InItem(b)) KeepDash(EndOf(b), InItem(b), edits);
     Apply(std::move(edits), a.begin + marks.size() + std::min(caret, text.size()));
 }

@@ -65,11 +65,12 @@ bool PageEditor::Placeless(size_t at) const {
     return marker || StandsAlone(start, end, line);
 }
 
-// Whether the caret at `at` is in a blank line at the end of code by its indentation, which the page shows without those.
+// Whether the caret at `at` is in a blank line at an end of code by its indentation, which the page shows without those.
 bool PageEditor::EndsCode(size_t at) const {
     const size_t start = LineStart(at), end = LineEnd(at);
     if (end - start > ui::markdown::kLinePrefixBytes || !AllBlank(Copy(start, end)) || !Indented(Copy(start, at))) return false;
-    return end >= editor_.Buffer().Size() || BlankAt(end + 1) || !Indented(Copy(end + 1, LineEnd(end + 1)));
+    if (end >= editor_.Buffer().Size() || BlankAt(end + 1) || start == 0 || BlankAt(LineStart(start - 1))) return true;
+    return !Indented(Copy(end + 1, LineEnd(end + 1)));
 }
 
 // Whether the space before `at` shows nowhere: Markdown drops those a paragraph or a cell ends with, and the page shows none

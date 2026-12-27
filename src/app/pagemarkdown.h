@@ -200,20 +200,30 @@ inline bool IsNote(std::string_view source) { return source.substr(0, 2) == "[^"
 // Whether what is written so is a picture, which one that is missing shows as words.
 bool IsPicture(std::string_view source);
 
+// Behind the address in parentheses, which may have some too, that begins at `at`; the line's end when it has none.
+inline size_t LinkEnd(std::string_view line, size_t at) {
+    for (size_t depth = 0; at < line.size(); at++) {
+        if (line[at] == '\\') at++;
+        else if (line[at] == '(') depth++;
+        else if (line[at] == ')' && --depth == 0) return at + 1;
+    }
+    return line.size();
+}
+
 // `at`, or behind the link that ends there with the picture before it.
 inline size_t BehindLink(std::string_view line, size_t at) {
     const std::string_view rest = line.substr(at);
     if (Begins(rest, "</a>")) return at + 4;
-    return Begins(rest, "](") ? std::min(line.find(')', at), line.size() - 1) + 1 : at;
+    return Begins(rest, "](") ? LinkEnd(line, at + 1) : at;
 }
 
 // Whether a blank, or the line's end, is behind the marks or the end of a link that `line` begins with.
 inline bool BlankBehindMarks(std::string_view line) {
     for (size_t at = 0; at < line.size(); at++) {
         if (Has("*_~=`", line[at])) continue;
-        const char end = line.compare(at, 2, "](") == 0 ? ')' : line.compare(at, 2, "</") == 0 ? '>' : '\0';
-        if (end == '\0') return Blank(line[at]);
-        at = std::min(line.find(end, at), line.size());
+        if (line.compare(at, 2, "](") == 0) at = LinkEnd(line, at + 1) - 1;
+        else if (line.compare(at, 2, "</") == 0) at = std::min(line.find('>', at), line.size());
+        else return Blank(line[at]);
     }
     return true;
 }

@@ -727,10 +727,7 @@ bool PageEditor::TypeSpace(std::string_view text, size_t at) {
 
 // Puts text at the caret as Markdown that shows it.
 void PageEditor::PutTyped(std::string_view text, size_t at, const Paragraph& p, bool found) {
-    if (at == leads_ && !kept_) {
-        Apply({{at, 0, " "}}, at);
-        Lead(true);
-    }
+    KeepLead();
     Typed typed;
     if (!WriteTyped(at, text, p, found, typed)) {
         Again(std::string(text), Event::Kind::Text);

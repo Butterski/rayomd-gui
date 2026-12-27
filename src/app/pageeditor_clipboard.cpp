@@ -122,6 +122,11 @@ void PageEditor::PasteNow(std::string text) {
         return;
     }
     text = ui::NormalizeEditorText(text);
+    if (!Has(text, '\n') && editor_.Caret() == leads_ && !kept_) {
+        KeepLead();
+        again();
+        return;
+    }
     std::replace(text.begin(), text.end(), '\t', ' ');   // Markdown has no use for one within text
     if (p.caption != Caption::None || p.style->role == doc::Role::Note || (inCode_ && text.find('\n') == std::string::npos)) {
         // As it is: within a word of code it is code, in a caption one line.

@@ -73,7 +73,6 @@ void PageEditor::MoveInside(size_t line, const Paragraph& item, const std::strin
     const ui::markdown::LinePrefix was = ui::markdown::ParseLinePrefix(item.prefix);
     const std::string quotes = TrimmedEnd(item.prefix.substr(0, was.quoteEnd));
     const size_t inner = was.quoteEnd + was.indent + (was.ordered ? std::to_string(was.number).size() + 2 : 2);
-    const bool out = ui::markdown::ParseLinePrefix(inside).quoteEnd == inside.size();   // of all lists
     std::vector<Replacement> blank;   // between them, or behind the last one
     bool first = true, html = false;   // the first line of a block; within one of HTML, which only a blank line ends there
     for (; line < editor_.Buffer().Size(); line = LineEnd(line) + 1) {
@@ -86,7 +85,7 @@ void PageEditor::MoveInside(size_t line, const Paragraph& item, const std::strin
             continue;
         }
         if (text.size() <= inner || !AllBlank(std::string_view(text).substr(quotes.size(), inner - quotes.size()))) {
-            if (html && out) edits.push_back({line, 0, TrimmedEnd(inside) + "\n"});
+            if (html && Begins(text, inside)) edits.push_back({line, 0, TrimmedEnd(inside) + "\n"});
             break;
         }
         html = html || (first && text[inner] == '<');
@@ -387,6 +386,8 @@ bool PageEditor::Indent(bool outdent) {
     std::vector<Replacement> edits;
     const size_t caret = editor_.Caret(), anchor = editor_.Anchor();
     std::ptrdiff_t caretShift = 0, anchorShift = 0;
+    bool begins = true;        // the line is a block's first
+    size_t html = kNoSource;   // how deep one of HTML is then, which takes the lines right below that are as deep
     for (size_t line = first.lineStart; line <= editor_.Buffer().Size();) {
         const size_t stop = LineEnd(line);
         const std::string text = Copy(line, std::min(stop, line + ui::markdown::kLinePrefixBytes));
@@ -394,7 +395,14 @@ bool PageEditor::Indent(bool outdent) {
         const size_t lead = std::min(text.find_first_not_of(" \t", other.quoteEnd), text.size());
         const bool blank = lead == text.size();
         // Past the selection only what the last item holds goes with it.
-        if (line > last && !blank && lead - std::min(lead, other.quoteEnd) <= prefix.indent) break;
+        if (line > last && !blank && lead - std::min(lead, other.quoteEnd) <= prefix.indent) {
+            const std::string quotes = TrimmedEnd(text.substr(0, other.quoteEnd));
+            if (html != kNoSource && lead - other.quoteEnd >= html) edits.push_back({line, 0, quotes + "\n"});
+            break;
+        }
+        if (blank || !begins) html = blank ? kNoSource : html;
+        else if (text[lead] == '<') html = lead - other.quoteEnd - (outdent ? std::min(step, lead - other.quoteEnd) : 0);
+        begins = blank;
         if (line > last && blank && stop >= editor_.Buffer().Size()) break;
         if (!blank) {
             const size_t at = line + other.quoteEnd;

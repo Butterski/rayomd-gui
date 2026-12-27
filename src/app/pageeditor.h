@@ -266,6 +266,7 @@ private:
     bool EraseBeside(const Position& from, const Position& to, size_t begin, size_t end);
     bool MayLead(const Paragraph& p, size_t blanks) const;
     void Lead(bool kept);
+    void KeepLead();
     void EraseText(const Paragraph& p, size_t begin, size_t end, uint32_t upTo, bool more);
     void EraseWithin(const Position& from, const Position& to, const Paragraph& a);
     bool EraseSimply(const Paragraph& a, size_t begin, size_t end, uint32_t upTo, const std::string& wanted);
@@ -276,6 +277,8 @@ private:
     void EraseCodeLine(const Position& at, const Paragraph& p, Erasure& all) const;
     bool EraseSome(const Position& at, uint32_t stop, const Paragraph& p, const std::string& wanted, Erasure& all) const;
     void ApplyErasure(Erasure all);
+    bool OneListing(const Paragraph& a, const Paragraph& b) const;
+    std::string TextBelow(const Paragraph& p) const;
     void EraseAcross(const Position& from, const Position& to, const Paragraph& a, const Paragraph& b);
     void EraseRange(const Position& from, const Position& to);
     bool SplitsCaption(const Position& picture, const Position& to) const;

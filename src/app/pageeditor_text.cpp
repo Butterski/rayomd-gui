@@ -604,7 +604,10 @@ size_t PageEditor::Behind(const std::string& shown, std::string_view text, const
     if (shown.empty() || !Blank(shown.back())) return caret;
     // Behind the space too, which stands outside the delimiters.
     const size_t blank = text.find_first_of(" \n", caret);
-    return blank != std::string_view::npos && text.find_first_not_of("*_~`</>umarksp", caret) >= blank ? blank + 1 : caret;
+    if (blank == std::string_view::npos || text.find_first_not_of("*_~`</>umarksp", caret) < blank) return caret;
+    // Of a line's end with the marks of the next line's container.
+    const std::string container = text[blank] == '\n' ? Continuation(p.prefix) : std::string();
+    return blank + 1 + (Begins(text.substr(blank + 1), container) ? container.size() : 0);
 }
 
 // What `spans` show.
