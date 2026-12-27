@@ -402,7 +402,9 @@ bool Type1Outlines::Open(std::string_view data, PageWork& work) {
     CodeNames names;
     for (size_t code = 0; code < 256; code++) names[code] = NameIn(BaseEncoding::Standard, static_cast<uint8_t>(code));
     NameMatcher wanted(names, standard_, work);
-    for (uint16_t glyph = 1; glyph < glyphs_.size() && wanted.Wanting(); glyph++) wanted.Offer(glyphs_[glyph].name, glyph);
+    for (size_t glyph = 1; glyph < glyphs_.size() && wanted.Wanting(); glyph++) {
+        wanted.Offer(glyphs_[glyph].name, static_cast<uint16_t>(glyph));
+    }
     id_ = text::NewGlyphSourceId();
     return !work.Stopped();
 }

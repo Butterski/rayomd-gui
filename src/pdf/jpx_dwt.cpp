@@ -423,9 +423,8 @@ void ShiftClampFloat(const float* in, int32_t* out, size_t count, int32_t shift,
 void ShiftClampBytes(const int32_t* in, uint8_t* out, size_t count) {
     size_t i = 0;
     for (; i + 16 <= count; i += 16) {
-        const __m128i* p = reinterpret_cast<const __m128i*>(in + i);
-        StoreShiftedBytes(out + i, _mm_loadu_si128(p), _mm_loadu_si128(p + 1), _mm_loadu_si128(p + 2),
-                          _mm_loadu_si128(p + 3));
+        const auto four = [&](size_t at) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(in + i + at)); };
+        StoreShiftedBytes(out + i, four(0), four(4), four(8), four(12));
     }
     for (; i < count; i++) {
         const int64_t v = int64_t(in[i]) + 128;
