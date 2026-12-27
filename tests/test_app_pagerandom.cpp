@@ -2,7 +2,11 @@
 // Random keys on the DOCX page (app/pageeditor.h). Each is held against the page and the Markdown before it: what it shows,
 // where the caret is, and that all it does not say stays, names, link targets, comments and tables among it. No step goes unheld.
 // RGUI_PAGEEDIT_SEEDS=100000 for a long run, RGUI_PAGEEDIT_FROM=n to begin at a seed, RGUI_PAGEEDIT_SEED=n to follow one.
+// Each sixth has emoji shown as pictures, or all or none (RGUI_COLOR_EMOJI=1, 0).
+#include "emoji_font.h"
 #include "page_random.h"
+
+#include "text/emoji.h"
 
 #include <algorithm>
 #include <cctype>
@@ -219,8 +223,9 @@ struct Wanted {
 
 class Walk {
 public:
-    Walk(unsigned seed, bool trace) : random_(seed), obsidian_(random_(5) == 0), each_(random_(2) == 0), trace_(trace),
-        start_(rgui::ui::NormalizeEditorText(rgui::test::RandomDocument(random_, obsidian_))), numbered_(random_(4) == 0), rig_(start_, obsidian_, numbered_) {}
+    // With `emoji`, whose switch is on, emoji are pictures.
+    Walk(unsigned seed, bool trace, rgui::doc::FontLibrary* emoji) : random_(seed), obsidian_(random_(5) == 0), each_(random_(2) == 0), trace_(trace), emoji_(emoji),
+        start_(rgui::ui::NormalizeEditorText(rgui::test::RandomDocument(random_, obsidian_))), numbered_(random_(4) == 0), rig_(start_, obsidian_, numbered_, emoji_) {}
 
     // Empty, or what went wrong.
     std::string Run(int steps) {
@@ -312,7 +317,8 @@ private:
 
     // The step that `other` took, in another document.
     Walk(const Walk& other, const std::string& marked)
-        : random_(other.stepped_), obsidian_(other.obsidian_), each_(other.each_), trace_(false), start_(marked), numbered_(other.numbered_), rig_(marked, obsidian_, numbered_) {}
+        : random_(other.stepped_), obsidian_(other.obsidian_), each_(other.each_), trace_(false), emoji_(other.emoji_), start_(marked), numbered_(other.numbered_),
+          rig_(marked, obsidian_, numbered_, emoji_) {}
 
     std::string Once() {
         if (rig_.editor.HasSelection() && !rgui::test::ViewOf(rig_).selected) rig_.Press(Key::Right);   // from or to what has no place
@@ -573,9 +579,11 @@ private:
         static const char* const kOften[] = {"a", "b", "Z", "7", " ", " ", "*", "_", "`", "[", "]", "(", ")", "<", ">", "&", "~", "#", "-", "+", ".", "!", "|", "\\", "$", ":", "=", "@", "\"",
                                              "{", "}", ";", "^", "%", "\xC5\xBC", "\xE4\xB8\xAD", "\xD7\xA9", "\xF0\x9F\x98\x80"};
         static const char* const kSeldom[] = {"@fig:x", "{#fig:z}", "{#sec:z}", "{#eq:z}", ": ", "$$", "```", "](", "<!--"};
-        const std::string text = random_(8) ? random_(kOften) : random_(kSeldom);
+        const bool picture = emoji_ && random_(3) == 0;
+        const std::string text = picture ? random_(rgui::test::kAllEmoji) : random_(8) ? random_(kOften) : random_(kSeldom);
         log_ += " '" + text + "'";
-        rig_.Type(text);
+        if (picture) rig_.TypeWhole(text);
+        else rig_.Type(text);
         Wanted wanted;
         wanted.view = before_;
         wanted.from = wanted.to = caret_;
@@ -708,9 +716,11 @@ private:
             if (text[to] == kLoose) to++;
             to = text[to] == kThing ? text.find(kThingEnd, to) + 1 : to + 1;
             while (within(to)) to++;
+            if (size_t begin = 0, end = 0; emoji_ && rgui::text::EmojiAround(text, to, begin, end)) to = end;
         } else if (!forward && from > 0) {
             from = text[from - 1] == kThingEnd ? text.rfind(kThing, from - 1) : from - 1;
             while (from > 0 && within(from)) from--;
+            if (size_t begin = 0, end = 0; emoji_ && rgui::text::EmojiAround(text, from, begin, end)) from = begin;
         }
         if (text.empty() && (!Word(line).empty() || line.kind.find("item") != kNone)) return rgui::test::CheckPlaces(rig_);   // a caption without words is none, an item goes with what is in it
         if (rig_.Markdown() == markdown_ && from > 0 && text[from - 1] == '\\' && to < text.size() && (text[to] == '@' || text[to] == kThing)) return {};   // the backslash would not show
@@ -1007,6 +1017,7 @@ private:
     const bool obsidian_;
     const bool each_;      // each step is undone and done again, which ends what goes on from key to key
     const bool trace_;
+    rgui::doc::FontLibrary* const emoji_;
     const std::string start_;
     const bool numbered_;
     PageRig rig_;
@@ -1028,9 +1039,14 @@ RGUI_TEST("app.pageedit.random") {
     const bool one = std::getenv("RGUI_PAGEEDIT_SEED") != nullptr;
     const unsigned from = one ? Setting("RGUI_PAGEEDIT_SEED", 0) : Setting("RGUI_PAGEEDIT_FROM", 0), seeds = one ? 1 : Setting("RGUI_PAGEEDIT_SEEDS", 300);
     const unsigned most = Setting("RGUI_PAGEEDIT_FAILURES", 10);
+    const char* const emoji = std::getenv("RGUI_COLOR_EMOJI");
+    const rgui::test::UseEmojiFont font(rgui::test::UseEmojiFont::Kind::Layers);
+    rgui::text::FontIndex index;
+    rgui::doc::FontLibrary fonts(index);
+    fonts.SetEmoji(true);
     unsigned failures = 0;
     for (unsigned seed = from; seed < from + seeds && failures < most; seed++) {
-        Walk walk(seed, one);
+        Walk walk(seed, one, (emoji ? *emoji == '1' : seed % 6 == 5) ? &fonts : nullptr);
         const std::string problem = walk.Run(25);
         if (problem.empty()) continue;
         failures++;
