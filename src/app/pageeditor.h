@@ -178,6 +178,7 @@ private:
     bool LosesSpace(size_t at) const;
     bool HidesBlank(std::string_view after) const;
     bool BetweenBlanks(size_t at) const;
+    bool BehindBreak(size_t at) const;
     bool EndsCode(size_t at) const;
     bool StandsAlone(size_t start, size_t end, std::string_view line) const;
     bool FormulaBeside(const Paragraph& p, bool below) const;

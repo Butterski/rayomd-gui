@@ -517,19 +517,29 @@ RGUI_TEST("app.pageedit.replacing") {
     CHECK_EQ(over("a\n**\x02" "b\x01 c**"), "a\nQ **c**");
     CHECK_EQ(over("> a\n> \x02`b`,\x01 c"), "> a\n> Q c");
     CHECK_EQ(over("[\x02One\x01 two](u)"), "Q [two](u)");
+    CHECK_EQ(over("[\x02One\x01\ntwo](u)"), "Q [two](u)");
+    CHECK_EQ(over("- [ ] [\x02One\x01 two](u)"), "- [ ] Q [two](u)");
+    // Code shows a blank at its start, and what is typed there is code.
+    CHECK_EQ(over("`\x02One\x01 two`"), "`Q two`");
+    CHECK_EQ(over("[`\x02One\x01 two`](u)"), "[`Q two`](u)");
     CHECK_EQ(over("a\n\n    \x02" "b\x01\n    c"), "a\n\n    Q\n    c");
     CHECK_EQ(over("`a` \x02" "b\x01\nc"), "`a` Q\nc");
+    // Behind a link, not in it.
+    CHECK_EQ(over("a [b](u) **\x02" "c\x01** d"), "a [b](u) Q d");
     // Below a heading and behind a line break, where the line stays empty until then.
     CHECK_EQ(over("# One\n\x02two\x01\n\nx"), "# One\nQ\n\nx");
     CHECK_EQ(over("One  \n\x02two\x01"), "One  \nQ");
     CHECK_EQ(over("One  \n\x02two\x01  \nthree"), "One<br>Q<br>three");
     CHECK_EQ(over("\x02One\x01  \ntwo"), "Q<br>two");
+    CHECK_EQ(over("| a<br>\x02One\x01 **two** |\n|---|"), "| a<br>Q **two** |\n|---|");
+    CHECK_EQ(over("- a  \n  **\x02" "b\x01**"), "- a<br>Q");
     CHECK_EQ(Rig("# One\x01").Press(Key::Enter, kShift).Type("Q").Markdown(), "# One<br>Q");
     // The last items of a list.
     CHECK_EQ(over("1. a\n2. \x02" "b\n3. c\x01\n4. d"), "1. a\n2. Q\n4. d");
     CHECK_EQ(over("- a\n- \x02![Rig](gray.jpg){#fig:r}\n\nb\x01"), "- a\n- Q");
     // Behind a line's end, above text that is right below a heading that goes, and a paste.
     CHECK_EQ(over("a\n\x02" "b\n\nc\x01"), "a Q");
+    CHECK_EQ(over("> <https://a.b>\n> \x02" "b\n>\n> c\x01"), "> <https://a.b> Q");
     CHECK_EQ(over("\x02" "a\n# b\x01\nc"), "Q\n\nc");
     CHECK_EQ(over("a\x02" "b\n# c\x01\nd"), "aQ\n\nd");
     CHECK_EQ(Rig("- \x02One\x01 two\n  - b").Paste("Q").Markdown(), "- Q two\n  - b");

@@ -640,11 +640,14 @@ private:
                     return Without(std::move(text), [](char c) { return Has(" []()@:;.-<>\x03\x04", c); });
                 };
                 if (!lost.empty() && letters(Joined(wanted.view, lost)) == letters(Joined(after, lost))) return {};
-                const auto marks = [](std::string text) { return Without(std::move(text), [](char c) { return Has(" *_~`", c); }); };
                 // The sentence around a formula that went is read as one.
+                const bool formula = wanted.from < wanted.to && Has(markdown_.substr(wanted.from, wanted.to - wanted.from), "$$");
+                const auto marks = [&](std::string text) {
+                    return Without(std::move(text), [&](char c) { return Has(formula ? " *_~`" : "*_~`", c); });
+                };
                 if (wanted.all && marks(Joined(wanted.view, lost)) == marks(Joined(after, lost))) return {};
                 // What stood around a bracket that went may be a reference now.
-                const bool same = Compact(Unmarked(Joined(wanted.view, lost))) == Compact(Unmarked(Joined(after, lost)));
+                const bool same = Unmarked(Joined(wanted.view, lost)) == Unmarked(Joined(after, lost));
                 return same && (wanted.all || wanted.names) ? "" : "the text is another";
             }
             std::vector<std::string> words, others;

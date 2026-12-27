@@ -449,7 +449,7 @@ bool PageEditor::MayLead(const Paragraph& p, size_t blanks) const {
     return !Blank(text[ui::markdown::ParseLinePrefix(text).quoteEnd]);
 }
 
-// The caret is at its paragraph's start before blanks, which are there or not.
+// The caret is at its paragraph's start, or behind a line break, before blanks, which are there or not.
 void PageEditor::Lead(bool kept) {
     leads_ = editor_.Caret();
     kept_ = kept;
@@ -481,10 +481,10 @@ void PageEditor::EraseText(const Paragraph& p, size_t begin, size_t end, uint32_
     if (text && p.whole && !p.led) {
         // A picture on a line above text, which comes up.
         end = next + 1 + below.find_first_not_of(" \t>");
-    } else if (begin == p.begin && !emptied) {
-        // Blanks at the start stay for the text typed there.
+    } else if (!emptied && (begin == p.begin || BehindBreak(begin))) {
+        // Blanks at the start, and behind a line break, stay for the text typed there.
         leads = std::min(PastBlanks(end), p.end) - end;
-        kept = MayLead(p, leads);
+        kept = begin > p.begin || MayLead(p, leads);
         if (!kept) end += leads;
     }
     // Two bars side by side are no cell.
@@ -611,9 +611,10 @@ void PageEditor::EraseWithin(const Position& from, const Position& to, const Par
             end = a.end;
         }
     }
-    // The blank behind the first word of a link would be one at the link's start, which does not show.
-    const bool leads = from.at == a.at.at && begin > a.begin && end < a.end && Blank(editor_.Buffer().At(end));
-    if (!leads && EraseSimply(a, begin, end, from.at, wanted)) return;
+    // The blank behind the first word of a link would be at the link's start, where none shows. Code shows its own, but in a heading.
+    const bool first = from.at <= FirstAt(from) && begin > a.begin && end < a.end && Has(" \t\n", editor_.Buffer().At(end));
+    const bool own = first && editor_.Buffer().At(begin - 1) == '`' && a.style->role != doc::Role::Heading;
+    if ((!first || own) && EraseSimply(a, begin, end, from.at, wanted)) return;
     // What shows nothing before the text stays.
     std::vector<doc::InlineSpan> hidden = Spans(a, from.at, to.at);
     const auto shows = [&](const doc::InlineSpan& span) { return !span.raw || !Shown(span.text, doc::InlinePlace::Line).empty(); };
@@ -623,12 +624,12 @@ void PageEditor::EraseWithin(const Position& from, const Position& to, const Par
     // As in EraseText, the blank behind it stays, or the line break.
     const char next = to.at < a.textEnd ? map_->ChunkOf(to).text[to.at] : '\0';
     const bool begins = anew.begin == a.begin && anew.last == a.begin, stays = begins && (next == ' ' || next == '\n');
-    const bool kept = next == '\n' || MayLead(a, 1);
+    const bool kept = !begins || next == '\n' || MayLead(a, 1);
     if (begins) anew.text.erase(0, std::min(anew.text.find_first_not_of(' '), anew.text.size()));
     if (stays && Begins(anew.text, "[ ")) anew.text.erase(1, 1);   // a link's own
     if (stays && kept) anew.text.insert(0, next == '\n' ? "<br>" : " ");
     Put(anew, anew.last);
-    if (stays) Lead(kept);
+    if (stays || (next == ' ' && BehindBreak(editor_.Caret()))) Lead(kept);
 }
 
 // Takes what is before `to` in `b` with the lines from the first one of `a` on; `b` stays what it is.
@@ -871,10 +872,10 @@ void PageEditor::EraseAcross(const Position& from, const Position& to, const Par
     std::string tail = Relined(Copy(tailAt, b.end), Continuation(b.prefix), Continuation(a.prefix));
     if (AllBlank(tail)) tail.clear();
     // Behind the last line's end there would be no place: a blank stands for it, but for a line break.
-    const size_t last = head.find_last_not_of("\n >");
+    const size_t end = tail.empty() ? head.rfind('\n') : std::string::npos;
     size_t blank = 0;
-    if (tail.empty() && last != std::string::npos && head[last + 1] == '\n') {
-        head.resize(last + 1);
+    if (end != std::string::npos && end > 0 && !Blank(head[end - 1]) && OnlyOf(std::string_view(head).substr(end + 1), " >")) {
+        head.resize(end);
         tail = " ";
         blank = 1;
     }

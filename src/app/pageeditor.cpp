@@ -34,8 +34,7 @@ doc::Ghost PageEditor::GhostOf() const {
 bool PageEditor::Placeless(size_t at) const {
     const size_t start = LineStart(at), end = LineEnd(at);
     const bool space = at > start && Blank(editor_.Buffer().At(at - 1));
-    const bool broken = inHeading_ && at - start >= 4 && Copy(at - 4, at) == "<br>";
-    if ((space || broken) && LosesSpace(at)) return true;
+    if ((space || (inHeading_ && BehindBreak(at))) && LosesSpace(at)) return true;
     if (inCell_) return false;
     if (inCaption_ != Caption::None) {
         // Its words count without the spaces at their ends, and none are no caption.
@@ -107,6 +106,11 @@ bool PageEditor::BetweenBlanks(size_t at) const {
     if (at == 0 || caret_.at <= paragraph.textBegin || caret_.at >= paragraph.textEnd) return false;
     const std::string& text = map_->ChunkOf(caret_).text;
     return text[caret_.at] == ' ' && text[caret_.at - 1] != ' ' && Has(" \t\n", editor_.Buffer().At(at - 1));
+}
+
+// Whether a line break is written before `at`, behind which the page shows no blank.
+bool PageEditor::BehindBreak(size_t at) const {
+    return at >= 4 && editor_.Buffer().At(at - 1) == '>' && Copy(at - 4, at) == "<br>";
 }
 
 // Whether the page does not show the blank behind the caret, where `after` is: it has one of two side by side, also with the end

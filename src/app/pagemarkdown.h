@@ -217,15 +217,22 @@ inline size_t BehindLink(std::string_view line, size_t at) {
     return Begins(rest, "](") ? LinkEnd(line, at + 1) : at;
 }
 
-// Whether a blank, or the line's end, is behind the marks or the end of a link that `line` begins with.
-inline bool BlankBehindMarks(std::string_view line) {
-    for (size_t at = 0; at < line.size(); at++) {
-        if (Has("*_~=`", line[at])) continue;
-        if (line.compare(at, 2, "](") == 0) at = LinkEnd(line, at + 1) - 1;
-        else if (line.compare(at, 2, "</") == 0) at = std::min(line.find('>', at), line.size());
-        else return Blank(line[at]);
+// Behind the marks and the ends of links and elements that `line` begins with.
+inline size_t MarksEnd(std::string_view line) {
+    size_t at = 0;
+    while (at < line.size()) {
+        if (Has("*_~=`>", line[at])) at++;   // '>' of an address between '<' and '>'
+        else if (line.compare(at, 2, "](") == 0) at = LinkEnd(line, at + 1);
+        else if (line.compare(at, 2, "</") == 0) at = std::min(line.find('>', at), line.size() - 1) + 1;
+        else break;
     }
-    return true;
+    return at;
+}
+
+// Whether a blank, or the line's end, is there.
+inline bool BlankBehindMarks(std::string_view line) {
+    const size_t at = MarksEnd(line);
+    return at == line.size() || Blank(line[at]);
 }
 
 // Where the inline code begins, behind its marks, that `line` has no end of; npos without one.

@@ -596,18 +596,20 @@ std::string PageEditor::NoCaption(std::string text, const Paragraph& p) const {
 // Where in `text`, a paragraph's Markdown that begins with what shows as `shown`, text goes that is to look as that ends.
 size_t PageEditor::Behind(const std::string& shown, std::string_view text, const Paragraph& p) const {
     size_t caret = BehindLetters(text, Letters(shown).size(), p.Place(), p.item);
-    for (size_t at = shown.size(); at > 0 && shown[at - 1] == '\n'; at--) {   // line breaks are no letters
-        const size_t next = text.find("<br>", caret);
-        if (next == std::string_view::npos || text.find_first_not_of("*_~`</>umarksp ", caret) < next) break;
-        caret = next + 4;
+    // Line breaks and spaces are no letters, and stand outside the delimiters.
+    for (size_t at = shown.find_last_not_of(" \n") + 1; at < shown.size(); at++) {
+        const size_t next = caret + MarksEnd(text.substr(caret)), tag = std::min(text.find_first_not_of(' ', next), text.size());
+        if (Begins(text.substr(tag), "<br>") && (tag == next || shown[at] == '\n')) {
+            caret = tag + 4;
+        } else if (shown[at] == ' ' && next < text.size() && Has(" \n", text[next])) {
+            // Of a line's end with the marks of the next line's container.
+            const std::string container = text[next] == '\n' ? Continuation(p.prefix) : std::string();
+            caret = next + 1 + (Begins(text.substr(next + 1), container) ? container.size() : 0);
+        } else {
+            break;
+        }
     }
-    if (shown.empty() || !Blank(shown.back())) return caret;
-    // Behind the space too, which stands outside the delimiters.
-    const size_t blank = text.find_first_of(" \n", caret);
-    if (blank == std::string_view::npos || text.find_first_not_of("*_~`</>umarksp", caret) < blank) return caret;
-    // Of a line's end with the marks of the next line's container.
-    const std::string container = text[blank] == '\n' ? Continuation(p.prefix) : std::string();
-    return blank + 1 + (Begins(text.substr(blank + 1), container) ? container.size() : 0);
+    return caret;
 }
 
 // What `spans` show.
