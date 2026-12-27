@@ -234,7 +234,6 @@ private:
     void EnterInText(const Paragraph& p, const std::string& continuation, const std::string& between);
     bool EnterBlock(const Paragraph& p, const std::string& continuation);
     void EnterNow(bool soft);
-    bool Blocks(const Paragraph& p, std::string_view text) const;
     bool AllText(const Paragraph& p) const;
     std::string HeadingEnd(const Paragraph& p, std::vector<Replacement>& edits) const;
     std::string Below(const Paragraph& p, const std::string& between) const;
@@ -350,6 +349,7 @@ private:
     std::string SignAt(const Placing& one, size_t at) const;
 
     size_t EndOf(const Paragraph& p) const;
+    bool Blocks(const Paragraph& p, std::string_view text) const;
     size_t BehindBlanks(const Paragraph& p) const;
     std::string TextOf(const Paragraph& p, uint32_t from, uint32_t to) const;
     doc::CharStyle Base(const Paragraph& p) const;

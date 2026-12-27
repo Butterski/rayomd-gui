@@ -228,6 +228,12 @@ std::string AsText(std::string line, bool below) {
     if (!StartsBlock(line, below)) return line;
     size_t mark = line.find_first_not_of(' ');
     while (Digit(line[mark])) mark++;   // "1\."
+    if (line[mark] == '[') {
+        // By its colon, as the brackets may be those of a note or a link.
+        const std::string_view first = std::string_view(line).substr(0, line.find('\n'));
+        const size_t colon = first.find("]:");
+        if (colon != std::string_view::npos && first.find("]:", colon + 2) == std::string_view::npos && first.substr(0, colon).find('`') == std::string_view::npos) mark = colon + 1;
+    }
     return line.replace(mark, 1, Backslashed(line[mark]));
 }
 

@@ -284,22 +284,24 @@ bool PageEditor::JoinedAnew(const Paragraph& first, const Paragraph& second, con
     Paragraph both = first;
     both.followed = second.followed;
     std::vector<doc::InlineSpan> spans = Spans(first, first.at.at, first.textEnd), behind = Spans(second, second.at.at, second.textEnd);
-    const std::string before = Shown(spans, first.Place());
     if (!kept.empty()) spans.push_back(RawSpan(kept));
     spans.insert(spans.end(), std::make_move_iterator(behind.begin()), std::make_move_iterator(behind.end()));
-    text = Written(spans, both);
-    if (heading) text = OneLine(text);
     const std::string head = Copy(first.begin, first.end);
-    if (!heading && !StartsBlock(head)) text = NoFirstMark(std::move(text));
+    const auto written = [&] {
+        std::string all = Written(spans, both);
+        if (heading) return OneLine(all);
+        if (!StartsBlock(head)) all = NoFirstMark(std::move(all));
+        return LineEnd(second.end) > second.end ? NoLastMark(std::move(all)) : all;
+    };
+    text = written();
     if (captioned && IsCaption(text)) text.replace(text.find(':'), 1, Backslashed(':'));
     if (Blocks(first, text) && !Blocks(first, head)) return false;
     const std::string shown = TextOf(first, first.at.at, first.textEnd), joined = Letters(shown + TextOf(second, second.at.at, second.textEnd));
     caret = Behind(shown, text, both);
     if (Letters(Reading(first, text)) == joined) return true;
     both.led = true;   // each sign that may be read otherwise as text
-    text = Written(spans, both);
-    caret = Behind(before, text, both);
-    if (heading) text = OneLine(text);
+    text = written();
+    caret = Behind(Shown(Spans(first, first.at.at, first.textEnd), first.Place()), text, both);   // pictures side by side as two, which are one of the page
     // Where not all of it is known here it is written as well as it can be.
     const auto known = [&](const Paragraph& p) { return Reading(p, Copy(p.begin, p.end)) == Plain(TextOf(p, p.at.at, p.textEnd)); };
     return Letters(Reading(first, text)) == joined || !known(first) || !known(second);
@@ -403,14 +405,17 @@ bool PageEditor::EraseSelection(bool& refused) {
     return false;
 }
 
-// The edit that keeps what stands on a line from `at` on, which is its beginning now, from starting a block.
+// The edits that keep what stands on a line from `at` on, which is its beginning now, from starting a block.
 std::vector<ui::TextEditor::Replacement> PageEditor::NoBlock(const Paragraph& p, size_t at) const {
     while (at < editor_.Buffer().Size() && Blank(editor_.Buffer().At(at))) at++;
     const std::string rest = Copy(at, LineEnd(at)), text = AsText(rest, false);
     if (const size_t comment = rest.compare(0, 4, "<!--") == 0 ? rest.find("-->") : std::string::npos; comment != std::string::npos) {
-        // On a line of its own, or the text would be HTML.
+        // On a line of its own, or the text would be HTML; what is behind it begins a line too then.
+        if (AllBlank(std::string_view(rest).substr(comment + 3))) return {};
         const std::string container = Continuation(p.prefix);
-        return {{at + comment + 3, 0, AllBlank(std::string_view(rest).substr(comment + 3)) ? std::string() : "\n" + TrimmedEnd(container) + "\n" + container}};
+        std::vector<Replacement> edits = NoBlock(p, at + comment + 3);
+        edits.insert(edits.begin(), {at + comment + 3, 0, "\n" + TrimmedEnd(container) + "\n" + container});
+        return edits;
     }
     if (text == rest) return {};
     const size_t mark = static_cast<size_t>(std::mismatch(rest.begin(), rest.end(), text.begin(), text.end()).first - rest.begin());
@@ -722,8 +727,8 @@ void PageEditor::EraseAcross(const Position& from, const Position& to, const Par
     const bool flat = a.style->role == doc::Role::Heading;
     if (flat) tail = OneLine(tail);
     const std::string wanted = Plain(TextOf(a, a.at.at, from.at) + TextOf(b, to.at, b.textEnd));
-    const std::string line = OneLine(head + tail);
-    if (Balanced(line) && Plain(Shown(line, a.Place())) == wanted && !StartsBlock(line) && !(flat && a.prefix.find('#') == std::string::npos)) {
+    const std::string line = OneLine(head + tail), blanks = Copy(EndOf(b), LineEnd(EndOf(b)));   // behind which a mark alone is an item's
+    if (Balanced(line) && Plain(Shown(line, a.Place())) == wanted && !StartsBlock(line + blanks) && !(flat && a.prefix.find('#') == std::string::npos)) {
         const size_t begin = a.begin + head.size();
         std::vector<Replacement> edits(1, {begin, EndOf(b) - begin, tail + a.label});
         if (InItem(a) != InItem(b)) KeepDash(EndOf(b), InItem(b), edits);
@@ -734,6 +739,7 @@ void PageEditor::EraseAcross(const Position& from, const Position& to, const Par
     std::vector<doc::InlineSpan> front = Spans(a, a.at.at, from.at, false), rest = Spans(b, to.at, b.textEnd);
     front.insert(front.end(), std::make_move_iterator(rest.begin()), std::make_move_iterator(rest.end()));
     std::string text = Written(Paired(std::move(front)), a);
+    if (!flat && StartsBlock(text + blanks) && !StartsBlock(Copy(a.begin, a.end))) text = NoFirstMark(std::move(text));
     caret = Behind(TextOf(a, a.at.at, from.at), text, a);
     if (flat) text = OneLine(text);
     const std::string marks = flat && a.prefix.find('#') == std::string::npos ? Hashes(a) : std::string();   // for the line under it

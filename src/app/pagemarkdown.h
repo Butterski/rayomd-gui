@@ -167,6 +167,9 @@ bool MadePicture(std::string_view content, std::string_view shows);
 // Whether what is written so is a formula, which a title shows as text.
 inline bool IsFormula(std::string_view source) { return source.size() > 2 && source[0] == '$'; }
 
+// Whether what is written so stands for a note, "[^1]", of which the page has the number alone where it is not the first.
+inline bool IsNote(std::string_view source) { return source.substr(0, 2) == "[^"; }
+
 // Whether what is written so is a picture, which one that is missing shows as words.
 bool IsPicture(std::string_view source);
 

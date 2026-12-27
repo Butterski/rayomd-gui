@@ -10,45 +10,6 @@ namespace rgui {
 using doc::kNone;
 using namespace pagemarkdown;
 
-// Where a paragraph ends with the marks that end a heading's line, or the line under it.
-size_t PageEditor::EndOf(const Paragraph& p) const {
-    if (p.style->role != doc::Role::Heading) return p.end;
-    const size_t line = LineEnd(p.end);
-    if (p.prefix.find('#') != std::string::npos || line >= editor_.Buffer().Size()) return line;
-    return LineEnd(line + 1);
-}
-
-// The page's own text [from, to) of a paragraph, without what the document does not have; a missing picture as one
-// that is there.
-std::string PageEditor::TextOf(const Paragraph& p, uint32_t from, uint32_t to) const {
-    std::string out;
-    const doc::Chunk& chunk = map_->ChunkOf(p.at);
-    const doc::Paragraph& paragraph = map_->ParagraphOf(p.at);
-    for (uint32_t i = paragraph.pieceBegin; i < paragraph.pieceEnd; i++) {
-        const doc::Piece& piece = chunk.pieces[i];
-        const uint32_t begin = std::max(piece.begin, from), end = std::min(piece.end, to);
-        if (begin >= end) continue;
-        const bool same = i > paragraph.pieceBegin && !piece.copied && !chunk.pieces[i - 1].copied && chunk.pieces[i - 1].source == piece.source;
-        if (const std::string source = PieceSource(p, piece); IsPicture(source) || IsFormula(source)) out.append(doc::kObject, same ? 0 : doc::kObjectBytes);
-        else out += chunk.Text(begin, end);
-    }
-    return out;
-}
-
-// Whether `text` in place of a paragraph's content would start another block, with what stands behind it on its line, or
-// be a caption; or a line in it would.
-bool PageEditor::Blocks(const Paragraph& p, std::string_view text) const {
-    if (text.empty()) return false;
-    if ((!p.led && StartsBlock(p.followed ? std::string(text) + Copy(p.end, LineEnd(p.end)) : std::string(text))) || (IsCaption(text) && BesideCode(p)) || NamesCaption(text)) return true;
-    const std::string container = text.find('\n') != std::string_view::npos ? Continuation(p.prefix) : std::string();
-    for (size_t at = text.find('\n'); at != std::string_view::npos; at = text.find('\n', at + 1)) {
-        std::string_view line = text.substr(at + 1, text.find('\n', at + 1) - at - 1);
-        line.remove_prefix(static_cast<size_t>(std::mismatch(line.begin(), line.end(), container.begin(), container.end()).first - line.begin()));
-        if (StartsBlock(line, true)) return true;
-    }
-    return false;
-}
-
 // What sets an empty paragraph behind `between` off from a line right below `p` that is none of it.
 std::string PageEditor::Below(const Paragraph& p, const std::string& between) const {
     const size_t line = LineEnd(p.end);
@@ -81,7 +42,7 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
     split.atx = p.prefix.find('#') != std::string::npos;
     split.soft = between.compare(0, 3, "  \n") == 0;
     split.own = p.led && AllBlank(Copy(LineStart(p.begin), p.begin));
-    split.block = p.empty || StartsBlock(OneLine(Copy(p.begin, p.end)));
+    split.block = p.empty || StartsBlock(Copy(p.begin, p.end));
     split.marker = between.substr(std::min(between.find_last_of("\n>") + 1, between.size()));
     split.tailPlace = split.heading && between != "<br>" ? doc::InlinePlace::Line : p.Place();
     split.head = Plain(TextOf(p, p.at.at, caret_.at) + Shown(first, p.Place()));

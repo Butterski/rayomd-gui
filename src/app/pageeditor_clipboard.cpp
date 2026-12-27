@@ -241,11 +241,13 @@ void PageEditor::PasteBlocks(const Paragraph& p, std::string_view text) {
 // Above the paragraph, which goes on behind the last line of text, in that one's block if it has one.
 void PageEditor::PasteAbove(const Paragraph& p, const Pasted& pasted) {
     const ui::markdown::LinePrefix prefix = ui::markdown::ParseLinePrefix(p.prefix);
-    const std::string container = Continuation(p.prefix), content = AsRead(Copy(p.begin, p.end));
+    const std::string container = Continuation(p.prefix), content = Copy(p.begin, p.end);
     const std::string_view last = pasted.lines.back();
     const bool other = pasted.marked && (p.style->role == doc::Role::Heading || (prefix.list && container.size() != Continuation(last.substr(0, pasted.prefix.markerEnd)).size()));
+    const auto read = [&](bool item) { return item ? OneLine(content) : AsRead(content); };   // whose lines are one
+    const bool item = pasted.marked ? pasted.prefix.list : p.item;
     const bool joins = pasted.open && pasted.lines.size() > 1 && !other &&
-                       Plain(Shown(std::string(pasted.text) + content, p.Place())) == Plain(Shown(pasted.text, p.Place()) + Shown(content, p.Place()));
+                       Plain(Shown(std::string(pasted.text) + read(item), p.Place())) == Plain(Shown(pasted.text, p.Place()) + Shown(read(p.item), p.Place()));
     // A last line that is an item takes the place of the paragraph's own marker: as deep in the text as that is here.
     const size_t deep = joins && pasted.prefix.list ? std::min(prefix.indent, pasted.prefix.indent) : 0;
     const std::string lead = prefix.list ? p.prefix.substr(0, prefix.quoteEnd) + std::string(prefix.indent - deep, ' ') : container;
@@ -259,7 +261,14 @@ void PageEditor::PasteAbove(const Paragraph& p, const Pasted& pasted) {
         above.insert(0, TrimmedEnd(lead) + "\n");
         caret += TrimmedEnd(lead).size() + 1;
     }
-    Apply({{p.lineStart, p.begin - p.lineStart, above}}, p.lineStart + caret);
+    std::vector<Replacement> edits(1, {p.lineStart, p.begin - p.lineStart, std::move(above)});
+    if (joins && pasted.marked) {
+        // The lines below are none of that block.
+        const size_t end = LineEnd(EndOf(p));
+        edits.push_back({end, 0, Apart(p, content)});
+        if (pasted.prefix.list && !p.item) KeepDash(end, false, edits);
+    }
+    Apply(std::move(edits), p.lineStart + caret);
 }
 
 // At the caret within the paragraph, which is split there, or in place of an empty one.

@@ -132,7 +132,8 @@ struct PageEditor::Typing {
     std::string wanted;         // what is to show with the text
     std::string markers;        // before the line's content
     bool part = false;          // a sign in a sentence around a formula, which is read as one
-    bool atx = false;           // in a heading behind "#"
+    bool heading = false;       // in a heading, which may have a name
+    bool atx = false;           // in one behind "#"
     bool content = false;       // where no block begins
     bool below = false;         // on a line under others of its paragraph
     bool block = false;         // no block begins there, or one does already
@@ -247,7 +248,8 @@ void PageEditor::Surround(Typing& t) const {
     t.wanted = Plain(t.known ? TextOf(p, p.at.at, caret_.at) + std::string(t.text) + TextOf(p, caret_.at, p.textEnd)
                              : Shown(t.before, Here()) + std::string(t.text) + Shown(t.after, Here()));
     t.markers = Copy(LineStart(at), t.lineBegin);
-    t.atx = t.known && p.style->role == doc::Role::Heading && p.prefix.find('#') != std::string::npos;
+    t.heading = t.known && p.style->role == doc::Role::Heading;
+    t.atx = t.heading && p.prefix.find('#') != std::string::npos;
     t.content = inCell_ || t.atx || inCaption_ != Caption::None;
     // An empty paragraph's line may lie right under another's.
     t.below = t.known && (!p.empty || p.item) ? t.lineBegin > p.begin : GoesOn(LineStart(at));
@@ -269,11 +271,11 @@ bool PageEditor::Shows(const Typing& t, const std::string& head, const std::stri
     if (inCell_ && t.after.empty() && piece.back() == '\\') return false;
     const std::string all = head + piece + t.after;
     if (t.known && Linked(t.p) && all.find("](") != std::string::npos) return false;
-    if (t.atx) {
+    if (t.heading) {
         const auto named = [](const std::string& content) { return NameOf(content) != std::string::npos; };
         if (named(all) && !named(t.before + t.after)) return false;
         if (!named(head + piece + t.lineAfter) && named(t.before + t.lineAfter)) return false;
-        if (ClosesHeading(all)) return false;
+        if (t.atx && ClosesHeading(all)) return false;
     }
     if (!t.content || t.beside) {
         const std::string line = t.Line(head, piece), was = t.lineBefore + t.lineAfter;
@@ -477,10 +479,8 @@ bool PageEditor::AutoBlock(size_t at) {
     const size_t from = lineStart + prefix.markerEnd;
     size_t end = at;
     std::string rest;
-    if (hashes && known && p.followed) return false;   // a heading names no formula
-    if (hashes && known && LineEnd(at) < p.end) {
-        // A heading has one line.
-        if (HasPicture(p)) return false;
+    if (hashes && known && (p.followed || HasPicture(p))) return false;   // a heading names no formula, and shows no picture
+    if (hashes && known && LineEnd(at) < p.end) {   // it has one line
         end = p.end;
         rest = OneLine(Copy(at, end));
     }
@@ -509,7 +509,8 @@ void PageEditor::TypeBeside(const Paragraph& p, std::string_view line) {
     if (p.followed) {
         const size_t rest = at + blanks(at);
         std::string behind = Copy(rest, LineEnd(rest));
-        for (const Replacement& edit : NoBlock(p, rest)) behind.replace(edit.pos - rest, edit.len, edit.text);
+        const std::vector<Replacement> edits = NoBlock(p, rest);
+        for (size_t i = edits.size(); i-- > 0;) behind.replace(edits[i].pos - rest, edits[i].len, edits[i].text);
         Apply({{at, LineEnd(rest) - at, text + blank + behind}}, caret);
         return;
     }

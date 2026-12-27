@@ -423,6 +423,31 @@ RGUI_TEST("app.pageedit.around_a_key") {
     CHECK_EQ(Rig("*a* \x01 *b*").Type("`").Page(), "a `|b");
 }
 
+// What an edit puts at a line's start, or into another block, stays the text it was.
+RGUI_TEST("app.pageedit.stays_text") {
+    // Behind a comment that has a line for itself now.
+    CHECK_EQ(Rig("$$ y $$ {#eq:e}\x01 <!-- c -->+ ").Press(Key::Enter).Type("x").Markdown(), "$$ y $$ {#eq:e}\n\nx\n\n<!-- c -->\n\n\\+ ");
+    CHECK_EQ(Rig("$$ y $$ {#eq:e}\x01 <!-- c -->2) ").Paste("`c`").Markdown(), "$$ y $$ {#eq:e}\n\n`c`\n\n<!-- c -->\n\n2\\) ");
+    // A colon behind a note's number or a link is no definition, and those stay what they are.
+    CHECK_EQ(Rig("a[^1]\n\n[^1]&#58;\x01 $$ y $$ {#eq:e}\n\n[^1]: n\n").Paste("b\nc").Markdown(), "a[^1]\n\n[^1]&#58;b\n\nc$$ y $$ {#eq:e}\n\n[^1]: n\n");
+    CHECK_EQ(Rig("[^1]&#58;\x01\n![](x.jpg)\n\n[^1]: n\n").Press(Key::Delete).Markdown(), "[^1]&#58;![](x.jpg)\n\n[^1]: n\n");
+    // A name typed in a heading with a line under it is text; a heading would not show a picture.
+    CHECK_EQ(Rig("{#fig:e}\n\na\x01q}\n-").Type("{#sec:z}").Page(), "{#fig:e}\nh2 a{#sec:z}|q}");
+    CHECK_EQ(Rig("#\x01![b](gray.jpg)").Type(" ").Markdown(), "\\# ![b](gray.jpg)");
+    // A note referred to again is one still.
+    CHECK_EQ(Rig("a[^1]\n\nb[^1] c\x01* d*\n\n[^1]: n\n").Type("*").Markdown(), "a[^1]\n\nb[^1] c** d*\n\n[^1]: n\n");
+    CHECK_EQ(Rig("a[^1]\n\nb\x02[^1] c\x01 d\n\n[^1]: n\n").Press(Key::B, kCtrl).Markdown(), "a[^1]\n\nb[^1] **c** d\n\n[^1]: n\n");
+    // A mark alone in front of a blank that stays, or of the text of a later line.
+    CHECK_EQ(Rig("+\x02\n\nb\x01 ").Press(Key::Delete).Type("c").Page(), "+c|");
+    CHECK_EQ(Rig("-\x02\n!\x01 b").Press(Key::Delete).Type("c").Page(), "-c| b");
+    CHECK_EQ(Rig("`\x01\n\n`\n\\* ").Press(Key::Delete).Page(), "`|` *");
+    CHECK_EQ(Rig("![](x)![](x)\x01\n\n![").Press(Key::Delete).Type("c").Markdown(), "![](x)![](x)c!\\[");
+    // A list pasted above a paragraph takes its first line only as one that says there what it said.
+    CHECK_EQ(Rig("\x01" "b\n\n-").Paste("- i\n- j").Markdown(), "- i\n- jb\n\n\\-");
+    CHECK_EQ(Rig("\x01`  \n`").Paste("- i\n- j").Page(), "* i\n* j\n|`/`");
+    CHECK_EQ(Rig("\x01<!-- c -->*e\n.*").Paste("- i\n- j").Page(), "* i\n* j|*e\n.*");
+}
+
 // What is only Obsidian's stays as it is written when its paragraph is written anew.
 RGUI_TEST("app.pageedit.note_links") {
     const auto entered = [](const std::string& markdown) { return Rig(markdown, true).Press(Key::Enter).Markdown(); };
