@@ -171,6 +171,7 @@ bool StartsHtml(std::string_view line) {
     size_t end = name;
     while (end < line.size() && ((line[end] | 32) >= 'a' && (line[end] | 32) <= 'z')) end++;
     const std::string_view tag = line.substr(name, end - name);
+    if (end < line.size() && (line[end] == ':' || line[end] == '@' || line[end] == '.')) return false;   // an address
     for (const std::string_view inl : {"u", "mark", "sup", "sub", "b", "i", "s", "a", "br", "em", "strong", "del", "ins", "code", "kbd",
                                        "span", "img", "small", "q", "var", "samp"}) {
         if (tag == inl) return false;
@@ -538,7 +539,7 @@ bool IsPicture(std::string_view source) {
 std::vector<doc::InlineSpan> Paired(std::vector<doc::InlineSpan> spans) {
     const auto tag = [](const doc::InlineSpan& span) {
         const std::string_view text = span.text;
-        return span.raw && text.size() > 2 && text[0] == '<' && text[1] != '!' && text != "<br>" && text.substr(0, 4) != "<img";
+        return span.raw && text.size() > 2 && text[0] == '<' && text[1] != '!' && text != "<br>" && !IsPicture(text);
     };
     std::vector<size_t> open, alone;
     for (size_t i = 0; i < spans.size(); i++) {

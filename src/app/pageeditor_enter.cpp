@@ -431,7 +431,10 @@ void PageEditor::EnterNow(bool soft) {
     const std::string continuation = Continuation(p.prefix);
     const bool heading = p.style->role == doc::Role::Heading;
     if (soft && !p.named && !p.whole) {   // a figure or formula that is a block stays alone
-        if (behindText) SplitAt(p, heading ? "<br>" : "  \n" + continuation);
+        // A line with a picture's tag alone would make the next ones HTML, whose text is not read as Markdown.
+        const std::string line = heading ? std::string() : TrimmedEnd(Copy(p.begin, std::clamp(editor_.Caret(), p.begin, p.end)));
+        const bool tag = Begins(line, "<img") && line.find('>') + 1 == line.size();
+        if (behindText) SplitAt(p, heading || tag ? "<br>" : "  \n" + continuation);
         return;
     }
     const ui::markdown::LinePrefix prefix = ui::markdown::ParseLinePrefix(p.prefix);

@@ -84,6 +84,8 @@ RGUI_TEST("app.pageedit.enter") {
     CHECK_EQ(Rig("a [li\x01nk](u) b").Press(Key::Enter).Markdown(), "a [li](u)\n\n[nk](u) b");
     CHECK_EQ(Rig("a b\x01").Press(Key::Enter, kShift).Type("c").Page(), "a b/c|");
     CHECK_EQ(Rig("| a\x01 | b |\n|---|---|\n| c | d |").Press(Key::Enter).Type("x").Markdown(), "| a<br>x | b |\n|---|---|\n| c | d |");
+    // A picture's tag alone on a line would begin a block of HTML.
+    CHECK_EQ(Rig("<img src=\"gray.jpg\">\x01 a").Press(Key::Enter, kShift).Markdown(), "<img src=\"gray.jpg\"><br>a");
 }
 
 RGUI_TEST("app.pageedit.erasing") {
@@ -147,6 +149,11 @@ RGUI_TEST("app.pageedit.erasing") {
              "a[^1] b[^2] c[^3]\n\n[^1]: o\n[^2]: \n[^3]: ree\n");
     // A figure goes with its caption, and leaves no paragraph.
     CHECK_EQ(Rig("One\n\n\x02![Rig](gray.jpg){#fig:r}\n\nTw\x01o").Press(Key::Backspace).Markdown(), "One\n\no");
+    CHECK_EQ(Rig("$$x$$ {#eq:a}\x02\n\nab\x01" "c").Press(Key::Backspace).Markdown(), "$$x$$ {#eq:a}\n\nc");
+    CHECK_EQ(Rig("<a href=\"u\"><img src=\"gray.jpg\"></a>\x02\n\n\x01**b**").Press(Key::Backspace).Markdown(),
+             "<a href=\"u\"><img src=\"gray.jpg\"></a>**b**");
+    // An address between '<' and '>' is no HTML.
+    CHECK_EQ(Rig("1. \x01<https://a.b>").Press(Key::Backspace).Markdown(), "<https://a.b>");
 }
 
 RGUI_TEST("app.pageedit.clipboard") {
@@ -228,6 +235,8 @@ RGUI_TEST("app.pageedit.set_block") {
     CHECK_EQ(heading.Markdown(), "a\n\nb");
     rule.page.Set(PageEditor::Block::Heading2);
     CHECK_EQ(rule.Markdown(), "a\n\n---\n\nb");
+    // A picture's tag that was in an item does not take the next item into its HTML.
+    CHECK_EQ(Rig("1. \x01" "a\n\n   <img src=\"gray.jpg\">\n2. b").Press(Key::Backspace).Markdown(), "a\n\n<img src=\"gray.jpg\">\n\n2. b");
 }
 
 RGUI_TEST("app.pageedit.moving") {
@@ -321,6 +330,9 @@ RGUI_TEST("app.pageedit.references") {
     CHECK_EQ(after(Rig(figure + "a @fig:rig\x01 b").Press(Key::Enter)), "a @fig:rig\n\nb");
     CHECK_EQ(after(Rig(figure + "a @fig:rig\n\n\x01" "b").Press(Key::Backspace)), "a [@fig:rig]b");
     CHECK_EQ(after(Rig(figure + "| @fig:rig\x01 |\n|---|\n").Type("|x")), "| @fig:rig\\|x |\n|---|\n");
+    // An emoji before one in parentheses.
+    CHECK_EQ(Rig("\x01(@fig:r)\n\n![Rig](gray.jpg){#fig:r}").Type("\xE2\x9C\x85").Markdown(),
+             "\xE2\x9C\x85(@fig:r)\n\n![Rig](gray.jpg){#fig:r}");
 }
 
 RGUI_TEST("app.pageedit.captions") {

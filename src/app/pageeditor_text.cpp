@@ -107,8 +107,8 @@ size_t PageEditor::BehindLetters(std::string_view content, size_t letters, doc::
         const bool formula = !piece.copied && (source[0] == '$' || (source.size() > 2 && Begins(source, "\\(")));
         if (formula || (!piece.copied && (IsPicture(source) || IsNote(source)))) {
             seen += doc::kObjectBytes;   // one thing of the page
-            if (seen >= letters) return piece.from + piece.size;
-            continue;
+            if (seen < letters) continue;
+            return IsPicture(source) ? BehindLink(line, piece.from + piece.size) : piece.from + piece.size;
         }
         for (uint32_t i = 0; i < piece.length; i++) {
             if (text[piece.at + i] == ' ' || (piece.copied && !marks.empty() && marks[piece.from + i] != 0) || ++seen < letters) continue;

@@ -73,15 +73,24 @@ void PageEditor::MoveInside(size_t line, const Paragraph& item, const std::strin
     const ui::markdown::LinePrefix was = ui::markdown::ParseLinePrefix(item.prefix);
     const std::string quotes = TrimmedEnd(item.prefix.substr(0, was.quoteEnd));
     const size_t inner = was.quoteEnd + was.indent + (was.ordered ? std::to_string(was.number).size() + 2 : 2);
+    const bool out = ui::markdown::ParseLinePrefix(inside).quoteEnd == inside.size();   // of all lists
     std::vector<Replacement> blank;   // between them, or behind the last one
+    bool first = true, html = false;   // the first line of a block; within one of HTML, which only a blank line ends there
     for (; line < editor_.Buffer().Size(); line = LineEnd(line) + 1) {
         const std::string text = Copy(line, LineEnd(line));
         if (text.compare(0, quotes.size(), quotes) != 0) break;
         if (AllBlank(std::string_view(text).substr(quotes.size()))) {
             if (inside.find('>') != std::string::npos || !quotes.empty()) blank.push_back({line, text.size(), TrimmedEnd(inside)});
+            first = true;
+            html = false;
             continue;
         }
-        if (text.size() <= inner || !AllBlank(std::string_view(text).substr(quotes.size(), inner - quotes.size()))) break;
+        if (text.size() <= inner || !AllBlank(std::string_view(text).substr(quotes.size(), inner - quotes.size()))) {
+            if (html && out) edits.push_back({line, 0, TrimmedEnd(inside) + "\n"});
+            break;
+        }
+        html = html || (first && text[inner] == '<');
+        first = false;
         edits.insert(edits.end(), blank.begin(), blank.end());
         blank.clear();
         edits.push_back({line, inner, inside});

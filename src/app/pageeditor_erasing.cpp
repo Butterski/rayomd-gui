@@ -779,8 +779,8 @@ void PageEditor::EraseRange(const Position& from, const Position& to) {
         const bool words = p.caption != Caption::None || p.style->role == doc::Role::Note || IsTitle(p);
         return words || p.cell || p.code || p.led || p.followed;
     };
-    // What has a name goes with its caption.
-    const bool named = b.named || (a.named && SplitsCaption(from, to));
+    // What has a name goes as a whole with its caption.
+    const bool named = b.named || (a.named && (from.at > FirstAt(from) || SplitsCaption(from, to)));
     const bool apart = named || stays(a) || stays(b) || (!TakesPictures(a) && HasPicture(b));
     if (!apart && from.at <= FirstAt(from) && b.lineStart >= a.lineStart) {
         EraseLines(to, a, b);

@@ -2,6 +2,7 @@
 #include "doc/references.h"
 
 #include "core/docx.h"
+#include "core/inline_markdown.h"
 #include "core/inline_trace.h"
 #include "core/reference_trace.h"
 
@@ -12,11 +13,14 @@ std::shared_ptr<const ReferenceWriter> ReferenceWriter::Of(const TinyPdf::Intern
 }
 
 std::string ReferenceWriter::Write(std::string_view text, bool heading, std::vector<TinyPdf::Internal::InlinePiece>* pieces) const {
+    // Emoji stay what they are, as on the page: "[x]" for one would make a link with what stands in parentheses behind it.
+    const TinyPdf::Internal::KeepSymbolsScope symbols(true);
     return trace_->Write(text, pieces, heading);
 }
 
 std::string ReferenceWriter::Trace(std::string_view markdown, bool heading, const std::unordered_map<std::string, int>& notes,
                                    std::vector<TinyPdf::Internal::InlinePiece>& pieces) const {
+    const TinyPdf::Internal::KeepSymbolsScope symbols(true);
     TinyPdf::Internal::InlineRuns runs;
     std::vector<TinyPdf::Internal::InlinePiece> shown, written;
     pieces.clear();

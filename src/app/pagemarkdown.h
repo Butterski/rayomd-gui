@@ -194,6 +194,13 @@ inline bool IsNote(std::string_view source) { return source.substr(0, 2) == "[^"
 // Whether what is written so is a picture, which one that is missing shows as words.
 bool IsPicture(std::string_view source);
 
+// `at`, or behind the link that ends there with the picture before it.
+inline size_t BehindLink(std::string_view line, size_t at) {
+    const std::string_view rest = line.substr(at);
+    if (Begins(rest, "</a>")) return at + 4;
+    return Begins(rest, "](") ? std::min(line.find(')', at), line.size() - 1) + 1 : at;
+}
+
 // Whether what is written so is one thing of the page, not letters.
 inline bool IsThing(std::string_view source) { return IsPicture(source) || IsFormula(source) || IsNote(source); }
 
