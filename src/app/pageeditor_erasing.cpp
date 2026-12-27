@@ -148,7 +148,7 @@ bool PageEditor::LoneBox(const Paragraph& p) const {
 // The start of the first line behind a paragraph that is not blank.
 size_t PageEditor::BehindBlanks(const Paragraph& p) const {
     const size_t size = editor_.Buffer().Size();
-    size_t line = LineEnd(p.end) + 1;
+    size_t line = LineEnd(EndOf(p)) + 1;
     while (line < size && AllBlank(OneLine("\n" + Copy(line, LineEnd(line))))) line = LineEnd(line) + 1;
     return std::min(line, size);
 }
@@ -598,6 +598,8 @@ struct PageEditor::Erasure {
     std::vector<Replacement> edits;
     size_t caret = 0;
     size_t into = 0;
+    size_t whole = 0;           // how many of `edits` there are up to the last one that takes whole paragraphs,
+    size_t below = 0;           // and where the first line with text below those begins
 };
 
 // Makes the edits of EraseParts, some of which lie in others.
@@ -629,6 +631,20 @@ void PageEditor::ApplyParts(Erasure parts) {
     Apply(std::move(made), static_cast<size_t>(static_cast<std::ptrdiff_t>(caret + parts.into) + shift));
 }
 
+// Takes the lines of the paragraph `p`, in one edit with the paragraphs above that go and the blank lines between them.
+void PageEditor::EraseWhole(const Paragraph& p, Erasure& parts) const {
+    if (parts.whole == 0 || parts.below != p.lineStart) {
+        parts.edits.push_back({p.lineStart, 0, ""});
+        parts.whole = parts.edits.size();
+    }
+    parts.below = BehindBlanks(p);
+    Replacement& edit = parts.edits[parts.whole - 1];
+    const size_t size = editor_.Buffer().Size(), end = std::min(LineEnd(EndOf(p)) + 1, size);
+    edit.len = end - edit.pos;
+    const bool joins = parts.below == end && end < size && GoesOn(edit.pos);   // what is above and below them
+    edit.text = joins ? TrimmedEnd(Continuation(p.prefix)) + "\n" : std::string();
+}
+
 // Takes from the paragraph `p` what is behind `at` in it and before `parts.to`, or all of it when nothing stays to show; false
 // when it cannot be written without.
 bool PageEditor::ErasePart(const Position& at, const Paragraph& p, Erasure& parts) const {
@@ -638,21 +654,21 @@ bool PageEditor::ErasePart(const Position& at, const Paragraph& p, Erasure& part
     size_t begin = 0, end = 0;
     const bool kept = TakesPicture(at, to), any = !kept && map_->SourceRange(at, stop, begin, end);
     const std::string wanted = Plain(TextOf(p, p.at.at, at.at) + TextOf(p, stop, p.textEnd));   // what stays of it
-    const size_t start = map_->SourceOf(parts.from);
-    const bool own = last && p.led && (LineStart(p.begin) > start || AllBlank(Copy(LineStart(start), start))), leads = own && to.at <= p.at.at;   // its line now
-    const bool whole = wanted.empty() && (!p.empty || p.whole) && !kept && !p.cell && !p.code && !p.led && !p.followed && !first && p.style->role != doc::Role::Note &&
-                       (p.caption == Caption::None || p.caption == Caption::Line);
-    if (whole) {
-        begin = p.lineStart;
-        end = std::min(LineEnd(EndOf(p)) + 1, editor_.Buffer().Size());
-    } else if (size_t mark = 0; p.code && !last && !first && !AtFence(p, mark)) {
+    const bool alone = !p.cell && !p.code && !p.led && !p.followed && (p.caption == Caption::None || p.caption == Caption::Line);
+    const bool noted = p.style->role == doc::Role::Note && parts.from != map_->First();   // by a reference that may stay
+    if (alone && !noted && !first && !kept && wanted.empty() && (!p.empty || p.whole)) {
+        EraseWhole(p, parts);
+        return true;
+    }
+    if (size_t mark = 0; p.code && !last && !first && !AtFence(p, mark)) {
         begin = p.lineStart;   // a line of code with its end
         end = std::min(LineEnd(p.end) + 1, editor_.Buffer().Size());
     }
-    const bool joins = whole && GoesOn(begin) && end < editor_.Buffer().Size() && !AllBlank(Copy(end, LineEnd(end)));   // what is above and below it
     if (any && p.code && (last || first)) (void)WidenFence(p, Copy(p.lineStart, begin) + Copy(end, LineEnd(end)), parts.edits);
-    std::string left = joins ? TrimmedEnd(Continuation(p.prefix)) + "\n" : std::string();
-    if (any && !whole && !p.code) {
+    const size_t start = map_->SourceOf(parts.from);
+    const bool own = last && p.led && (LineStart(p.begin) > start || AllBlank(Copy(LineStart(start), start))), leads = own && to.at <= p.at.at;   // its line now
+    std::string left;
+    if (any && !p.code) {
         const auto rest = [&] { return Copy(p.begin, begin) + Copy(end, p.end); };
         if (wanted.empty()) {
             begin = p.begin;

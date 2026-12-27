@@ -205,7 +205,7 @@ private:
     bool OpenCode(const Paragraph& p);
     bool InNoteName(size_t at) const;
     bool AtThing(size_t at) const;
-    void TypeApart(std::string_view text);
+    void PutApart(const std::string& own);
     void TypeBeside(const Paragraph& p, std::string_view line);
     bool TypeStyled(const Paragraph& p, std::string_view text);
     bool GoesOn(size_t lineStart) const;
@@ -262,6 +262,7 @@ private:
     bool EraseSimply(const Paragraph& a, size_t begin, size_t end, uint32_t upTo, const std::string& wanted);
     void EraseLines(const Position& to, const Paragraph& a, const Paragraph& b);
     void EraseParts(const Position& from, const Position& to, const Paragraph& a);
+    void EraseWhole(const Paragraph& p, Erasure& parts) const;
     bool ErasePart(const Position& at, const Paragraph& p, Erasure& parts) const;
     void ApplyParts(Erasure parts);
     void EraseAcross(const Position& from, const Position& to, const Paragraph& a, const Paragraph& b);
@@ -314,6 +315,7 @@ private:
     // ---- copying and pasting (pageeditor_clipboard.cpp) ----
     void PasteNow(std::string text);
     void PasteSpans(const Paragraph& p, std::vector<doc::InlineSpan> copied);
+    std::string BlocksOf(std::string text, bool own) const;
     void PasteMarkdown(const Paragraph& p, std::string text, bool own);
     static Pasted ReadPasted(std::string_view text);
     void PasteBlocks(const Paragraph& p, std::string_view text);

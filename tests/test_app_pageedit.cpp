@@ -137,6 +137,10 @@ RGUI_TEST("app.pageedit.erasing") {
     CHECK_EQ(Rig("a\n\n\x02- x\n- \x01y").Press(Key::Backspace).Page(), "a\n* |y");
     CHECK_EQ(Rig("| a\x02" "b | c |\n|---|---|\n| d | e\x01" "f |").Press(Key::Delete).Page(), "a|\n\n\nf");
     CHECK_EQ(Rig("x\x02y\n\n```\nab\x01" "c\n```").Press(Key::Delete).Page(), "x|\n` c");
+    // What goes whole leaves no lines between it, and a note goes with all that refers to it.
+    CHECK_EQ(Rig("on\x02" "e\n\ntwo\n\n- a\n- b\n\n| c\x01" "d |\n|---|").Press(Key::Backspace).Markdown(), "on\n\n\n| d |\n|---|");
+    CHECK_EQ(Rig("one[^1]\n\ntwo\n\nthree\n\n[^1]: n\n").Press(Key::A, kCtrl).Press(Key::Backspace).Markdown(), "\n\n");
+    CHECK_EQ(Rig("a[^1] b[^2] c[^3]\n\n[^1]: o\x02ne\n[^2]: two\n[^3]: th\x01ree\n").Press(Key::Backspace).Markdown(), "a[^1] b[^2] c[^3]\n\n[^1]: o\n[^2]: \n[^3]: ree\n");
 }
 
 RGUI_TEST("app.pageedit.clipboard") {
@@ -161,12 +165,19 @@ RGUI_TEST("app.pageedit.clipboard") {
     CHECK_EQ(Rig("a\x01" "b").Paste("one\ntwo").Markdown(), "aone\n\ntwob");
     // The last item pasted is as deep as the one it takes the place of.
     CHECK_EQ(Rig("a\n\n  - \x01" "b").Paste("1. x\n\n  - ").Markdown(), "a\n\n1. x\n\n  - b");
+    CHECK_EQ(Rig("- a\n  - \x01" "b").Paste("- x\n- y").Markdown(), "- a\n  - x\n  - yb");
+    CHECK_EQ(Rig("> - \x01" "b").Paste("- x\n- y").Markdown(), "> - x\n> - yb");
+    CHECK_EQ(Rig("- \x01" "b").Paste("- x\n  - y").Markdown(), "- x\n  - y\n\n- b");   // but for one deeper than it
     CHECK_EQ(Rig("a\x01").Paste("- one\n- two\n").Markdown(), "a\n\n- one\n- two");
     CHECK_EQ(Rig("- a\n- \x01").Paste("- one\n- two").Markdown(), "- a\n- one\n  - two");
     CHECK_EQ(Rig("| a\x01 | b |\n|---|---|\n| c | d |").Paste("1|2\n3").Markdown(), "| a1\\|2<br>3 | b |\n|---|---|\n| c | d |");
     CHECK_EQ(Rig("```\na\x01\n```").Paste("*x*\ny").Markdown(), "```\na*x*\ny\n```");
     // Over a selection.
     CHECK_EQ(Rig("one \x02two\x01 three").Paste("2").Page(), "one 2| three");
+    // Where the page has no place it is a paragraph of its own, as what is typed there.
+    CHECK_EQ(Rig("---\ntitle: a\n---\n\x01").Paste("b *c*").Page(), "b c|");
+    CHECK_EQ(Rig("<!-- a -->\x01").Paste("- b\n- c").Page(), "* b\n* c|");
+    CHECK_EQ(Rig("<!-- a \x01").Paste("b").Markdown(), "<!-- a ");   // all below is in it
 }
 
 RGUI_TEST("app.pageedit.undo") {

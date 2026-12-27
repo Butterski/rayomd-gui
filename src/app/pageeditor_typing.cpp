@@ -514,12 +514,14 @@ void PageEditor::TypeBeside(const Paragraph& p, std::string_view line) {
     Apply({{at, 0, std::move(text)}}, caret);
 }
 
-// Text typed where the page has no place, at a comment, a page break or the front matter: a paragraph of its own there.
-void PageEditor::TypeApart(std::string_view text) {
+// Markdown put where the page has no place, at a comment, a page break or the front matter: a paragraph of its own there.
+void PageEditor::PutApart(const std::string& own) {
     const size_t size = editor_.Buffer().Size(), front = Copy(0, std::min<size_t>(size, 3)) == "---" ? ui::markdown::FrontMatterEnd(Copy(0, size)) : 0;
     const size_t at = std::max(editor_.Caret(), front), line = LineStart(at);
-    const std::string own = AsText(Escaped(text), false), above = Copy(0, at);
-    if (const size_t comment = above.rfind("<!--"); comment != std::string::npos && above.find("-->", comment) == std::string::npos && Copy(at, size).find("-->") == std::string::npos) return;   // all below is in it
+    const std::string above = Copy(0, at);
+    const size_t comment = above.rfind("<!--");
+    const bool within = comment != std::string::npos && above.find("-->", comment) == std::string::npos;
+    if (within && Copy(at, size).find("-->") == std::string::npos) return;   // all below is in it
     if (at == line) {
         const std::string lead = line > 0 && !AllBlank(Copy(LineStart(line - 1), line - 1)) ? "\n" : "";
         Apply({{line, 0, lead + own + "\n\n"}}, line + lead.size() + own.size());
@@ -744,7 +746,7 @@ void PageEditor::TypeNow(std::string_view text) {
     Paragraph here;
     const bool found = Current() && Find(caret_, here);
     if (Current() && !found) {   // its place is not known, or there is none
-        if (!caret_.Valid() && !spaces) TypeApart(text);
+        if (!caret_.Valid() && !spaces) PutApart(AsText(Escaped(text), false));
         return;
     }
     if (found && here.whole && at >= here.begin && at <= here.end) {

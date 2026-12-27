@@ -89,8 +89,15 @@ void PageEditor::PasteNow(std::string text) {
         again();
         return;
     }
+    if (refused) return;
+    const bool own = !copied_.empty() && text == copied_;
     Paragraph p;
-    if (refused || !Find(caret_, p)) return;
+    if (!Find(caret_, p)) {
+        // Where the page has no place, as below a front matter alone.
+        const bool styled = own && !copiedCode_ && copiedMarkdown_.empty();
+        if (!caret_.Valid()) PutApart(styled ? Written(copiedSpans_, Caption::None, doc::InlinePlace::Line) : BlocksOf(ui::NormalizeEditorText(text), own));
+        return;
+    }
     if (p.named || p.whole) {
         TypeBeside(p, {});
         again();
@@ -100,7 +107,6 @@ void PageEditor::PasteNow(std::string text) {
         again();
         return;
     }
-    const bool own = !copied_.empty() && text == copied_;
     if (p.code) {
         PutCode(p, editor_.Caret(), editor_.Caret(), own ? CopiedCode() : ui::NormalizeEditorText(text));
         return;
@@ -120,19 +126,23 @@ void PageEditor::PasteNow(std::string text) {
     PasteMarkdown(p, std::move(text), own);
 }
 
+// The Markdown of paragraphs that `text` is pasted as, or `own` text as it was copied.
+std::string PageEditor::BlocksOf(std::string text, bool own) const {
+    if (own && copiedCode_) return "```\n" + text + "\n```";
+    if (own && !copiedMarkdown_.empty()) return copiedMarkdown_;
+    return text.find('\n') != std::string::npos ? Paragraphs(text) : text;
+}
+
 // Text that is read as Markdown at the caret, or `own` text as it was copied.
 void PageEditor::PasteMarkdown(const Paragraph& p, std::string text, bool own) {
     if (p.cell) text = Replaced(text, '\n', "<br>");   // a cell has one line
-    const bool lines = text.find('\n') != std::string::npos;
-    if (own && copiedCode_ && !lines) {
+    if (own && copiedCode_ && text.find('\n') == std::string::npos) {
         std::vector<doc::InlineSpan> code = OneSpan(TextSpan(std::move(text)));
         code[0].code = true;
         PasteSpans(p, std::move(code));
         return;
     }
-    if (own && copiedCode_) text = "```\n" + text + "\n```";
-    else if (own && !copiedMarkdown_.empty()) text = copiedMarkdown_;
-    else if (lines) text = Paragraphs(text);
+    text = BlocksOf(std::move(text), own);
     const size_t at = editor_.Caret();
     if (text.find('\n') != std::string::npos) PasteBlocks(p, text);
     else if (p.empty && !p.cell) Apply({{at, 0, text}}, at + text.size());
@@ -242,14 +252,16 @@ void PageEditor::PasteAbove(const Paragraph& p, const Pasted& pasted) {
     const ui::markdown::LinePrefix prefix = ui::markdown::ParseLinePrefix(p.prefix);
     const std::string container = Continuation(p.prefix), content = Copy(p.begin, p.end);
     const std::string_view last = pasted.lines.back();
-    const bool other = pasted.marked && (p.style->role == doc::Role::Heading || (prefix.list && container.size() != Continuation(last.substr(0, pasted.prefix.markerEnd)).size()));
+    // A last line that is an item takes the place of the paragraph's own marker, as deep in the text as that is here; not where
+    // its text would begin elsewhere, by which the lines below are in it.
+    const size_t deep = pasted.prefix.list ? std::min(prefix.indent, pasted.prefix.indent) : 0;
+    const size_t inside = prefix.quoteEnd + prefix.indent - deep + Continuation(last.substr(0, pasted.prefix.markerEnd)).size();
+    const bool other = pasted.marked && (p.style->role == doc::Role::Heading || (prefix.list && container.size() != inside));
     const auto read = [&](bool item) { return item ? OneLine(content) : AsRead(content); };   // whose lines are one
     const bool item = pasted.marked ? pasted.prefix.list : p.item;
     const bool joins = pasted.open && pasted.lines.size() > 1 && !other &&
                        Plain(Shown(std::string(pasted.text) + read(item), p.Place())) == Plain(Shown(pasted.text, p.Place()) + Shown(read(p.item), p.Place()));
-    // A last line that is an item takes the place of the paragraph's own marker: as deep in the text as that is here.
-    const size_t deep = joins && pasted.prefix.list ? std::min(prefix.indent, pasted.prefix.indent) : 0;
-    const std::string lead = prefix.list ? p.prefix.substr(0, prefix.quoteEnd) + std::string(prefix.indent - deep, ' ') : container;
+    const std::string lead = prefix.list ? p.prefix.substr(0, prefix.quoteEnd) + std::string(prefix.indent - (joins ? deep : 0), ' ') : container;
     std::string above;
     for (size_t i = 0; i < pasted.lines.size() - (joins ? 1 : 0); i++) above += (AllBlank(pasted.lines[i]) ? TrimmedEnd(lead) : lead + std::string(pasted.lines[i])) + "\n";
     if (joins) above += (pasted.marked ? lead : p.prefix) + std::string(last);
