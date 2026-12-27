@@ -477,6 +477,42 @@ RGUI_TEST("app.pageedit.spaces_erased") {
     // Behind code that ends a heading or a cell.
     CHECK_EQ(Rig("# `x\x01`").Type(" ").Press(Key::Backspace).Markdown(), "# `x`");
     CHECK_EQ(Rig("| `x\x01` |\n|--|").Type(" ").Press(Key::Backspace).Markdown(), "| `x` |\n|--|");
+    // Of two side by side the page shows one, the other behind code or a link too.
+    CHECK_EQ(Rig("a `b\x01` c").Type(" Q").Markdown(), "a `b Q` c");
+    CHECK_EQ(Rig("a [b\x01](u) c").Type(" Q").Markdown(), "a [b Q](u) c");
+    CHECK_EQ(Rig("a `b\x01` c").Type(" ").Press(Key::Backspace).Markdown(), "a `b` c");
+    CHECK_EQ(Rig("a [b\x01](u) c").Type(" ").Press(Key::Backspace).Markdown(), "a [b](u) c");
+    CHECK_EQ(Rig("a `b\x01`\nc").Type(" ").Press(Key::Backspace).Markdown(), "a `b`\nc");
+    CHECK_EQ(Rig("[a](u) b\x01\nc").Type(" Q").Markdown(), "[a](u) b Q\nc");
+}
+
+// What is typed in place of text, over a selection or after Backspace, stands where that stood.
+RGUI_TEST("app.pageedit.replacing") {
+    const auto over = [](std::string_view markdown) { return Rig(markdown).Type("Q").Markdown(); };
+    CHECK_EQ(over("\x02One\x01 two"), "Q two");
+    CHECK_EQ(over("- \x02One\x01 `two`\n- b"), "- Q `two`\n- b");
+    CHECK_EQ(over("| **\x02One\x01** two |\n|---|"), "| Q two |\n|---|");
+    CHECK_EQ(over("\x02One\x01\ntwo"), "Q two");
+    CHECK_EQ(over("\x02One\n\nt\x01wo three"), "Qwo three");
+    CHECK_EQ(over("\x02One\n\ntwo\x01 three"), "Q three");
+    CHECK_EQ(Rig("On\x01 two").Press(Key::Backspace).Press(Key::Backspace).Type("Q").Markdown(), "Q two");
+    CHECK_EQ(Rig("\x02One\x01 two").Paste("Q").Markdown(), "Q two");
+    // Where the blank could not stay without text before it.
+    CHECK_EQ(over("- \x02One\x01 two\n  - b"), "- Q two\n  - b");
+    CHECK_EQ(over("1. a\n\n   \x02One\x01 **two**"), "1. a\n\n   Q **two**");
+    // At a line's end or start, of which the page shows a blank.
+    CHECK_EQ(over("`a`\n\x02" "b\x01 c"), "`a`\nQ c");
+    CHECK_EQ(over("a\n**\x02" "b\x01 c**"), "a\nQ **c**");
+    CHECK_EQ(over("`a` \x02" "b\x01\nc"), "`a` Q\nc");
+    // Below a heading and behind a line break, where the line stays empty until then.
+    CHECK_EQ(over("# One\n\x02two\x01\n\nx"), "# One\nQ\n\nx");
+    CHECK_EQ(over("One  \n\x02two\x01"), "One  \nQ");
+    CHECK_EQ(over("One  \n\x02two\x01  \nthree"), "One<br>Q<br>three");
+    CHECK_EQ(over("\x02One\x01  \ntwo"), "Q<br>two");
+    CHECK_EQ(Rig("# One\x01").Press(Key::Enter, kShift).Type("Q").Markdown(), "# One<br>Q");
+    // The last items of a list.
+    CHECK_EQ(over("1. a\n2. \x02" "b\n3. c\x01\n4. d"), "1. a\n2. Q\n4. d");
+    CHECK_EQ(over("- a\n- \x02![Rig](gray.jpg){#fig:r}\n\nb\x01"), "- a\n- Q");
 }
 
 // What a key would make of the text around it is written as text, and what shows nothing there stays.
@@ -487,7 +523,7 @@ RGUI_TEST("app.pageedit.around_a_key") {
     CHECK_EQ(Rig("a **b**  \n\\#\x01*c* d").Type("*").Page(), "a b/#*|c d");
     CHECK_EQ(Rig("# On\x01" "e {x}\n\nt").Press(Key::Enter).Markdown(), "# On\n\ne {x}\n\nt");   // no name
     CHECK_EQ(Rig("# On\x01" "e {#sec:x}\n\nt").Press(Key::Enter).Markdown(), "# On {#sec:x}\n\ne\n\nt");
-    CHECK_EQ(Rig("*a* \x01 *b*").Type("`").Page(), "a `|b");
+    CHECK_EQ(Rig("*a* \x01 *b*").Type("`").Page(), "a `| b");
     CHECK_EQ(Rig("b\x01$$y$$ {#eq:e}").Type("\\").Markdown(), "b\\\\$$y$$ {#eq:e}");   // no escape for the formula
     CHECK_EQ(Rig("[]\x01$$y$${#eq:e}]()}").Press(Key::Backspace).Markdown(), "\\[$$y$${#eq:e}]()}");   // no link around it
     CHECK_EQ(Rig("a\n~~b\x01~~ r").Press(Key::Backspace).Markdown(), "a\n r");   // no fence

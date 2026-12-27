@@ -22,19 +22,20 @@ void PageEditor::SetMap(std::shared_ptr<const doc::PageMap> map, uint64_t revisi
 doc::Ghost PageEditor::GhostOf() const {
     doc::Ghost ghost;
     const size_t at = editor_.Caret();
-    if (!editor_.HasSelection() && (inCodeBlock_ ? inIndented_ && EndsCode(at) : Placeless(at))) {
+    if (!editor_.HasSelection() && (inCodeBlock_ ? inIndented_ && EndsCode(at) : (at == leads_ && kept_) || Placeless(at))) {
         ghost.at = at;
         ghost.bytes = kGhost.size();
     }
     return ghost;
 }
 
-// Whether the page would have no place for the caret at `at`: behind a space it does not show, or in a paragraph, an item or
-// a caption without text.
+// Whether the page would have no place for the caret at `at`: behind a space or a heading's last line break, which it does not
+// show, or in a paragraph, an item or a caption without text.
 bool PageEditor::Placeless(size_t at) const {
     const size_t start = LineStart(at), end = LineEnd(at);
     const bool space = at > start && Blank(editor_.Buffer().At(at - 1));
-    if (space && LosesSpace(at)) return true;
+    const bool broken = inHeading_ && at - start >= 4 && Copy(at - 4, at) == "<br>";
+    if ((space || broken) && LosesSpace(at)) return true;
     if (inCell_) return false;
     if (inCaption_ != Caption::None) {
         // Its words count without the spaces at their ends, and none are no caption.
@@ -98,6 +99,22 @@ bool PageEditor::LosesSpace(size_t at) const {
     return head.compare(text, 4, "<!--") == 0 || EndsText(NoIndent(Copy(end + 1, LineEnd(end + 1))));
 }
 
+// Whether `at`, the caret's place in the Markdown, is between two blanks, a line's end among them, and the page has the caret
+// before the one that it shows of them.
+bool PageEditor::BetweenBlanks(size_t at) const {
+    const doc::Paragraph& paragraph = map_->ParagraphOf(caret_);
+    if (at == 0 || caret_.at <= paragraph.textBegin || caret_.at >= paragraph.textEnd) return false;
+    const std::string& text = map_->ChunkOf(caret_).text;
+    return text[caret_.at] == ' ' && text[caret_.at - 1] != ' ' && Has(" \t\n", editor_.Buffer().At(at - 1));
+}
+
+// Whether the page does not show the blank behind the caret, where `after` is: it has one of two side by side, also with the end
+// of code, a style or a link between them.
+bool PageEditor::HidesBlank(std::string_view after) const {
+    const char shown = caret_.at < map_->ParagraphOf(caret_).textEnd ? map_->ChunkOf(caret_).text[caret_.at] : '\0';
+    return !after.empty() && shown != after[0] && BlankBehindMarks(after);
+}
+
 // Whether the blank `line` [start, end), or one with the marks of quotes only, is a paragraph: between blank lines or what
 // ends one, or the line after a line break.
 bool PageEditor::StandsAlone(size_t start, size_t end, std::string_view line) const {
@@ -128,7 +145,7 @@ void PageEditor::Take() {
     if (takenMap_ == map_.get() && takenRevision_ == revision_ && caret == caretSource_ && anchor == anchorSource_) return;
     const bool moved = takenRevision_ != revision_ ? false : caret != caretSource_ || anchor != anchorSource_;
     caret_ = map_->PositionOf(caret);
-    if (caret_.Valid()) caret_.at = std::max(caret_.at, FirstAt(caret_));
+    if (caret_.Valid()) caret_.at = std::max(caret_.at, FirstAt(caret_)) + (BetweenBlanks(caret) ? 1 : 0);
     anchor_ = anchor == caret ? caret_ : map_->PositionOf(anchor);
     caretSource_ = caret;
     anchorSource_ = anchor;
@@ -220,8 +237,10 @@ void PageEditor::Again(std::string text, Event::Kind kind) {
 
 void PageEditor::Apply(std::vector<Replacement> replacements, size_t anchor, size_t caret) {
     std::stable_sort(replacements.begin(), replacements.end(), [](const Replacement& a, const Replacement& b) { return a.pos < b.pos; });
+    const bool leads = editor_.Caret() == leads_;
     editor_.ReplaceAll(std::move(replacements), anchor, caret);
     plainBegin_ = plainEnd_ = editor_.Caret();
+    leads_ = leads && PastBlanks(editor_.Caret()) > editor_.Caret() ? editor_.Caret() : kNoSource;
     held_.clear();
     std::fill(std::begin(pending_), std::end(pending_), false);
 }
@@ -322,8 +341,9 @@ bool PageEditor::Find(const Position& p, Paragraph& out) const {
     const doc::Paragraph& paragraph = map_->ParagraphOf(p);
     out.at = {p.part, p.paragraph, paragraph.textBegin};
     out.textEnd = paragraph.textEnd;
-    if (chunk.text[paragraph.textBegin] != ' ') {
-        while (out.begin < out.end && Blank(editor_.Buffer().At(out.begin))) out.begin++;   // of its line, not shown
+    if (out.begin < out.end && Blank(editor_.Buffer().At(out.begin))) {
+        const std::string_view own = chunk.Text(FirstAt(p), paragraph.textEnd);
+        if (!Begins(own, " ") && !Begins(own, kGhost)) out.begin = std::min(PastBlanks(out.begin), out.end);   // of its line, not shown
     }
     out.lineStart = LineStart(out.begin);
     out.prefix = Copy(out.lineStart, out.begin);
@@ -488,6 +508,8 @@ void PageEditor::MoveTo(Position to, bool extend, float x) {
             source = anchor_ < to ? end : begin;
         }
     }
+    // The caret comes from elsewhere, or goes: the blanks before it are no longer those an edit left there.
+    if (editor_.Caret() != leads_ || source != leads_) leads_ = kNoSource;
     editor_.Select(anchorSource_, source);
     caretSource_ = editor_.Caret();
     anchorSource_ = editor_.Anchor();

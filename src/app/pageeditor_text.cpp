@@ -595,10 +595,15 @@ std::string PageEditor::NoCaption(std::string text, const Paragraph& p) const {
 
 // Where in `text`, a paragraph's Markdown that begins with what shows as `shown`, text goes that is to look as that ends.
 size_t PageEditor::Behind(const std::string& shown, std::string_view text, const Paragraph& p) const {
-    const size_t caret = BehindLetters(text, Letters(shown).size(), p.Place(), p.item);
+    size_t caret = BehindLetters(text, Letters(shown).size(), p.Place(), p.item);
+    for (size_t at = shown.size(); at > 0 && shown[at - 1] == '\n'; at--) {   // line breaks are no letters
+        const size_t next = text.find("<br>", caret);
+        if (next == std::string_view::npos || text.find_first_not_of("*_~`</>umarksp ", caret) < next) break;
+        caret = next + 4;
+    }
     if (shown.empty() || !Blank(shown.back())) return caret;
     // Behind the space too, which stands outside the delimiters.
-    const size_t blank = text.find(' ', caret);
+    const size_t blank = text.find_first_of(" \n", caret);
     return blank != std::string_view::npos && text.find_first_not_of("*_~`</>umarksp", caret) >= blank ? blank + 1 : caret;
 }
 

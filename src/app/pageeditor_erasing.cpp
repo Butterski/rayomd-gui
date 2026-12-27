@@ -369,8 +369,8 @@ bool PageEditor::EraseSpace(const Paragraph& p, bool word) {
         const size_t from = p.style->role == doc::Role::Heading ? p.begin : line + (prefix.list || prefix.quote ? prefix.markerEnd : 0);
         goes = at > from && blank(at - 1) && (!p.cell || (at > 1 && blank(at - 2)));
     } else if (!p.empty && !word) {
-        goes = at > p.begin + 1 && at <= LineEnd(p.end) && blank(at - 1) && (blank(at - 2) || blank(at) || at == LineEnd(at)) &&
-               Copy(line, at).find_first_not_of(" \t>") != std::string::npos;
+        goes = at > p.begin + 1 && at <= LineEnd(p.end) && blank(at - 1) && !OnlyOf(Copy(line, at), " \t>") &&
+               (blank(at - 2) || blank(at) || at == LineEnd(at) || HidesBlank(Copy(at, LineEnd(at))));
     }
     if (goes) Apply({{at - 1, 1, ""}}, at - 1);
     return goes;
@@ -438,10 +438,29 @@ std::vector<ui::TextEditor::Replacement> PageEditor::NoBlock(const Paragraph& p,
     return {{at + mark, 1, text.substr(mark, text.size() - rest.size() + 1)}};
 }
 
+// Whether `p` may begin with so many blanks: they are not to make code of it, nor to move an item's text in when the next text is
+// in it too.
+bool PageEditor::MayLead(const Paragraph& p, size_t blanks) const {
+    if (!p.item) return !Indented(p.prefix.substr(ui::markdown::ParseLinePrefix(p.prefix).quoteEnd) + std::string(blanks, ' '));
+    const size_t size = editor_.Buffer().Size();
+    size_t line = LineEnd(p.end) + 1;
+    while (line < size && BlankAt(line)) line = LineEnd(line) + 1;
+    const std::string text = Copy(std::min(line, size), std::min(LineEnd(std::min(line, size)), line + ui::markdown::kLinePrefixBytes));
+    return !Blank(text[ui::markdown::ParseLinePrefix(text).quoteEnd]);
+}
+
+// The caret is at its paragraph's start before blanks, which are there or not.
+void PageEditor::Lead(bool kept) {
+    leads_ = editor_.Caret();
+    kept_ = kept;
+}
+
 // Takes [begin, end) out of a paragraph's content, with what would mean something else without it.
 void PageEditor::EraseText(const Paragraph& p, size_t begin, size_t end, uint32_t upTo, bool more) {
     const size_t size = editor_.Buffer().Size();
     const bool emptied = AllBlank(Copy(p.begin, begin) + Copy(end, p.end)), heading = p.style->role == doc::Role::Heading;
+    size_t leads = 0;   // how many blanks it begins with then
+    bool kept = true;
     // An emptied heading's closing marks, or the line under it, would be text.
     if (emptied && heading && p.label.empty()) end = std::max(end, EndOf(p));
     size_t caret = begin;
@@ -454,13 +473,11 @@ void PageEditor::EraseText(const Paragraph& p, size_t begin, size_t end, uint32_
     if (text && p.whole && !p.led) {
         // A picture on a line above text, which comes up.
         end = next + 1 + below.find_first_not_of(" \t>");
-    } else if (begin == p.begin) {
-        // Blanks at the start show nothing.
-        const std::string tail = Copy(end, p.end);
-        const size_t blanks = tail.find_first_not_of(' ');
-        // Nor are they to move an item's text in, or to make code of it.
-        if (blanks != std::string::npos && (p.item || begin - p.lineStart + blanks >= 4)) end += blanks;
-        else if (blanks != std::string::npos) caret += blanks;
+    } else if (begin == p.begin && !emptied) {
+        // Blanks at the start stay for the text typed there.
+        leads = std::min(PastBlanks(end), p.end) - end;
+        kept = MayLead(p, leads);
+        if (!kept) end += leads;
     }
     // Two bars side by side are no cell.
     const auto at = [&](size_t i) { return i < size ? editor_.Buffer().At(i) : '\0'; };
@@ -481,6 +498,7 @@ void PageEditor::EraseText(const Paragraph& p, size_t begin, size_t end, uint32_
         caret = p.begin + Behind(shown, Copy(p.begin, begin) + Copy(end, p.end), p);
     }
     Apply(std::move(edits), caret);
+    if (leads > 0) Lead(kept);
 }
 
 // Two pictures side by side are one thing of the page: takes the one beside the caret; false for anything else.
@@ -565,6 +583,12 @@ void PageEditor::EraseWithin(const Position& from, const Position& to, const Par
     if (tagged && AllBlank(Copy(end, stop))) {
         end = std::min(stop + 1 + Copy(stop + 1, a.end).find_first_not_of(" \t>"), a.end);
     }
+    // The line behind a line break stays without text, as one just begun.
+    const size_t line = LineStart(begin);
+    if (end == a.end && !a.followed && line > a.begin + 2 && Copy(line - 3, line - 1) == "  " && OnlyOf(Copy(line, begin), " \t>")) {
+        EraseText(a, begin, end, from.at, false);
+        return;
+    }
     // The simplest edit that shows it: the text alone, with the delimiters that would be left without text,
     // or a stretch of the paragraph written anew.
     if (wanted.empty()) {
@@ -582,8 +606,14 @@ void PageEditor::EraseWithin(const Position& from, const Position& to, const Par
     hidden.erase(std::find_if(hidden.begin(), hidden.end(), shows), hidden.end());
     Rewrite anew;
     if (!Rewritten(a, from.at, to.at, hidden, anew)) return;
-    const size_t text = anew.text.find_first_not_of(' ');
-    Put(anew, anew.last == a.begin && anew.begin == a.begin && text != std::string::npos ? a.begin + text : anew.last);
+    // As in EraseText, the blank behind it stays, or the line break.
+    const char next = to.at < a.textEnd ? map_->ChunkOf(to).text[to.at] : '\0';
+    const bool begins = anew.begin == a.begin && anew.last == a.begin, leads = begins && (next == ' ' || next == '\n');
+    const bool kept = next == '\n' || MayLead(a, 1);
+    if (begins) anew.text.erase(0, std::min(anew.text.find_first_not_of(' '), anew.text.size()));
+    if (leads && kept) anew.text.insert(0, next == '\n' ? "<br>" : " ");
+    Put(anew, anew.last);
+    if (leads) Lead(kept);
 }
 
 // Takes what is before `to` in `b` with the lines from the first one of `a` on; `b` stays what it is.
@@ -618,7 +648,10 @@ void PageEditor::EraseLines(const Position& to, const Paragraph& a, const Paragr
     std::string tail = Copy(tailAt, b.end);
     if (!Balanced(tail) || Reading(b, tail) != wanted || StartsBlock(tail)) tail = Written(Paired(Spans(b, to.at, b.textEnd)), b);
     prefix.insert(0, apart(b.lineStart));
+    const bool leads = Begins(tail, " "), kept = !leads || MayLead(b, 1);
+    if (!kept) tail.erase(0, tail.find_first_not_of(' '));
     Apply({{a.lineStart, b.end - a.lineStart, prefix + tail}}, a.lineStart + prefix.size());
+    if (leads) Lead(kept);
 }
 
 // What EraseSeveral takes of several paragraphs. The caret comes `into` what is written at `caret`.

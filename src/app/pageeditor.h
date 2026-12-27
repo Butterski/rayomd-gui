@@ -176,6 +176,8 @@ private:
     bool SourceBetween(const Position& from, const Position& to, size_t& begin, size_t& end) const;
     bool Placeless(size_t at) const;
     bool LosesSpace(size_t at) const;
+    bool HidesBlank(std::string_view after) const;
+    bool BetweenBlanks(size_t at) const;
     bool EndsCode(size_t at) const;
     bool StandsAlone(size_t start, size_t end, std::string_view line) const;
     bool FormulaBeside(const Paragraph& p, bool below) const;
@@ -262,6 +264,8 @@ private:
     bool EraseSelection(bool& refused);
     std::vector<Replacement> NoBlock(const Paragraph& p, size_t at) const;
     bool EraseBeside(const Position& from, const Position& to, size_t begin, size_t end);
+    bool MayLead(const Paragraph& p, size_t blanks) const;
+    void Lead(bool kept);
     void EraseText(const Paragraph& p, size_t begin, size_t end, uint32_t upTo, bool more);
     void EraseWithin(const Position& from, const Position& to, const Paragraph& a);
     bool EraseSimply(const Paragraph& a, size_t begin, size_t end, uint32_t upTo, const std::string& wanted);
@@ -437,6 +441,10 @@ private:
     // "**a b|**".
     size_t heldAt_ = doc::kNoSource;
     std::string held_;
+    // Where an edit left the caret at its paragraph's start before blanks. They show while it is there; those that are not
+    // `kept_`, as they would move the text in, come back with what is typed.
+    size_t leads_ = doc::kNoSource;
+    bool kept_ = false;
     // What was copied last: as text; for a paste on the page, its text in its styles, a line break between two
     // paragraphs, paragraphs also as Markdown, or whether it is code.
     std::string copied_, copiedMarkdown_;

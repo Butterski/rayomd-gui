@@ -244,8 +244,12 @@ void PageEditor::Surround(Typing& t) const {
     t.before = t.known ? Copy(p.begin, at) : t.lineBefore;
     t.after = t.known ? OneLine(Copy(at, p.end)) : t.lineAfter;
     t.line = t.before.size() - std::min(t.before.size(), t.lineBefore.size());
-    t.wanted = Plain(t.known ? TextOf(p, p.at.at, caret_.at) + std::string(t.text) + TextOf(p, caret_.at, p.textEnd)
-                             : Shown(t.before, Here()) + std::string(t.text) + Shown(t.after, Here()));
+    // The page shows one of two blanks side by side, both with text between them.
+    const auto shown = [&] {
+        const std::string head = TextOf(p, p.at.at, caret_.at), tail = TextOf(p, caret_.at, p.textEnd);
+        return head + std::string(t.text) + (Ends(head, " ") && HidesBlank(t.after) ? " " : "") + tail;
+    };
+    t.wanted = Plain(t.known ? shown() : Shown(t.before, Here()) + std::string(t.text) + Shown(t.after, Here()));
     t.markers = Copy(LineStart(at), t.lineBegin);
     t.heading = t.known && p.style->role == doc::Role::Heading;
     t.atx = t.heading && p.prefix.find('#') != std::string::npos;
@@ -696,7 +700,7 @@ bool PageEditor::TypeSpace(std::string_view text, size_t at) {
     size_t from = 0, to = 0;
     Around(at, from, to);
     // In front of the text it would be indentation.
-    if (!inCell_ && from >= at && (at == LineStart(at) || Blank(editor_.Buffer().At(at - 1)))) return true;
+    if (at == leads_ || (!inCell_ && from >= at && (at == LineStart(at) || Blank(editor_.Buffer().At(at - 1))))) return true;
     if (from > at || to - from > kMaxChecked) return false;
     const std::string after = Copy(at, to);
     size_t opening = 0, closing = 0;
@@ -723,6 +727,10 @@ bool PageEditor::TypeSpace(std::string_view text, size_t at) {
 
 // Puts text at the caret as Markdown that shows it.
 void PageEditor::PutTyped(std::string_view text, size_t at, const Paragraph& p, bool found) {
+    if (at == leads_ && !kept_) {
+        Apply({{at, 0, " "}}, at);
+        Lead(true);
+    }
     Typed typed;
     if (!WriteTyped(at, text, p, found, typed)) {
         Again(std::string(text), Event::Kind::Text);
