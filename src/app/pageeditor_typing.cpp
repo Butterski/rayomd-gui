@@ -117,20 +117,20 @@ static bool CertainCode(std::string_view text, std::string_view before, std::str
 
 // Text typed, and what is around its place, by which the Markdown is chosen that shows it.
 struct PageEditor::Typing {
-    size_t at = 0;
-    std::string_view text;
-    std::string typed;          // as its place takes it, whatever stands around it (Fitted)
-    std::string escaped;        // with every sign as text
-    Paragraph p;
+    const Paragraph& p;
     bool found = false;         // `p` is the paragraph it is in
+    size_t at = 0;
+    std::string_view text{};
+    std::string typed{};        // as its place takes it, whatever stands around it (Fitted)
+    std::string escaped{};      // with every sign as text
     bool known = false;         // and what that shows is known from the page
     size_t lineBegin = 0;
-    std::string lineBefore, lineAfter;
+    std::string lineBefore{}, lineAfter{};
     // The same of all the paragraph when it is known, and where the line begins in `before`.
-    std::string before, after;
+    std::string before{}, after{};
     size_t line = 0;
-    std::string wanted;         // what is to show with the text
-    std::string markers;        // before the line's content
+    std::string wanted{};       // what is to show with the text
+    std::string markers{};      // before the line's content
     bool part = false;          // a sign in a sentence around a formula, which is read as one
     bool heading = false;       // in a heading, which may have a name
     bool atx = false;           // in one behind "#"
@@ -169,20 +169,18 @@ std::string PageEditor::Fitted(size_t at, std::string_view text) const {
     return out;
 }
 
-// The Markdown that shows `text` at `at`, the plainest that does. False when the page has to show the text as it is now first.
-bool PageEditor::WriteTyped(size_t at, std::string_view text, Typed& out) {
+// The Markdown that shows `text` at `at`, the plainest that does; `p`, when it is `found`, is the paragraph there. False when the
+// page has to show the text as it is now first.
+bool PageEditor::WriteTyped(size_t at, std::string_view text, const Paragraph& p, bool found, Typed& out) {
     if (inCodeBlock_) {
         out.markdown = text;
         return true;
     }
     out.markdown = Fitted(at, text);
-    Typing t;
-    t.at = at;
-    t.text = text;
+    Typing t{p, found, at, text};
     size_t lineEnd = 0;
     Around(at, t.lineBegin, lineEnd);
     if (t.lineBegin > at || lineEnd - t.lineBegin > kMaxChecked) return true;
-    t.found = Current() && Find(caret_, t.p);
     if (t.found && t.p.item && t.p.begin > t.lineBegin && t.p.begin <= at) t.lineBegin = t.p.begin;   // an item in an item
     t.lineBefore = Copy(t.lineBegin, at);
     t.lineAfter = Copy(at, lineEnd);
@@ -435,11 +433,9 @@ bool PageEditor::BesideCode(const Paragraph& p) const {
     return false;
 }
 
-// "# ", "- ", "1. ", "> " and "[ ] " typed at a paragraph's start make the block they mean.
-bool PageEditor::AutoBlock(size_t at) {
+// "# ", "- ", "1. ", "> " and "[ ] " typed at the start of a paragraph, `p` when that is `known`, make the block they mean.
+bool PageEditor::AutoBlock(size_t at, const Paragraph& p, bool known) {
     if (inCode_ || inCell_ || inCaption_ != Caption::None) return false;
-    Paragraph p;
-    const bool known = Current() && Find(caret_, p);
     if (known && p.style->role == doc::Role::Heading) return false;
     const size_t lineStart = LineStart(at);
     if (at - lineStart > ui::markdown::kLinePrefixBytes) return false;
@@ -582,11 +578,11 @@ std::string PageEditor::CodeInside(const Paragraph& p) const {
     return open.substr(0, mark);
 }
 
-// Puts `text` in place of [begin, end) in a line of code, which it keeps in the item it is in.
-void PageEditor::PutCode(const Paragraph& p, size_t begin, size_t end, const std::string& text) {
+// Puts `code` in place of [begin, end) in a line of code, which it keeps, with those it begins, in the item or quote it is in.
+void PageEditor::PutCode(const Paragraph& p, size_t begin, size_t end, std::string_view code) {
     std::vector<Replacement> edits;
+    const std::string inside = CodeInside(p), text = Replaced(code, '\n', "\n" + inside);
     const size_t moved = WidenFence(p, Copy(p.lineStart, begin) + text + Copy(end, LineEnd(end)), edits);
-    const std::string inside = CodeInside(p);
     const size_t missing = AllBlank(p.prefix) && AllBlank(inside) && p.prefix.size() < inside.size() ? inside.size() - p.prefix.size() : 0;
     if (begin == p.lineStart) edits.push_back({begin, end - begin, std::string(missing, ' ') + text});
     else {
@@ -596,11 +592,10 @@ void PageEditor::PutCode(const Paragraph& p, size_t begin, size_t end, const std
     Apply(std::move(edits), begin + moved + missing + text.size());
 }
 
-// Gives such a block a line to write in; false for others.
-bool PageEditor::OpenCode() {
-    Paragraph p;
+// Gives a block of code without a line, `p`, one to write in; false for others.
+bool PageEditor::OpenCode(const Paragraph& p) {
     size_t mark = 0;
-    if (!inCodeBlock_ || !Current() || !Find(caret_, p) || !AtFence(p, mark)) return false;
+    if (!inCodeBlock_ || !AtFence(p, mark)) return false;
     const size_t at = LineStart(p.begin), end = LineEnd(p.begin);
     const std::string inside = Continuation(Copy(at, at + mark)), above = at > 0 ? Copy(LineStart(at - 1), at - 1) : std::string();
     const std::string_view opening = std::string_view(above).substr(ui::markdown::ParseLinePrefix(above).markerEnd);
@@ -714,9 +709,9 @@ bool PageEditor::TypeSpace(std::string_view text, size_t at) {
 }
 
 // Puts text at the caret as Markdown that shows it.
-void PageEditor::PutTyped(std::string_view text, size_t at) {
+void PageEditor::PutTyped(std::string_view text, size_t at, const Paragraph& p, bool found) {
     Typed typed;
-    if (!WriteTyped(at, text, typed)) {
+    if (!WriteTyped(at, text, p, found, typed)) {
         Again(std::string(text), Event::Kind::Text);
         return;
     }
@@ -761,13 +756,13 @@ void PageEditor::TypeNow(std::string_view text) {
         const auto beside = [&](size_t i) { return i < editor_.Buffer().Size() && editor_.Buffer().At(i) == text[0]; };
         if (text.find_first_of("[]|`\\") != std::string_view::npos || ((text[0] == '%' || text[0] == '=') && (beside(at) || beside(at - 1)))) return;
     }
-    if (OpenCode() || (!Current() && !inCodeBlock_ && AtThing(at))) {
+    if ((found && OpenCode(here)) || (!Current() && !inCodeBlock_ && AtThing(at))) {
         again();
         return;
     }
     if (inCodeBlock_ && (text.find_first_of("`~") != std::string_view::npos || (at > 0 && LineStart(at) == at))) {
         // It may be read as the block's end, or as a line outside of the item the block is in.
-        if (found) PutCode(here, at, at, std::string(text));
+        if (found) PutCode(here, at, at, text);
         else again();
         return;
     }
@@ -776,7 +771,7 @@ void PageEditor::TypeNow(std::string_view text) {
         again();
         return;
     }
-    if (text == " " && AutoBlock(at)) return;
+    if (text == " " && AutoBlock(at, here, found)) return;
     if (!spaces && std::any_of(std::begin(pending_), std::end(pending_), [](bool on) { return on; })) {
         if (!found) {
             again();
@@ -793,7 +788,7 @@ void PageEditor::TypeNow(std::string_view text) {
         again();
         return;
     }
-    PutTyped(text, at);
+    PutTyped(text, at, here, found);
 }
 
 // Text typed after a style was turned on or off at the caret in `p`.

@@ -196,13 +196,13 @@ private:
     bool TypeOn(std::string_view text, size_t at);
     bool TypeSpace(std::string_view text, size_t at);
     void PassedMarks(const std::string& before, const std::string& after, size_t& opening, size_t& closing) const;
-    void PutTyped(std::string_view text, size_t at);
+    void PutTyped(std::string_view text, size_t at, const Paragraph& p, bool found);
     void TypeNow(std::string_view text);
     bool AtFence(const Paragraph& p, size_t& mark) const;
     size_t WidenFence(const Paragraph& p, std::string_view content, std::vector<Replacement>& edits) const;
     std::string CodeInside(const Paragraph& p) const;
-    void PutCode(const Paragraph& p, size_t begin, size_t end, const std::string& text);
-    bool OpenCode();
+    void PutCode(const Paragraph& p, size_t begin, size_t end, std::string_view code);
+    bool OpenCode(const Paragraph& p);
     bool InNoteName(size_t at) const;
     bool AtThing(size_t at) const;
     void TypeApart(std::string_view text);
@@ -210,8 +210,8 @@ private:
     bool TypeStyled(const Paragraph& p, std::string_view text);
     bool GoesOn(size_t lineStart) const;
     bool BesideCode(const Paragraph& p) const;
-    bool AutoBlock(size_t at);
-    bool WriteTyped(size_t at, std::string_view text, Typed& out);
+    bool AutoBlock(size_t at, const Paragraph& p, bool known);
+    bool WriteTyped(size_t at, std::string_view text, const Paragraph& p, bool found, Typed& out);
     std::string Fitted(size_t at, std::string_view text) const;
     void Surround(Typing& t) const;
     bool Shows(const Typing& t, const std::string& head, const std::string& piece) const;

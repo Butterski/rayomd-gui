@@ -19,7 +19,7 @@ std::string Plain(std::string_view text) {
     out.reserve(text.size());
     bool space = false;
     for (size_t i = 0; i < text.size(); i++) {
-        if (text.compare(i, kGhost.size(), kGhost) == 0) {
+        if (text[i] == kGhost[0] && text.compare(i, kGhost.size(), kGhost) == 0) {
             i += kGhost.size() - 1;
             continue;
         }

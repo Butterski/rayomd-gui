@@ -256,9 +256,9 @@ void PageEditor::EnterInCode(const Paragraph& p) {
         LeaveCode(p, above);
         return;
     }
-    if (OpenCode()) return;
+    if (OpenCode(p)) return;
     const size_t at = std::clamp(editor_.Caret(), p.begin, p.end);
-    PutCode(p, at, at, "\n" + CodeInside(p));
+    PutCode(p, at, at, "\n");
 }
 
 // The edits that move the numbers behind an item up by one: Markdown shows them as they are written.

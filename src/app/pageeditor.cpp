@@ -297,7 +297,7 @@ bool PageEditor::Find(const Position& p, Paragraph& out) const {
     out.prefix = Copy(out.lineStart, out.begin);
     if (const size_t comment = out.prefix.find("<!--"); comment != std::string::npos && AllBlank(NoComments(out.prefix.substr(comment))) &&
         Copy(out.begin, std::min(out.begin + 2, out.end)) != "$$" &&
-        !(Plain(chunk.Text(paragraph)) == std::string_view(doc::kObject, doc::kObjectBytes) && Copy(out.begin, std::min(out.begin + 3, out.end)).find("![") < 2)) {   // which is of the text
+        !(IsObject(chunk.Text(paragraph)) && Copy(out.begin, std::min(out.begin + 3, out.end)).find("![") < 2)) {   // which is of the text
         out.begin = out.lineStart + comment;
         out.prefix.resize(comment);
     }
@@ -309,7 +309,7 @@ bool PageEditor::Find(const Position& p, Paragraph& out) const {
     if (map_->References() && !FindCaption(p, out)) return false;
     out.item = paragraph.item || paragraph.task;
     const std::string_view text = chunk.Text(paragraph);
-    out.empty = out.code ? text.empty() || text == kGhost : Plain(text).empty();
+    out.empty = out.code ? text.empty() || text == kGhost : ShowsNothing(text);
     if (!FindThing(out)) return false;
     if (map_->References() && !out.cell && !out.code && out.caption == Caption::None && out.style->role != doc::Role::Heading && out.style->role != doc::Role::Note) {
         std::string_view lead = out.prefix;

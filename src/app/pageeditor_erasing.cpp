@@ -701,11 +701,12 @@ void PageEditor::EraseParts(const Position& from, const Position& to, const Para
 // Takes [from, to) of the page's text out of the document.
 void PageEditor::EraseRange(const Position& from, const Position& to) {
     Paragraph a, b;
-    if (!Find(from, a) || !Find(to, b)) return;
+    if (!Find(from, a)) return;
     if (OneParagraph(from, to)) {
         EraseWithin(from, to, a);
         return;
     }
+    if (!Find(to, b)) return;
 
     // From a paragraph's start on: the lines before the last one go, and that stays what it is.
     const auto stays = [](const Paragraph& p) { return p.cell || p.code || p.named || p.led || p.followed || p.caption != Caption::None || p.style->role == doc::Role::Note || IsTitle(p); };

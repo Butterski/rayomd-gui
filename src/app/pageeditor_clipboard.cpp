@@ -96,14 +96,13 @@ void PageEditor::PasteNow(std::string text) {
         again();
         return;
     }
-    if (OpenCode()) {
+    if (OpenCode(p)) {
         again();
         return;
     }
     const bool own = !copied_.empty() && text == copied_;
     if (p.code) {
-        text = own ? CopiedCode() : ui::NormalizeEditorText(text);
-        PutCode(p, editor_.Caret(), editor_.Caret(), Replaced(text, '\n', "\n" + CodeInside(p)));
+        PutCode(p, editor_.Caret(), editor_.Caret(), own ? CopiedCode() : ui::NormalizeEditorText(text));
         return;
     }
     if (own && !copiedCode_ && (copiedMarkdown_.empty() || p.cell || p.caption != Caption::None)) {
