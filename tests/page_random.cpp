@@ -61,7 +61,7 @@ private:
         case 11: return "*@" + name + "*";
         case 12: return "**[@" + name + "]**";
         case 13: return "(@" + name + ")";
-        case 14: return "[w @" + name + "](https://e.com/" + Token() + ")";
+        case 14: return "[w @" + name + "](" + Address() + ")";
         case 15: return "\\@" + name;
         case 16: return "@fig:none";
         case 17: return "@" + name + "'s";
@@ -72,7 +72,7 @@ private:
 
     // `flat`: in a line that has to stay one, a heading's or a cell's.
     std::string Piece(bool flat) {
-        switch (random_(flat ? 14 : 26)) {
+        switch (random_(flat ? 14 : 30)) {
         case 0: case 1: case 2: case 3: return Word();
         case 4: case 5: case 6: case 7: return Reference();
         case 8: return "*" + Word() + "*";
@@ -83,7 +83,7 @@ private:
         case 13: return "&amp;";
         case 14: return "~~" + Word() + "~~";
         case 15: return "<u>" + Word() + "</u>";
-        case 16: return "[" + Word() + "](https://e.com/" + Token() + ")";
+        case 16: return "[" + Word() + "](" + Address() + ")";
         case 17: return "<!-- " + Token() + " -->";
         case 18: return "<span title=\"" + Token() + "\">" + Word() + "</span>";
         case 19: return Note();
@@ -92,8 +92,23 @@ private:
         case 22: return "***" + Word() + "***";
         case 23: return !obsidian_ ? std::string("[w]") : random_(2) ? std::string("[[note]]") : "[[" + Token() + "|" + Word() + "]]";
         case 24: return obsidian_ ? "==hi==" : "_" + Word() + "_";
-        default: return "\\[" + Word();
+        case 25: return "\\[" + Word();
+        case 26: return Image();
+        case 27: return Badge();
+        case 28: return "<a href=\"" + Address() + "\">" + Word() + " " + Image() + "</a>";
+        default: return "[" + Word() + " " + Image() + " " + Word() + "](" + Address() + ")";
         }
+    }
+
+    std::string Address() { return "https://e.com/" + Token(); }
+    std::string Image() {
+        const std::string alt = random_(2) ? "alt=\"" + PlainWord() + "\" " : "";
+        return "<img " + alt + "src=\"" + File() + "\">";
+    }
+    // A picture that is a link.
+    std::string Badge() {
+        if (random_(2)) return "<a href=\"" + Address() + "\">" + Image() + "</a>";
+        return "[![" + Word() + "](" + File() + ")](" + Address() + ")";
     }
 
     std::string Note() {
@@ -182,12 +197,12 @@ private:
     std::string TableCaption() { return (random_(2) ? ": " : "Table: ") + Words(false) + " {#" + Name(Table) + "}"; }
 
     std::string Block(int depth) {
-        switch (random_(depth ? 17 : 24)) {
+        switch (random_(depth ? 18 : 25)) {
         case 3:
             return Heading();
         case 4:
             return "![" + Words(true) + "](" + File() + "){#" + Name(Figure) + (random_(3) ? "}" : random_(2) ? " width=50%}" : " .wide}");
-        case 5: return "[![" + Word() + "](gray.jpg)](https://e.com/" + Token() + "){#" + Name(Figure) + "}";
+        case 5: return "[![" + Word() + "](gray.jpg)](" + Address() + "){#" + Name(Figure) + "}";
         case 6: return TableCaption() + "\n\n" + Rows();
         case 7: return Rows() + "\n\n" + TableCaption();
         case 8: return "```{#" + Name(Listing) + " .c caption=\"Cap " + PlainWord() + " *it*\"}\nint x;\n\n\tret @fig:x;\n```";
@@ -204,14 +219,15 @@ private:
         case 14: return "```{#" + Name(Listing) + "}\nz\n```" + (random_(2) ? "\n\n: " + Words(false) : "");
         case 15: return "```\nplain\n```";
         case 16: return Rows();
-        case 17: return In(Block(1) + (random_(2) ? "\n\n" + Block(1) : ""), "> ", "> ");
-        case 18: case 19: return List();
-        case 20: return "<!-- " + Token() + " -->";
-        case 21: return random_(2) ? "\\pagebreak" : "---";
-        case 22:
+        case 17: return random_(2) ? Badge() : Image();
+        case 18: return In(Block(1) + (random_(2) ? "\n\n" + Block(1) : ""), "> ", "> ");
+        case 19: case 20: return List();
+        case 21: return "<!-- " + Token() + " -->";
+        case 22: return random_(2) ? "\\pagebreak" : "---";
+        case 23:
             if (!obsidian_) return "<div align=\"center\">\n\n" + Text() + "\n\n</div>";
             return random_(2) ? "![[note]]" : "> [!NOTE] T " + Word() + "\n" + In(Text(), "> ", "> ");
-        case 23: return Text(true) + "\n" + (random_(2) ? "====" : "----");
+        case 24: return Text(true) + "\n" + (random_(2) ? "====" : "----");
         default: return Text();
         }
     }
@@ -231,6 +247,7 @@ bool IsThing(std::string_view source) {
     for (const std::string_view sign : {"@", "$", "`$", "![", "[![", "[^", "<img"}) {
         if (Starts(source, sign)) return true;
     }
+    if (Starts(source, "<a") && source.find("<img") != std::string_view::npos) return true;
     if (source.size() > 3 && (Starts(source, "\\(") || Starts(source, "\\["))) return true;
     return source[0] == '[' && source.find('@') != std::string_view::npos;
 }

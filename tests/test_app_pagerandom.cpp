@@ -22,6 +22,7 @@ namespace {
 using rgui::Key;
 using rgui::PageEditor;
 using rgui::pagemarkdown::Begins;
+using rgui::pagemarkdown::ClosingBracket;
 using rgui::pagemarkdown::Has;
 using rgui::pagemarkdown::IsNote;
 using rgui::test::kCtrl;
@@ -93,7 +94,10 @@ std::vector<Unseen> UnseenOf(const std::string& markdown, const PageView& view) 
         const size_t target = markdown.rfind("](", at), tag = markdown.rfind("title=", at);
         // A link without words goes.
         if (target != kNone && markdown[std::min(markdown.find_last_not_of(' ', target - 1), target)] == '[') continue;
-        const bool address = target != kNone && markdown.find_first_of(" \n", target) > at, title = tag != kNone && at - tag <= 7;
+        const size_t element = markdown.rfind("<a ", at), open = markdown.find('>', at);
+        const bool html = element != kNone && markdown.find('>', element) == open;
+        if (html && open != kNone && markdown.compare(open + 1, 4, "</a>") == 0) continue;
+        const bool address = html || (target != kNone && markdown.find_first_of(" \n", target) > at), title = tag != kNone && at - tag <= 7;
         const bool link = address || title || (at > 1 && markdown.compare(at - 2, 2, "[[") == 0);
         found.push_back({markdown.substr(at, 6), at, link, false});
         at += 5;
@@ -127,6 +131,26 @@ std::string Collapsed(std::string_view text) {
     return out;
 }
 
+// Where the picture ends that `thing` begins with, with the link it is in; 0 for none.
+size_t PictureEnd(std::string_view thing) {
+    if (Begins(thing, "<a") && Has(thing, "<img")) return std::min(thing.find("</a>"), thing.size() - 4) + 4;
+    if (Begins(thing, "<img")) return std::min(thing.find('>'), thing.size() - 1) + 1;
+    if (!Begins(thing, "![") && !Begins(thing, "[![")) return 0;
+    size_t end = thing.find(')', std::min(ClosingBracket(thing, thing.find("![") + 2), thing.size()));
+    if (thing[0] == '[' && end != kNone) end = thing.find(')', end + 1);
+    return std::min(end, thing.size() - 1) + 1;
+}
+
+// Whether a text has a picture right behind another.
+bool SideBySide(std::string_view text) {
+    for (size_t at = text.find(kThing); at != kNone; at = text.find(kThing, at + 1)) {
+        const size_t end = at + 1 + PictureEnd(text.substr(at + 1));
+        const size_t next = std::min(text.find_first_not_of(" \n\x03\x04", end), text.size());
+        if (end > at + 1 && PictureEnd(text.substr(next)) > 0) return true;
+    }
+    return false;
+}
+
 // A text as two are compared: blanks aside, a picture without its words, which are its caption's too, a reference without the
 // brackets that only set it off, one to a name that is `lost` as the text it is then.
 std::string Told(std::string_view text, const std::vector<std::string>& lost) {
@@ -147,25 +171,25 @@ std::string Told(std::string_view text, const std::vector<std::string>& lost) {
             continue;
         }
         if (reference && thing.substr(0, 2) == "[@" && thing.find_first_of(";, ") == kNone) thing = thing.substr(1, thing.size() - 2);
-        const size_t next = thing[0] == '!' ? std::min(thing.find(") !["), thing.find(")![")) : kNone;
-        const auto marks = [&](char c) { return std::count(thing.begin(), thing.begin() + static_cast<std::ptrdiff_t>(next), c); };
-        if (next != kNone && marks('[') == marks(']')) {
+        if (const size_t behind = PictureEnd(thing), next = std::min(thing.find_first_not_of(" \n>", behind), thing.size());
+            PictureEnd(thing.substr(next)) > 0) {
             // Pictures side by side.
-            for (const std::string_view one : {thing.substr(0, next + 1), thing.substr(thing.find('!', next))}) {
+            for (const std::string_view one : {thing.substr(0, behind), thing.substr(next)}) {
                 out += Told(kThing + std::string(one) + kThingEnd, lost);
             }
             continue;
         }
         out += kThing;
-        if (thing.substr(0, 2) == "![" || thing.substr(0, 3) == "[![") {
-            int depth = 0;
-            size_t file = thing.find("![") + 2;
-            for (; file < thing.size() && depth >= 0; file++) {
-                if (thing[file] == '\\') file++;
-                else depth += thing[file] == '[' ? 1 : thing[file] == ']' ? -1 : 0;
-            }
-            thing = thing.substr(std::min(file, thing.size()));
-            out += "picture";
+        // The page has a picture alone or with the link it is in.
+        if (Begins(thing, "<a")) thing = thing.substr(std::min(thing.find("<img"), thing.size()));
+        if (Begins(thing, "<img")) thing = thing.substr(0, thing.find('>'));
+        std::string file;
+        if (Begins(thing, "![") || Begins(thing, "[![")) {
+            const bool linked = thing[0] == '[';
+            file = "picture" + std::string(thing.substr(std::min(ClosingBracket(thing, thing.find("![") + 2), thing.size())));
+            const size_t link = linked ? file.find(")](") : kNone;
+            if (link != kNone) file.erase(link + 1, file.find(')', link + 1) - link);
+            thing = file;
         }
         for (size_t i = 0; i < thing.size(); i++) {
             out += thing[i];
@@ -621,7 +645,7 @@ private:
             }
         }
         if (wanted.caret && !after.selected && wanted.view.caret.Valid()) {
-            if (after.caret.Valid() && after.lines[after.caret.line].text.find(") ![") != kNone) return {};   // among pictures side by side
+            if (after.caret.Valid() && SideBySide(after.lines[after.caret.line].text)) return {};   // among those pictures
             if ((!after.caret.Valid() || Unplaced(after) + Unplaced(before_) > 0) && SameSeen(wanted.view, after, lost)) return {};
             const bool nothing = Told(wanted.view.lines[wanted.view.caret.line].text, lost).empty();
             if (!after.caret.Valid()) {
@@ -652,9 +676,10 @@ private:
     bool AtBlock() const {
         const PageLine& line = Line();
         const std::string text = Compact(line.text);
-        if (line.rule || text == "\xEF\xBF\xBC" || (text.empty() && !line.made.empty() && Word(line).empty())) return true;
+        if (line.rule || line.kind[0] == '6' || text == "\xEF\xBF\xBC") return true;
+        if (text.empty() && !line.made.empty() && Word(line).empty()) return true;
         const bool alone = !text.empty() && text[0] == kThing && text.find(kThingEnd) + 1 == text.size();
-        return alone && (text[1] == '!' || text[1] == '$' || text.compare(1, 2, "[!") == 0);
+        return alone && (Has("!$<", text[1]) || text.compare(1, 2, "[!") == 0);
     }
 
     std::string Type() {
@@ -846,16 +871,20 @@ private:
         const bool thing = text[from] == kThing;
         // One of two pictures side by side.
         const std::string of = text.substr(from, to - from);
-        if (thing && (Has(of, ")![") || Has(of, ") !["))) return rgui::test::CheckPlaces(rig_);
+        if (SideBySide(of)) return rgui::test::CheckPlaces(rig_);
         wanted.from = from > 0 ? line.source[from - 1] : line.begin;
         wanted.to = to < text.size() ? line.source[to] : line.end;
         wanted.all = thing || Compact(line.text).empty();
         // A link's target goes with its last word.
         const size_t end = markdown_.find_first_not_of(' ', wanted.to);
         if (end != kNone && markdown_.compare(end, 2, "](") == 0) wanted.to = markdown_.find(')', end);
+        // So does that of an element.
+        const size_t element = wanted.from > 0 ? markdown_.rfind("<a ", wanted.from) : kNone;
+        if (element != kNone && wanted.to < markdown_.size() && markdown_.compare(wanted.to, 4, "</a>") == 0) wanted.from = element;
         if (rig_.Markdown() == markdown_ && (caret_ < line.begin || caret_ > line.end)) return {};   // the caret comes to the text first
         // The sentence around it is one again.
-        if (thing && (text.compare(from + 1, 2, "$$") == 0 || text.compare(from + 1, 1, "!") == 0)) wanted.joined = true;
+        const std::string_view gone = std::string_view(text).substr(std::min(from + 1, text.size()));
+        if (thing && (Begins(gone, "$$") || PictureEnd(gone) > 0)) wanted.joined = true;
         if (thing && text.compare(from + 1, 1, "@") != 0) {
             TakeCaptions(wanted.view, before_.caret.line);
         }
