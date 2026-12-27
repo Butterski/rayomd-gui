@@ -107,7 +107,7 @@ bool PageEditor::StandsAlone(size_t start, size_t end, std::string_view line) co
         const std::string_view quotes = of.substr(0, ui::markdown::ParseLinePrefix(of).quoteEnd);
         return std::count(quotes.begin(), quotes.end(), '>');
     };
-    const bool above = start == 0 || BlankAt(LineStart(start - 1)) || depth(Copy(LineStart(start - 1), start - 1)) < depth(line);
+    const bool above = !GoesOn(start) || depth(Copy(LineStart(start - 1), start - 1)) < depth(line);
     const bool afterBreak = start >= 3 && Copy(start - 3, start - 1) == "  ";
     if (!above && !afterBreak) return false;
     if (end >= editor_.Buffer().Size() || BlankAt(end + 1)) return true;

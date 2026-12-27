@@ -235,6 +235,9 @@ RGUI_TEST("app.pageedit.set_block") {
     CHECK_EQ(heading.Markdown(), "a\n\nb");
     rule.page.Set(PageEditor::Block::Heading2);
     CHECK_EQ(rule.Markdown(), "a\n\n---\n\nb");
+    Rig marked("\x02# a\n---\n\nb\x01");
+    marked.page.Set(PageEditor::Block::Heading2);
+    CHECK_EQ(marked.Markdown(), "# a\n---\n\nb");
     // A picture's tag that was in an item does not take the next item into its HTML.
     CHECK_EQ(Rig("1. \x01" "a\n\n   <img src=\"gray.jpg\">\n2. b").Press(Key::Backspace).Markdown(), "a\n\n<img src=\"gray.jpg\">\n\n2. b");
 }

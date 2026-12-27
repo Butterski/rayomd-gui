@@ -608,9 +608,12 @@ void PageEditor::EraseLines(const Position& to, const Paragraph& a, const Paragr
     }
     const std::string wanted = Plain(TextOf(b, to.at, b.textEnd));
     if (wanted.empty()) {
-        std::vector<Replacement> edits(1, {a.lineStart, EndOf(b) - a.lineStart, ""});
-        if (b.item && LineEnd(b.end) < editor_.Buffer().Size()) MoveInside(LineEnd(b.end) + 1, b, a.prefix.substr(0, over.quoteEnd), edits);
-        Apply(std::move(edits), a.lineStart);
+        // What is typed next would go on in the text right above: an item stays, without text.
+        const std::string container = a.prefix.substr(0, over.quoteEnd);
+        const std::string left = !GoesOn(a.lineStart) ? std::string() : over.list ? a.prefix : TrimmedEnd(container) + "\n" + container;
+        std::vector<Replacement> edits(1, {a.lineStart, EndOf(b) - a.lineStart, left});
+        if (b.item && LineEnd(b.end) < editor_.Buffer().Size()) MoveInside(LineEnd(b.end) + 1, b, container, edits);
+        Apply(std::move(edits), a.lineStart + left.size());
         return;
     }
     size_t tailAt = b.end, tailEnd = b.end;

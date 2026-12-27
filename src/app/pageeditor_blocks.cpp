@@ -176,8 +176,9 @@ bool PageEditor::Gather(Recast& all) const {
         for (size_t line = behind; line < start && !all.code; line = LineEnd(line) + 1) {
             const std::string text = Copy(line, LineEnd(line));
             const std::string_view content = std::string_view(text).substr(ui::markdown::ParseLinePrefix(text).quoteEnd);
-            // The line under a heading is its own, a rule is not.
-            const bool under = line == behind && paragraphs[i - 1].style->role == doc::Role::Heading;
+            // The line under a heading without marks is its own, a rule is not.
+            const Paragraph& above = paragraphs[i - 1];
+            const bool under = line == behind && above.style->role == doc::Role::Heading && !Has(above.prefix, '#');
             if (!OnlyOf(content, "=- \t") || (!under && IsRule(content))) return false;
         }
     }
