@@ -790,7 +790,8 @@ void PageEditor::TypeNow(std::string_view text) {
     }
     if (found && (at < here.begin || at > (here.caption != Caption::None ? here.end : LineEnd(EndOf(here))))) {
         MoveTo(caret_, false);   // beside the text the page has it in
-        again();
+        if (editor_.Caret() != at) again();
+        else if (!spaces) PutApart(AsText(Escaped(text), false));   // that is written elsewhere
         return;
     }
     if (text == " " && AutoBlock(at, here, found)) return;

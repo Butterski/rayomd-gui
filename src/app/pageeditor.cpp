@@ -21,8 +21,9 @@ void PageEditor::SetMap(std::shared_ptr<const doc::PageMap> map, uint64_t revisi
 
 doc::Ghost PageEditor::GhostOf() const {
     doc::Ghost ghost;
-    if (!inCodeBlock_ && !editor_.HasSelection() && Placeless(editor_.Caret())) {
-        ghost.at = editor_.Caret();
+    const size_t at = editor_.Caret();
+    if (!editor_.HasSelection() && (inCodeBlock_ ? EndsCode(at) : Placeless(at))) {
+        ghost.at = at;
         ghost.bytes = kGhost.size();
     }
     return ghost;
@@ -63,8 +64,17 @@ bool PageEditor::Placeless(size_t at) const {
     return marker || StandsAlone(start, end, line);
 }
 
+// Whether the caret at `at` is in a blank line at the end of code by its indentation, which the page shows without those.
+bool PageEditor::EndsCode(size_t at) const {
+    const size_t start = LineStart(at), end = LineEnd(at);
+    if (at - start < 4 || end - start > ui::markdown::kLinePrefixBytes || !AllBlank(Copy(start, end))) return false;
+    if (end >= editor_.Buffer().Size() || BlankAt(end + 1)) return true;
+    const std::string next = Copy(end + 1, LineEnd(end + 1));
+    return !IsFence(NoIndent(next)) && next.find_first_not_of(' ') < 4;
+}
+
 // Whether the space before `at` shows nowhere: Markdown drops those a paragraph or a cell ends with, and the page shows none
-// before a line's end, a formula, a heading's name or marks, or the end of a link or style that ends a heading or a cell.
+// before a line's end, a formula, a heading's name or marks, or the end of a link, style or code that ends a heading or a cell.
 bool PageEditor::LosesSpace(size_t at) const {
     const ui::TextBuffer& buffer = editor_.Buffer();
     const size_t start = LineStart(at), end = LineEnd(at);
@@ -80,7 +90,7 @@ bool PageEditor::LosesSpace(size_t at) const {
     if (begins("<br") || (obsidian_ && begins("]]")) || (next > at && begins("$$"))) return true;
     if (begins("<!--") && head.size() > ui::markdown::ParseLinePrefix(head + " ").markerEnd) return true;
     if (titled && (begins("#") || NameOf(rest) == 0)) return true;
-    if ((inCell_ || titled) && (begins("](") || begins("</"))) return true;
+    if ((inCell_ || titled) && (begins("](") || begins("</") || begins("`"))) return true;
     if (inCell_) return next < end && buffer.At(next) == '|';
     const std::string lead = head.substr(0, ui::markdown::kLinePrefixBytes);
     if (next < end || OnlyOf(lead, " \t#") || head.size() <= ui::markdown::ParseLinePrefix(lead + " ").markerEnd) return false;

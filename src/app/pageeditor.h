@@ -176,6 +176,7 @@ private:
     bool SourceBetween(const Position& from, const Position& to, size_t& begin, size_t& end) const;
     bool Placeless(size_t at) const;
     bool LosesSpace(size_t at) const;
+    bool EndsCode(size_t at) const;
     bool StandsAlone(size_t start, size_t end, std::string_view line) const;
     bool FormulaBeside(const Paragraph& p, bool below) const;
     bool Find(const Position& p, Paragraph& out) const;

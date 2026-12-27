@@ -160,14 +160,16 @@ bool PageEditor::Gather(Recast& all) const {
     all.code = paragraphs.front().code;
     const auto other = [&](const Paragraph& p) { return p.code != all.code; };   // code and text together
     if (std::any_of(paragraphs.begin(), paragraphs.end(), other)) return false;
-    // What lies between them and is none of them, a table, a picture, a page break, is not to go.
+    // What lies between them and is none of them, a table, a picture, a rule, a page break, is not to go.
     for (size_t i = 1; i < paragraphs.size(); i++) {
         const size_t behind = LineEnd(paragraphs[i - 1].end) + 1, start = paragraphs[i].lineStart;
         if (all.code && behind != start) return false;   // two blocks
         for (size_t line = behind; line < start && !all.code; line = LineEnd(line) + 1) {
             const std::string text = Copy(line, LineEnd(line));
             const std::string_view content = std::string_view(text).substr(ui::markdown::ParseLinePrefix(text).quoteEnd);
-            if (!AllBlank(content) && content.find_first_not_of("=- \t") != std::string_view::npos) return false;
+            // The line under a heading is its own, a rule is not.
+            const bool under = line == behind && paragraphs[i - 1].style->role == doc::Role::Heading;
+            if (!OnlyOf(content, "=- \t") || (!under && IsRule(content))) return false;
         }
     }
     return true;

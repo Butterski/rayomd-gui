@@ -145,6 +145,8 @@ RGUI_TEST("app.pageedit.erasing") {
     CHECK_EQ(Rig("one[^1]\n\ntwo\n\nthree\n\n[^1]: n\n").Press(Key::A, kCtrl).Press(Key::Backspace).Markdown(), "\n\n");
     CHECK_EQ(Rig("a[^1] b[^2] c[^3]\n\n[^1]: o\x02ne\n[^2]: two\n[^3]: th\x01ree\n").Press(Key::Backspace).Markdown(),
              "a[^1] b[^2] c[^3]\n\n[^1]: o\n[^2]: \n[^3]: ree\n");
+    // A figure goes with its caption, and leaves no paragraph.
+    CHECK_EQ(Rig("One\n\n\x02![Rig](gray.jpg){#fig:r}\n\nTw\x01o").Press(Key::Backspace).Markdown(), "One\n\no");
 }
 
 RGUI_TEST("app.pageedit.clipboard") {
@@ -220,6 +222,12 @@ RGUI_TEST("app.pageedit.set_block") {
     code.page.Set(PageEditor::Block::Code);
     code.Build();
     CHECK_EQ(code.Markdown(), "a\n\n```\nb\nc\n```");
+    // The line under a heading goes with it, a rule between two paragraphs does not.
+    Rig heading("\x02" "a\n---\n\nb\x01"), rule("\x02" "a\n\n---\n\nb\x01");
+    heading.page.Set(PageEditor::Block::Body);
+    CHECK_EQ(heading.Markdown(), "a\n\nb");
+    rule.page.Set(PageEditor::Block::Heading2);
+    CHECK_EQ(rule.Markdown(), "a\n\n---\n\nb");
 }
 
 RGUI_TEST("app.pageedit.moving") {
@@ -446,6 +454,9 @@ RGUI_TEST("app.pageedit.spaces_erased") {
     CHECK_EQ(Rig("a hot\x01\ncode").Type(" ").Press(Key::Backspace).Markdown(), "a hot\ncode");
     CHECK_EQ(Rig("| a\x01 |\n|---|").Type(" ").Press(Key::Backspace).Markdown(), "| a |\n|---|");
     CHECK_EQ(Rig("```\na\x01 b\n```").Type(" ").Press(Key::Backspace).Markdown(), "```\na b\n```");
+    // Behind code that ends a heading or a cell.
+    CHECK_EQ(Rig("# `x\x01`").Type(" ").Press(Key::Backspace).Markdown(), "# `x`");
+    CHECK_EQ(Rig("| `x\x01` |\n|--|").Type(" ").Press(Key::Backspace).Markdown(), "| `x` |\n|--|");
 }
 
 // What a key would make of the text around it is written as text, and what shows nothing there stays.
@@ -489,6 +500,14 @@ RGUI_TEST("app.pageedit.stays_text") {
     CHECK_EQ(Rig("\x01<!-- c -->*e\n.*").Paste("- i\n- j").Page(), "* i\n* j|*e\n.*");
 }
 
+// Code by its indentation goes on in the blank line that ends it, which the page would not show.
+RGUI_TEST("app.pageedit.indented_code") {
+    Rig code("    code\x01\n\nx");
+    CHECK_EQ(code.Press(Key::Enter).Type("y").Markdown(), "    code\n    y\n\nx");
+    CHECK_EQ(code.Press(Key::Enter).Press(Key::Enter).Type("z").Markdown(), "    code\n    y\n\nz\n\nx");
+    CHECK_EQ(Rig("- i\n\n      code\x01").Press(Key::Enter).Type("y").Markdown(), "- i\n\n      code\n      y");
+}
+
 // What is only Obsidian's stays as it is written when its paragraph is written anew.
 RGUI_TEST("app.pageedit.note_links") {
     const auto entered = [](const std::string& markdown) { return Rig(markdown, true).Press(Key::Enter).Markdown(); };
@@ -502,4 +521,7 @@ RGUI_TEST("app.pageedit.note_links") {
     CHECK_EQ(Rig("- ![[note]] b\x01", true).Press(Key::Enter, kShift).Type("c").Markdown(), "- ![[note]] b  \n  c");
     CHECK_EQ(Rig("![[note]]\x01\n", true).Press(Key::Enter, kShift).Type("a").Markdown(), "![[note]]  \na\n");
     CHECK_EQ(Rig("a [[\xC5\xBC\xC3\xB3]] b\x01", true).Page(), "a \xC5\xBC\xC3\xB3 b|");
+    // A formula that the page has in the title above it: what is typed there gets a place of its own.
+    const std::string markdown = Rig("> [!NOTE] T &#96;\n>\n> $$x$$ {#eq:q}\x01", true).Type("a").Type("b").Markdown();
+    CHECK_EQ(markdown, "> [!NOTE] T &#96;\n>\n> $$x$$ {#eq:q}\n\nab");
 }

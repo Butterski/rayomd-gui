@@ -777,9 +777,11 @@ void PageEditor::EraseRange(const Position& from, const Position& to) {
     // From a paragraph's start on: the lines before the last one go, and that stays what it is.
     const auto stays = [](const Paragraph& p) {
         const bool words = p.caption != Caption::None || p.style->role == doc::Role::Note || IsTitle(p);
-        return words || p.cell || p.code || p.named || p.led || p.followed;
+        return words || p.cell || p.code || p.led || p.followed;
     };
-    const bool apart = stays(a) || stays(b) || (!TakesPictures(a) && HasPicture(b));
+    // What has a name goes with its caption.
+    const bool named = b.named || (a.named && SplitsCaption(from, to));
+    const bool apart = named || stays(a) || stays(b) || (!TakesPictures(a) && HasPicture(b));
     if (!apart && from.at <= FirstAt(from) && b.lineStart >= a.lineStart) {
         EraseLines(to, a, b);
         return;
