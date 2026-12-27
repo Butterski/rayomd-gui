@@ -33,12 +33,13 @@ struct Press {
 };
 
 Press RandomPress(Random& random, bool emoji) {
-    static const char* const kTexts[] = {"a", "b", "Z", "7", " ", " ", "*", "_", "`", "[", "]", "(", ")", "<", ">", "&", "~", "#", "-", "+", ".", "!", "|", "\\", "$", ":", "=", "@", "\"", "{", "}",
-                                         "^", "%", "\xC5\xBC", "is"};
+    static const char* const kTexts[] = {"a", "b", "Z", "7", " ", " ", "*", "_", "`", "[", "]", "(", ")", "<", ">", "&", "~", "#", "-", "+",
+                                         ".", "!", "|", "\\", "$", ":", "=", "@", "\"", "{", "}", "^", "%", "\xC5\xBC", "is"};
     static const struct {
         Key key;
         const char* name;
-    } kKeys[] = {{Key::Backspace, "Backspace"}, {Key::Backspace, "Backspace"}, {Key::Enter, "Enter"}, {Key::Left, "Left"}, {Key::Right, "Right"}, {Key::Delete, "Delete"}};
+    } kKeys[] = {{Key::Backspace, "Backspace"}, {Key::Backspace, "Backspace"}, {Key::Enter, "Enter"},
+                 {Key::Left, "Left"}, {Key::Right, "Right"}, {Key::Delete, "Delete"}};
     Press press;
     if (random(5) < 3) {
         press.text = emoji && random(3) == 0 ? random(rgui::test::kAllEmoji) : random(kTexts);
@@ -74,7 +75,8 @@ std::string Marked(const PageRig& rig) { return rig.Markdown().insert(rig.editor
 
 // Empty, or what differs after `presses` on `markdown` with the caret at `caret`; with `emoji`, whose switch is on, those are
 // pictures.
-std::string Differs(const std::string& markdown, size_t caret, bool obsidian, rgui::doc::FontLibrary* emoji, const std::vector<Press>& presses) {
+std::string Differs(const std::string& markdown, size_t caret, bool obsidian, rgui::doc::FontLibrary* emoji,
+                    const std::vector<Press>& presses) {
     PageRig slow(markdown, obsidian, false, emoji), fast(markdown, obsidian, false, emoji);
     for (PageRig* const rig : {&slow, &fast}) {
         rig->editor.Select(caret, caret);
@@ -94,7 +96,9 @@ std::string Differs(const std::string& markdown, size_t caret, bool obsidian, rg
     fast.Build();
     for (int more = 0; more < 40 && !fast.page.Current(); more++) fast.Build();
     if (!fast.page.Current()) return "the page is not up to date";
-    if (Seen(slow) != Seen(fast)) return "each waited for:\n" + Marked(slow) + "\n" + Seen(slow) + "all at once:\n" + Marked(fast) + "\n" + Seen(fast);
+    if (Seen(slow) != Seen(fast)) {
+        return "each waited for:\n" + Marked(slow) + "\n" + Seen(slow) + "all at once:\n" + Marked(fast) + "\n" + Seen(fast);
+    }
     for (int undone = 0; undone < 100 && fast.editor.Undo();) undone++;
     return fast.Markdown() == markdown ? std::string() : "undoing all";
 }
@@ -107,7 +111,8 @@ RGUI_TEST("app.pageedit.fast") {
         return value ? static_cast<unsigned>(std::atoi(value)) : otherwise;
     };
     const bool one = std::getenv("RGUI_PAGEEDIT_SEED") != nullptr;
-    const unsigned from = one ? number("RGUI_PAGEEDIT_SEED", 0) : number("RGUI_PAGEEDIT_FROM", 0), seeds = one ? 1 : number("RGUI_PAGEEDIT_SEEDS", 300);
+    const unsigned from = one ? number("RGUI_PAGEEDIT_SEED", 0) : number("RGUI_PAGEEDIT_FROM", 0);
+    const unsigned seeds = one ? 1 : number("RGUI_PAGEEDIT_SEEDS", 300);
     const rgui::test::UseEmojiFont font(rgui::test::UseEmojiFont::Kind::Layers);
     rgui::text::FontIndex index;
     rgui::doc::FontLibrary fonts(index);
@@ -137,7 +142,9 @@ RGUI_TEST("app.pageedit.fast") {
                     const size_t end = std::min(at + size, document.size());
                     const std::string less = document.substr(0, at) + document.substr(end);
                     const size_t place = caret >= end ? caret - (end - at) : std::min(caret, at);
-                    const auto within = [](const std::string& text, size_t i) { return i < text.size() && (static_cast<unsigned char>(text[i]) & 0xC0) == 0x80; };
+                    const auto within = [](const std::string& text, size_t i) {
+                        return i < text.size() && (static_cast<unsigned char>(text[i]) & 0xC0) == 0x80;
+                    };
                     if (within(document, at) || within(document, end) || Differs(less, place, obsidian, emoji, presses).empty()) {
                         at = end;
                         continue;
@@ -148,7 +155,9 @@ RGUI_TEST("app.pageedit.fast") {
             }
             std::string keys;
             for (const Press& press : presses) keys += " " + press.name;
-            std::printf("app.pageedit.fast seed %u:%s\n%s\n%s", seed, keys.c_str(), std::string(document).insert(caret, "\xE2\x96\xAE").c_str(), Differs(document, caret, obsidian, emoji, presses).c_str());
+            const std::string start = std::string(document).insert(caret, "\xE2\x96\xAE");
+            const std::string differs = Differs(document, caret, obsidian, emoji, presses);
+            std::printf("app.pageedit.fast seed %u:%s\n%s\n%s", seed, keys.c_str(), start.c_str(), differs.c_str());
             failures++;
             break;
         }

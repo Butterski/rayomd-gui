@@ -37,8 +37,10 @@ private:
     }
 
     std::string Word() {
-        static const char* const kWords[] = {"alpha", "be", "cat", "Dog", "e", "f1", "Gh", "is", "7", "no", "\xC5\xBC\xC3\xB3\xC5\x82w", "\xE4\xB8\xAD\xE6\x96\x87",
-                                             "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D", "\xD9\x85\xD8\xB1\xD8\xAD\xD8\xA8\xD8\xA7", "\xF0\x9F\x98\x80", "e.g.", "x-y", "don't",
+        static const char* const kWords[] = {"alpha", "be", "cat", "Dog", "e", "f1", "Gh", "is", "7", "no",
+                                             "\xC5\xBC\xC3\xB3\xC5\x82w", "\xE4\xB8\xAD\xE6\x96\x87",
+                                             "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D", "\xD9\x85\xD8\xB1\xD8\xAD\xD8\xA8\xD8\xA7",
+                                             "\xF0\x9F\x98\x80", "e.g.", "x-y", "don't",
                                              "(par)", "a_b", "1.", "2)", "-", "+", "a:b", "50%", "\"q\"", "me@x.y"};
         return random_(kWords);
     }
@@ -160,7 +162,8 @@ private:
         const bool numbers = random_(3) == 0, tasks = !numbers && random_(3) == 0;
         for (size_t i = 0, items = 1 + random_(3); i < items; i++) {
             std::string block = random_(3) ? Text() : Block(1);
-            if (block[0] == '|' || block[0] == '`') block = Word() + "\n\n" + block;   // the engine places nothing of one on the marker's line
+            // The engine places nothing of one on the marker's line.
+            if (block[0] == '|' || block[0] == '`') block = Word() + "\n\n" + block;
             if (random_(4) == 0) block += "\n\n" + Block(1);
             const std::string marker = numbers ? std::to_string(i + 1) + ". " : tasks ? (random_(2) ? "- [ ] " : "- [x] ") : "- ";
             out += (i == 0 ? "" : random_(3) ? "\n" : "\n\n") + In(block, marker, std::string(numbers ? 3 : 2, ' '));
@@ -168,14 +171,22 @@ private:
         return out;
     }
 
+    std::string File() { return random_(2) ? "gray.jpg" : "g" + Token() + ".png"; }
+
+    std::string Heading() {
+        std::string out = std::string(1 + random_(3), '#') + " " + Text(true);
+        if (random_(3)) out += " {#" + Name(Section) + (random_(4) ? "}" : " .unnumbered}");
+        return out + (random_(5) ? "" : " ##");
+    }
+
     std::string TableCaption() { return (random_(2) ? ": " : "Table: ") + Words(false) + " {#" + Name(Table) + "}"; }
 
     std::string Block(int depth) {
         switch (random_(depth ? 17 : 24)) {
         case 3:
-            return std::string(1 + random_(3), '#') + " " + Text(true) + (random_(3) ? " {#" + Name(Section) + (random_(4) ? "}" : " .unnumbered}") : "") + (random_(5) ? "" : " ##");
+            return Heading();
         case 4:
-            return "![" + Words(true) + "](" + (random_(2) ? "gray.jpg" : "g" + Token() + ".png") + "){#" + Name(Figure) + (random_(3) ? "}" : random_(2) ? " width=50%}" : " .wide}");
+            return "![" + Words(true) + "](" + File() + "){#" + Name(Figure) + (random_(3) ? "}" : random_(2) ? " width=50%}" : " .wide}");
         case 5: return "[![" + Word() + "](gray.jpg)](https://e.com/" + Token() + "){#" + Name(Figure) + "}";
         case 6: return TableCaption() + "\n\n" + Rows();
         case 7: return Rows() + "\n\n" + TableCaption();
@@ -217,8 +228,11 @@ bool Starts(std::string_view text, std::string_view with) { return text.substr(0
 // Whether what is written so is one thing on the page, not a character or the space between two lines.
 bool IsThing(std::string_view source) {
     if (source.size() < 2) return false;
-    if (source[0] == '@' || source[0] == '$' || Starts(source, "`$") || (Starts(source, "\\(") && source.size() > 3) || (Starts(source, "\\[") && source.size() > 3)) return true;
-    return Starts(source, "![") || Starts(source, "[![") || Starts(source, "[^") || Starts(source, "<img") || (source[0] == '[' && source.find('@') != std::string_view::npos);
+    for (const std::string_view sign : {"@", "$", "`$", "![", "[![", "[^", "<img"}) {
+        if (Starts(source, sign)) return true;
+    }
+    if (source.size() > 3 && (Starts(source, "\\(") || Starts(source, "\\["))) return true;
+    return source[0] == '[' && source.find('@') != std::string_view::npos;
 }
 
 PageLine LineOf(const PageRig& rig, const std::string& markdown, uint32_t part, uint32_t index, PageView& view) {
@@ -228,7 +242,8 @@ PageLine LineOf(const PageRig& rig, const std::string& markdown, uint32_t part, 
     const doc::Paragraph& p = chunk.paragraphs[index];
     const doc::ParagraphStyle& style = layout.flow->styles->paragraphs[p.style];
     PageLine line;
-    line.kind = std::to_string(static_cast<int>(style.role)) + "." + std::to_string(style.level) + (p.item ? " item" : "") + (p.task ? " task" : "");
+    line.kind = std::to_string(static_cast<int>(style.role)) + "." + std::to_string(style.level);
+    line.kind += std::string(p.item ? " item" : "") + (p.task ? " task" : "");
     line.placed = map.ParagraphRange({part, index, p.textBegin}, line.begin, line.end);
     line.code = style.role == doc::Role::Code || style.role == doc::Role::MathSource;
     line.rule = style.role == doc::Role::Rule;
@@ -297,7 +312,8 @@ PageView ViewOf(const PageRig& rig) {
     for (uint32_t part = 0; part < layout.parts.size(); part++) {
         const doc::Chunk& chunk = *layout.parts[part]->chunk;
         for (uint32_t i = 0; i < chunk.paragraphs.size(); i++) {
-            if (!chunk.paragraphs[i].sourced && chunk.paragraphs[i].textBegin == chunk.paragraphs[i].textEnd) continue;   // behind a last table
+            const doc::Paragraph& p = chunk.paragraphs[i];
+            if (!p.sourced && p.textBegin == p.textEnd) continue;   // behind a last table
             view.lines.push_back(LineOf(rig, markdown, part, i, view));
         }
     }
@@ -324,13 +340,17 @@ std::string CheckPlaces(const PageRig& rig) {
                 if (!map.SourceRange({part, i, piece.begin}, piece.end, begin, end)) return "a piece without a range";
                 const std::string source = markdown.substr(std::min(begin, markdown.size()), end - std::min(begin, end));
                 if (begin < from || end > to) return "a piece outside its paragraph: " + source;
-                const bool same = k > p.pieceBegin && !piece.copied && !chunk.pieces[k - 1].copied && chunk.pieces[k - 1].source == piece.source;
+                const doc::Piece* const before = k > p.pieceBegin ? &chunk.pieces[k - 1] : nullptr;
+                const bool same = before && !piece.copied && !before->copied && before->source == piece.source;
                 if (begin < last && !same) return "pieces out of order: " + source;
                 last = begin;
                 std::string text(chunk.Text(piece.begin, piece.end));
-                for (size_t ghost = text.find(PageEditor::kGhost); ghost != std::string::npos; ghost = text.find(PageEditor::kGhost)) text.erase(ghost, PageEditor::kGhost.size());
+                for (size_t ghost = 0; (ghost = text.find(PageEditor::kGhost, ghost)) != std::string::npos;) {
+                    text.erase(ghost, PageEditor::kGhost.size());
+                }
                 if (!piece.copied) {
-                    if (text.find("\xC2\xA0") != std::string::npos && source.find('@') == std::string::npos) return "the engine's text is placed at " + source;
+                    const bool made = text.find("\xC2\xA0") != std::string::npos;
+                    if (made && source.find('@') == std::string::npos) return "the engine's text is placed at " + source;
                     continue;
                 }
                 if (text != source) return "copied text is not what is written: " + text + " is " + source;
@@ -340,7 +360,8 @@ std::string CheckPlaces(const PageRig& rig) {
     }
     std::sort(copied.begin(), copied.end());
     for (size_t i = 1; i < copied.size(); i++) {
-        if (copied[i].first < copied[i - 1].second) return "two texts are written at " + markdown.substr(copied[i].first, copied[i].second - copied[i].first);
+        const auto [begin, end] = copied[i];
+        if (begin < copied[i - 1].second) return "two texts are written at " + markdown.substr(begin, end - begin);
     }
     return {};
 }

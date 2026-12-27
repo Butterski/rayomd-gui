@@ -21,8 +21,9 @@ RGUI_TEST("app.pageedit.typing") {
     CHECK_EQ(Rig("\x01").Type("Hi there").Markdown(), "Hi there");
     CHECK_EQ(Rig("a \x01" "b").Type("x").Page(), "a x|b");
     // What is typed is what shows.
-    for (const std::string_view text : {"2*3*4", "a_b_c", "**x**", "`x`", "[a](b)", "<b>x</b>", "&amp;", "a\\*b", "~~x~~", "$x$", "# x", "- x", "1. x", "> x",
-                                        "| a |", "---", "===", "[x]: y", "\\", "a & b < c > d", "100%", "f(x) = [1, 2]", "x^2^", "__init__", "~", "$5 and $6"}) {
+    for (const std::string_view text : {"2*3*4", "a_b_c", "**x**", "`x`", "[a](b)", "<b>x</b>", "&amp;", "a\\*b", "~~x~~", "$x$", "# x",
+                                        "- x", "1. x", "> x", "| a |", "---", "===", "[x]: y", "\\", "a & b < c > d", "100%",
+                                        "f(x) = [1, 2]", "x^2^", "__init__", "~", "$5 and $6"}) {
         Rig rig("Text \x01.");
         rig.Type(text);
         CHECK_EQ(rig.Page(), "Text " + std::string(text) + "|.");
@@ -100,8 +101,10 @@ RGUI_TEST("app.pageedit.erasing") {
     CHECK_EQ(Rig("a ![p q](gone.png)\x01 b").Press(Key::Backspace).Markdown(), "a  b");
     // One of HTML is a thing as any other, by itself and in a link, which stays around it.
     CHECK_EQ(Rig("a <img src=\"gray.jpg\"> b \x01" "c d").Type("*x").Markdown(), "a <img src=\"gray.jpg\"> b *xc d");
-    CHECK_EQ(Rig("<a href=\"u\"><img alt=\"p\" src=\"x.svg\"></a>\x01\n\nb").Type("a").Markdown(), "<a href=\"u\"><img alt=\"p\" src=\"x.svg\"></a>\n\na\n\nb");
-    CHECK_EQ(Rig("a <a href=\"u\"><img src=\"gray.jpg\"></a> **b\x01 c**").Press(Key::Enter).Markdown(), "a [<img src=\"gray.jpg\">](u) **b**\n\n**c**");
+    const std::string badge = "<a href=\"u\"><img alt=\"p\" src=\"x.svg\"></a>";
+    CHECK_EQ(Rig(badge + "\x01\n\nb").Type("a").Markdown(), badge + "\n\na\n\nb");
+    CHECK_EQ(Rig("a <a href=\"u\"><img src=\"gray.jpg\"></a> **b\x01 c**").Press(Key::Enter).Markdown(),
+             "a [<img src=\"gray.jpg\">](u) **b**\n\n**c**");
     CHECK_EQ(Rig("[![p](gray.jpg)](u) **b\x01 c**").Press(Key::Enter).Markdown(), "[![p](gray.jpg)](u) **b**\n\n**c**");
     CHECK_EQ(Rig("a ![p q](gone.png)\x01 b").Press(Key::Left).Type("*").Markdown(), "a *![p q](gone.png) b");
     CHECK_EQ(Rig("\x01![p q](gone.png)").Type("x").Markdown(), "x\n\n![p q](gone.png)");
@@ -140,7 +143,8 @@ RGUI_TEST("app.pageedit.erasing") {
     // What goes whole leaves no lines between it, and a note goes with all that refers to it.
     CHECK_EQ(Rig("on\x02" "e\n\ntwo\n\n- a\n- b\n\n| c\x01" "d |\n|---|").Press(Key::Backspace).Markdown(), "on\n\n\n| d |\n|---|");
     CHECK_EQ(Rig("one[^1]\n\ntwo\n\nthree\n\n[^1]: n\n").Press(Key::A, kCtrl).Press(Key::Backspace).Markdown(), "\n\n");
-    CHECK_EQ(Rig("a[^1] b[^2] c[^3]\n\n[^1]: o\x02ne\n[^2]: two\n[^3]: th\x01ree\n").Press(Key::Backspace).Markdown(), "a[^1] b[^2] c[^3]\n\n[^1]: o\n[^2]: \n[^3]: ree\n");
+    CHECK_EQ(Rig("a[^1] b[^2] c[^3]\n\n[^1]: o\x02ne\n[^2]: two\n[^3]: th\x01ree\n").Press(Key::Backspace).Markdown(),
+             "a[^1] b[^2] c[^3]\n\n[^1]: o\n[^2]: \n[^3]: ree\n");
 }
 
 RGUI_TEST("app.pageedit.clipboard") {
@@ -329,7 +333,8 @@ RGUI_TEST("app.pageedit.captions") {
     CHECK_EQ(Rig("![The rig\x01](gone.png){#fig:rig}").Press(Key::Enter).Type("x").Markdown(), "![The rig](gone.png){#fig:rig}\n\nx");
     // Emptied and written again.
     CHECK_EQ(Rig("![\x02The rig\x01](gone.png){#fig:rig}").Press(Key::Backspace).Type("A").Markdown(), "![A](gone.png){#fig:rig}");
-    CHECK_EQ(Rig("```{#lst:x caption=\"\x02" "Code\x01\"}\nx\n```").Press(Key::Backspace).Type(" A").Markdown(), "```{#lst:x caption=\" A\"}\nx\n```");
+    CHECK_EQ(Rig("```{#lst:x caption=\"\x02" "Code\x01\"}\nx\n```").Press(Key::Backspace).Type(" A").Markdown(),
+             "```{#lst:x caption=\" A\"}\nx\n```");
     // A formula with a name leaves its sentence in pieces: what is typed beside it, and what is taken, leave it whole.
     const std::string named = "# H {#sec:h}\n\n";
     const auto sentence = [&](const std::string& text) { return Rig(named + text); };
@@ -464,7 +469,8 @@ RGUI_TEST("app.pageedit.stays_text") {
     CHECK_EQ(Rig("$$ y $$ {#eq:e}\x01 <!-- c -->+ ").Press(Key::Enter).Type("x").Markdown(), "$$ y $$ {#eq:e}\n\nx\n\n<!-- c -->\n\n\\+ ");
     CHECK_EQ(Rig("$$ y $$ {#eq:e}\x01 <!-- c -->2) ").Paste("`c`").Markdown(), "$$ y $$ {#eq:e}\n\n`c`\n\n<!-- c -->\n\n2\\) ");
     // A colon behind a note's number or a link is no definition, and those stay what they are.
-    CHECK_EQ(Rig("a[^1]\n\n[^1]&#58;\x01 $$ y $$ {#eq:e}\n\n[^1]: n\n").Paste("b\nc").Markdown(), "a[^1]\n\n[^1]&#58;b\n\nc$$ y $$ {#eq:e}\n\n[^1]: n\n");
+    CHECK_EQ(Rig("a[^1]\n\n[^1]&#58;\x01 $$ y $$ {#eq:e}\n\n[^1]: n\n").Paste("b\nc").Markdown(),
+             "a[^1]\n\n[^1]&#58;b\n\nc$$ y $$ {#eq:e}\n\n[^1]: n\n");
     CHECK_EQ(Rig("[^1]&#58;\x01\n![](x.jpg)\n\n[^1]: n\n").Press(Key::Delete).Markdown(), "[^1]&#58;![](x.jpg)\n\n[^1]: n\n");
     // A name typed in a heading with a line under it is text; a heading would not show a picture.
     CHECK_EQ(Rig("{#fig:e}\n\na\x01q}\n-").Type("{#sec:z}").Page(), "{#fig:e}\nh2 a{#sec:z}|q}");
@@ -489,7 +495,9 @@ RGUI_TEST("app.pageedit.note_links") {
     CHECK_EQ(entered("See [[note]] for more\x01 of it."), "See [[note]] for more\n\nof it.");
     CHECK_EQ(Rig("See for\x01 %%not now%% more", true).Press(Key::Enter).Type("a").Markdown(), "See for\n\n%%not now%% amore");
     CHECK_EQ(Rig("**for\x01 %%not now%% more**", true).Press(Key::Enter).Type("a").Page(), "for\na|more");
-    CHECK_EQ(entered("See [[note|that]] **for\x01 more** of%%not now%% it. ^id"), "See [[note|that]] **for**\n\n**more** of%%not now%% it. ^id");
+    CHECK_EQ(entered("See [[note|that]] **for\x01 more** of%%not now%% it. ^id"),
+             "See [[note|that]] **for**\n\n**more** of%%not now%% it. ^id");
+
     CHECK_EQ(Rig("See [[note]]\x01 for", true).Press(Key::Enter, kShift).Markdown(), "See [[note]]  \nfor");
     CHECK_EQ(Rig("- ![[note]] b\x01", true).Press(Key::Enter, kShift).Type("c").Markdown(), "- ![[note]] b  \n  c");
     CHECK_EQ(Rig("![[note]]\x01\n", true).Press(Key::Enter, kShift).Type("a").Markdown(), "![[note]]  \na\n");

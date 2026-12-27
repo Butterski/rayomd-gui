@@ -35,6 +35,20 @@ bool Punctuation(char c);
 
 inline bool AllBlank(std::string_view text) { return std::all_of(text.begin(), text.end(), Blank); }
 
+inline bool Has(std::string_view text, char c) { return text.find(c) != std::string_view::npos; }
+inline bool Has(std::string_view text, std::string_view what) { return text.find(what) != std::string_view::npos; }
+inline bool Begins(std::string_view text, std::string_view with) { return text.substr(0, with.size()) == with; }
+inline bool Ends(std::string_view text, std::string_view with) {
+    return text.size() >= with.size() && text.substr(text.size() - with.size()) == with;
+}
+inline bool OnlyOf(std::string_view text, std::string_view signs) { return text.find_first_not_of(signs) == std::string_view::npos; }
+
+// Where the comment ends that `text` begins with; 0 for none.
+inline size_t CommentEnd(std::string_view text) {
+    const size_t end = Begins(text, "<!--") ? text.find("-->") : std::string_view::npos;
+    return end == std::string_view::npos ? 0 : end + 3;
+}
+
 // What a comparison of texts looks at: spaces and line ends of any number as one space, none at the ends,
 // no ghosts, none behind a formula or picture either: behind a display formula in a sentence the page shows none.
 std::string Plain(std::string_view text);
@@ -180,11 +194,16 @@ inline bool IsNote(std::string_view source) { return source.substr(0, 2) == "[^"
 // Whether what is written so is a picture, which one that is missing shows as words.
 bool IsPicture(std::string_view source);
 
+// Whether what is written so is one thing of the page, not letters.
+inline bool IsThing(std::string_view source) { return IsPicture(source) || IsFormula(source) || IsNote(source); }
+
 // `spans` without tags whose other end is not among them.
 std::vector<doc::InlineSpan> Paired(std::vector<doc::InlineSpan> spans);
 
 // Whether a line below a paragraph may be none of it, though it need not be.
-inline bool EndsText(const std::string& line) { return StartsBlock(line + " ") || line.compare(0, 4, "<!--") == 0 || IsPicture(line) || line.find('|') != std::string::npos; }
+inline bool EndsText(const std::string& line) {
+    return StartsBlock(line + " ") || Begins(line, "<!--") || IsPicture(line) || Has(line, '|');
+}
 
 // What of the Markdown between two texts of a paragraph shows nothing and is no mark of a style or a link, each as it is
 // written: comments, tags that no style has, pictures without words. `anchors`: how many <a> without a target are open. The

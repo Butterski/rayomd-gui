@@ -13,11 +13,14 @@ using namespace pagemarkdown;
 // What sets an empty paragraph behind `between` off from a line right below `p` that is none of it.
 std::string PageEditor::Below(const Paragraph& p, const std::string& between) const {
     const size_t line = LineEnd(p.end);
-    if (p.cell || p.followed || p.style->role == doc::Role::Heading || between[0] != '\n' || !AllBlank(between.substr(between.find_last_of("\n>") + 1)) || line >= editor_.Buffer().Size() || !AllBlank(Copy(p.end, line))) return {};
+    if (p.cell || p.followed || p.style->role == doc::Role::Heading) return {};
+    if (line >= editor_.Buffer().Size() || !AllBlank(Copy(p.end, line))) return {};
+    // Nor is it for an item, or a line of the same paragraph.
+    if (between[0] != '\n' || !AllBlank(between.substr(between.find_last_of("\n>") + 1))) return {};
     return AllBlank(Copy(line + 1, LineEnd(line + 1))) ? std::string() : "\n" + TrimmedEnd(Continuation(p.prefix));
 }
 
-// A paragraph split at the caret, as SplitAt was asked to, and what its two parts are to be.
+// A paragraph split at the caret, as SplitAt was asked to, and what its two halves are to be.
 struct PageEditor::Split {
     const Paragraph& p;
     const std::string& between;
@@ -29,14 +32,15 @@ struct PageEditor::Split {
     std::string marker{};       // of the item that begins with the second
     bool heading = false;
     bool atx = false;           // one behind "#"
-    bool soft = false;          // `between` is a line break, the parts stay one paragraph
+    bool soft = false;          // `between` is a line break, the halves stay one paragraph
     bool own = false;           // the first is on a line below the others of its sentence
     bool block = false;         // what stands there begins a block as it is
 };
 
 // Splits a paragraph at the caret with `between`, styles and links ended before it and taken up again after it;
 // `edits` are made with it. `first` and `last`, Markdown, stand before and behind that, one with the text there.
-void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits, const std::string& first, const std::string& last) {
+void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::vector<Replacement> edits, const std::string& first,
+                         const std::string& last) {
     Split split{p, between, first, last, std::move(edits)};
     split.heading = p.style->role == doc::Role::Heading;
     split.atx = p.prefix.find('#') != std::string::npos;
@@ -48,7 +52,10 @@ void PageEditor::SplitAt(const Paragraph& p, const std::string& between, std::ve
     split.head = Plain(TextOf(p, p.at.at, caret_.at) + Shown(first, p.Place()));
     split.tail = Plain(Shown(last, split.tailPlace) + TextOf(p, caret_.at, p.textEnd));
     if (!StyledAcross(p) && SplitPlainly(split)) return;
-    if (split.heading && !first.empty() && Reading(p, Copy(p.begin, std::clamp(editor_.Caret(), p.begin, p.end)) + first) != split.head) return;   // no brackets set off a reference there
+    if (split.heading && !first.empty()) {
+        const std::string head = Copy(p.begin, std::clamp(editor_.Caret(), p.begin, p.end)) + first;
+        if (Reading(p, head) != split.head) return;   // no brackets set off a reference there
+    }
     if (between == "<br>" || (split.soft && first.empty() && last.empty() && !p.led)) BreakLine(p, between);
     else SplitAnew(split);
 }
@@ -60,8 +67,9 @@ bool PageEditor::StyledAcross(const Paragraph& p) const {
     const doc::CharStyle base = Base(p);
     const auto traits = [&](const doc::Run& run) {
         const doc::CharStyle& look = map_->Of().flow->styles->chars[run.style];
-        return (run.link != kNone ? 1 : 0) | (look.bold != base.bold ? 2 : 0) | (look.italic != base.italic ? 4 : 0) | (look.strike ? 8 : 0) |
-               (look.underline ? 16 : 0) | (look.code ? 32 : 0) | (look.mark ? 64 : 0) | (look.script != 0 ? 128 : 0);
+        const int font = (look.bold != base.bold ? 1 : 0) | (look.italic != base.italic ? 2 : 0) | (look.code ? 4 : 0);
+        const int lines = (look.strike ? 8 : 0) | (look.underline ? 16 : 0) | (look.mark ? 32 : 0) | (look.script != 0 ? 64 : 0);
+        return font | lines | (run.link != kNone ? 128 : 0);
     };
     int left = 0, right = 0;
     for (uint32_t i = paragraph.runBegin; i < paragraph.runEnd; i++) {
@@ -72,7 +80,7 @@ bool PageEditor::StyledAcross(const Paragraph& p) const {
     return (left & right) != 0;
 }
 
-// Whether the last line of `head`, the first part as it is written, reads as something else where it ends now: as the line
+// Whether the last line of `head`, the first half as it is written, reads as something else where it ends now: as the line
 // under a heading, or with its marker as a rule.
 bool PageEditor::LastLineTurns(const Split& split, const std::string& head) {
     const Paragraph& p = split.p;
@@ -86,7 +94,8 @@ bool PageEditor::LastLineTurns(const Split& split, const std::string& head) {
 // Whether `head` begins a block, by itself or with what stands behind it now: with the space of a line break a mark alone
 // would begin an item, and a colon a caption.
 bool PageEditor::BeginsBlock(const Split& split, const std::string& head) const {
-    return StartsBlock(head, split.own) || (split.soft && (NoMark(head) != head || (IsCaption(head + " ") && BesideCode(split.p)))) || (LoneDash(head) && BelowItem(split.p));
+    if (StartsBlock(head, split.own) || (LoneDash(head) && BelowItem(split.p))) return true;
+    return split.soft && (NoMark(head) != head || (IsCaption(head + " ") && BesideCode(split.p)));
 }
 
 // Behind the delimiters at `at` that end styles there.
@@ -102,9 +111,11 @@ size_t PageEditor::BehindEnds(size_t at, size_t end) const {
     }
 }
 
-// How much of `tail`, the second part as it is written, stands before what the page shows of it: there the caret would be in the
+// How much of `tail`, the second half as it is written, stands before what the page shows of it: there the caret would be in the
 // paragraph above.
-size_t PageEditor::HiddenFirst(const Split& split, std::string_view tail) const { return obsidian_ && split.last.empty() ? BehindHidden(tail) : 0; }
+size_t PageEditor::HiddenFirst(const Split& split, std::string_view tail) const {
+    return obsidian_ && split.last.empty() ? BehindHidden(tail) : 0;
+}
 
 // Splits with the text on both sides left as it is written; false when that does not say it.
 bool PageEditor::SplitPlainly(Split& split) {
@@ -123,16 +134,17 @@ bool PageEditor::SplitPlainly(Split& split) {
             const std::string next = Copy(start + 1, LineEnd(start + 1));
             start += 1 + std::min(next.find_first_not_of(" \t", ui::markdown::ParseLinePrefix(next).quoteEnd), next.size());
         }
-        while (p.followed && split.edits.empty() && start >= p.end && start < buffer.Size() && Blank(buffer.At(start))) start++;   // up to the formula
+        if (p.followed && split.edits.empty() && start >= p.end) start = PastBlanks(start);   // up to the formula
         if (!split.first.empty()) stop = from;
         if (!split.last.empty()) start = from;
         const std::string before = Copy(p.begin, stop), behind = Copy(start, p.end);
         const std::string head = OneLine(before) + split.first, tail = split.last + OneLine(behind);
         if (split.heading && split.atx && ClosesHeading(head)) continue;
-        if (split.between == "<br>" && Plain(Shown(head + split.between + tail, p.Place())) != Plain(split.head + " " + split.tail)) continue;
+        const auto both = [&] { return Plain(split.head + " " + split.tail); };
+        if (split.between == "<br>" && Plain(Shown(head + split.between + tail, p.Place())) != both()) continue;
         if (!Balanced(head) || Plain(Shown(head, p.Place())) != split.head || Plain(Shown(tail, split.tailPlace)) != split.tail) continue;
-        if (split.soft && p.item && Reading(p, before + split.between + behind) != Plain(split.head + " " + split.tail)) return false;   // whose lines are one
-        if (!p.cell && PartsTurn(split, before, behind, head, tail)) return false;
+        if (split.soft && p.item && Reading(p, before + split.between + behind) != both()) return false;   // whose lines are one
+        if (!p.cell && HalvesTurn(split, before, behind, head, tail)) return false;
         const std::string text = split.first + split.between + split.last;
         split.edits.insert(split.edits.begin(), {stop, start - stop, text + (tail.empty() ? Below(p, split.between) : std::string())});
         Apply(std::move(split.edits), stop + text.size() + HiddenFirst(split, behind));
@@ -141,12 +153,14 @@ bool PageEditor::SplitPlainly(Split& split) {
     return false;
 }
 
-// Whether one of the parts, `before` and `behind` as they are written, `head` and `tail` on a line each with what stands
+// Whether one of the halves, `before` and `behind` as they are written, `head` and `tail` on a line each with what stands
 // beside them, would be another block than it is to be.
-bool PageEditor::PartsTurn(const Split& split, const std::string& before, const std::string& behind, const std::string& head, const std::string& tail) const {
+bool PageEditor::HalvesTurn(const Split& split, const std::string& before, const std::string& behind, const std::string& head,
+                            const std::string& tail) const {
     const Paragraph& p = split.p;
     if ((!split.block && BeginsBlock(split, head)) || (split.first.empty() && LastLineTurns(split, before))) return true;
-    if (IsRule(split.marker + tail) || (split.soft && StartsBlock(tail, true)) || (LineEnd(p.end) > p.end && NoLastMark(behind) != behind)) return true;
+    if (IsRule(split.marker + tail) || (split.soft && StartsBlock(tail, true))) return true;
+    if (LineEnd(p.end) > p.end && NoLastMark(behind) != behind) return true;
     return split.last.empty() ? (p.led || !head.empty()) && (StartsBlock(tail) || Blocks(p, behind)) : HasDash(behind);
 }
 
@@ -158,7 +172,7 @@ void PageEditor::BreakLine(const Paragraph& p, const std::string& between) {
     Put(anew, behind != std::string::npos ? anew.begin + behind + between.size() : anew.last);
 }
 
-// Splits with both parts written anew.
+// Splits with both halves written anew.
 void PageEditor::SplitAnew(Split& split) {
     const Paragraph& p = split.p;
     std::vector<doc::InlineSpan> front = Spans(p, p.at.at, caret_.at, false), rest = Spans(p, caret_.at, p.textEnd);
@@ -173,9 +187,11 @@ void PageEditor::SplitAnew(Split& split) {
     if (!split.first.empty()) front.push_back(RawSpan(split.first));
     if (!split.last.empty()) rest.insert(rest.begin(), RawSpan(split.last));
     std::string head = Written(front, p);
-    std::string tail = Written(split.tailPlace == doc::InlinePlace::Line ? Begun(rest, p) : rest, p.caption, split.tailPlace, p.led || p.followed);
+    const bool line = split.tailPlace == doc::InlinePlace::Line;
+    std::string tail = Written(line ? Begun(rest, p) : rest, p.caption, split.tailPlace, p.led || p.followed);
     if (!p.cell) {
-        if (tail.find('\n') != std::string::npos && (Blocks(p, tail) || (!split.last.empty() && HasDash(tail)))) tail = Written(OnOneLine(std::move(rest)), p.caption, split.tailPlace);
+        const bool turns = Has(tail, '\n') && (Blocks(p, tail) || (!split.last.empty() && HasDash(tail)));
+        if (turns) tail = Written(OnOneLine(std::move(rest)), p.caption, split.tailPlace);
         if (split.heading && !split.atx) head = AsText(std::move(head), false);
         head = HeadAsText(split, TrimmedEnd(std::move(head)));
         tail = NoCaption(tail.substr(std::min(tail.find_first_not_of(' '), tail.size())), p);
@@ -186,7 +202,7 @@ void PageEditor::SplitAnew(Split& split) {
     const size_t caret = p.begin + head.size() + split.between.size() + split.last.size() + HiddenFirst(split, tail);
     size_t end = p.end;
     if (tail.empty()) {
-        while (p.followed && split.edits.empty() && end < editor_.Buffer().Size() && Blank(editor_.Buffer().At(end))) end++;   // up to the formula
+        if (p.followed && split.edits.empty()) end = PastBlanks(end);   // up to the formula
         tail = Below(p, split.between);
     }
     split.edits.insert(split.edits.begin(), {p.begin, end - p.begin, head + split.between + tail});
@@ -195,7 +211,9 @@ void PageEditor::SplitAnew(Split& split) {
 
 // `head` with what would begin a block, or make another of its last line, as text.
 std::string PageEditor::HeadAsText(const Split& split, std::string head) const {
-    if (!split.atx && !split.block && BeginsBlock(split, head)) head = TrimmedEnd(NoCaption(NoMark(AsText(std::move(head), split.own)) + " ", split.p));
+    if (!split.atx && !split.block && BeginsBlock(split, head)) {
+        head = TrimmedEnd(NoCaption(NoMark(AsText(std::move(head), split.own)) + " ", split.p));
+    }
     if (!LastLineTurns(split, head)) return head;
     const size_t line = head.rfind('\n'), text = line == std::string::npos ? 0 : head.find_first_not_of(" \t>", line + 1);
     const std::string last = head.substr(text), plain = NoMark(AsText(last, true));
@@ -209,7 +227,8 @@ std::string PageEditor::HeadingEnd(const Paragraph& p, std::vector<Replacement>&
     if (p.prefix.find('#') != std::string::npos) {
         // Set off from a line right below, which went for itself under a heading.
         const bool below = line < size && !AllBlank(Copy(line + 1, LineEnd(line + 1)));
-        if (line > p.end || below) edits.push_back({p.end, line - p.end, below ? "\n" + TrimmedEnd(Continuation(p.prefix)) : std::string()});
+        const std::string apart = below ? "\n" + TrimmedEnd(Continuation(p.prefix)) : std::string();
+        if (line > p.end || below) edits.push_back({p.end, line - p.end, apart});
         return p.label;
     }
     if (line >= size) return p.label;
@@ -237,7 +256,9 @@ void PageEditor::LeaveCode(const Paragraph& p, const Paragraph& above) {
     std::vector<Paragraph> lines(1, p);
     Paragraph caption;
     Position previous;
-    if (WholeCode(lines), PreviousParagraph(lines.front().at, previous) && Find(previous, caption) && caption.caption == Caption::Line && caption.begin > line) after = LineEnd(caption.end);
+    (void)WholeCode(lines);
+    const bool found = PreviousParagraph(lines.front().at, previous) && Find(previous, caption);
+    if (found && caption.caption == Caption::Line && caption.begin > line) after = LineEnd(caption.end);
     const std::string container = Continuation(fenced ? fence.substr(0, mark) : std::string());
     const size_t gone = p.begin - above.end;   // the empty line
     const std::string opened = "\n" + TrimmedEnd(container) + "\n" + container;
@@ -250,7 +271,8 @@ void PageEditor::LeaveCode(const Paragraph& p, const Paragraph& above) {
 void PageEditor::EnterInCode(const Paragraph& p) {
     Position previous, next;
     Paragraph above, below;
-    const bool hasAbove = PreviousParagraph(caret_, previous) && Find(previous, above) && above.code && above.end + p.prefix.size() + 1 == p.begin;
+    const bool codeAbove = PreviousParagraph(caret_, previous) && Find(previous, above) && above.code;
+    const bool hasAbove = codeAbove && above.end + p.prefix.size() + 1 == p.begin;
     const bool hasBelow = NextParagraph(caret_, next) && Find(next, below) && below.code && p.end + below.prefix.size() + 1 == below.begin;
     if (p.empty && hasAbove && !hasBelow) {
         LeaveCode(p, above);
@@ -274,14 +296,17 @@ std::vector<ui::TextEditor::Replacement> PageEditor::NumbersBehind(const Paragra
         if (other.list && other.quoteEnd == prefix.quoteEnd && other.indent == prefix.indent) {
             if (!other.ordered || other.number != expected) break;
             const size_t digits = std::to_string(other.number).size();
-            if (Digit(text[other.quoteEnd + other.indent + digits - 1])) numbers.emplace_back(start + other.quoteEnd + other.indent, digits);
+            const size_t at = other.quoteEnd + other.indent;
+            if (Digit(text[at + digits - 1])) numbers.emplace_back(start + at, digits);
             expected++;
             continue;
         }
         if (text.find_first_not_of(" \t", other.quoteEnd) <= prefix.quoteEnd + prefix.indent) break;
     }
     std::vector<Replacement> edits;
-    for (size_t i = 0; i < numbers.size(); i++) edits.push_back({numbers[i].first, numbers[i].second, std::to_string(prefix.number + 2 + i)});
+    for (size_t i = 0; i < numbers.size(); i++) {
+        edits.push_back({numbers[i].first, numbers[i].second, std::to_string(prefix.number + 2 + i)});
+    }
     return edits;
 }
 
@@ -302,7 +327,8 @@ void PageEditor::EnterInItem(const Paragraph& p, const ui::markdown::LinePrefix&
     marker += prefix.bullet;
     marker += ' ';
     if (prefix.task) marker += "[ ] ";
-    marker = above ? (GoesOn(p.lineStart) ? TrimmedEnd(p.prefix.substr(0, prefix.quoteEnd)) + "\n" : std::string()) + marker + "\n" : "\n" + marker;
+    const std::string apart = above && GoesOn(p.lineStart) ? TrimmedEnd(p.prefix.substr(0, prefix.quoteEnd)) + "\n" : std::string();
+    marker = above ? apart + marker + "\n" : "\n" + marker;
     std::vector<Replacement> edits;
     if (prefix.ordered) edits = NumbersBehind(p, prefix);
     if (!above) {
@@ -332,7 +358,8 @@ void PageEditor::EnterInHeading(const Paragraph& p, const std::string& continuat
     }
     if (caret_.at <= FirstAt(caret_)) {
         // Above it.
-        Apply({{p.lineStart, 0, continuation + "\n" + TrimmedEnd(continuation) + "\n"}}, p.begin + 2 * continuation.size() + 2 - (continuation.size() - TrimmedEnd(continuation).size()));
+        const std::string blank = TrimmedEnd(continuation);
+        Apply({{p.lineStart, 0, continuation + "\n" + blank + "\n"}}, p.begin + continuation.size() + blank.size() + 2);
         return;
     }
     // What is behind the caret becomes a paragraph.

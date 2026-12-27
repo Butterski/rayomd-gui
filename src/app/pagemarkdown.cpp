@@ -121,8 +121,9 @@ std::vector<doc::InlineSpan> OneSpan(doc::InlineSpan span) {
 }
 
 bool Alike(const doc::InlineSpan& a, const doc::InlineSpan& b) {
-    return !a.raw && !b.raw && a.bold == b.bold && a.italic == b.italic && a.strike == b.strike && a.underline == b.underline && a.code == b.code &&
-           a.mark == b.mark && a.script == b.script && a.link == b.link;
+    if (a.raw || b.raw || a.link != b.link) return false;
+    const bool lines = a.strike == b.strike && a.underline == b.underline && a.mark == b.mark && a.script == b.script;
+    return lines && a.bold == b.bold && a.italic == b.italic && a.code == b.code;
 }
 
 void EraseEach(std::string& text, std::string_view gone) {
@@ -170,7 +171,8 @@ bool StartsHtml(std::string_view line) {
     size_t end = name;
     while (end < line.size() && ((line[end] | 32) >= 'a' && (line[end] | 32) <= 'z')) end++;
     const std::string_view tag = line.substr(name, end - name);
-    for (const std::string_view inl : {"u", "mark", "sup", "sub", "b", "i", "s", "a", "br", "em", "strong", "del", "ins", "code", "kbd", "span", "img", "small", "q", "var", "samp"}) {
+    for (const std::string_view inl : {"u", "mark", "sup", "sub", "b", "i", "s", "a", "br", "em", "strong", "del", "ins", "code", "kbd",
+                                       "span", "img", "small", "q", "var", "samp"}) {
         if (tag == inl) return false;
     }
     return !tag.empty() || (line.size() > 2 && (line[1] == '!' || line[1] == '?'));
@@ -178,7 +180,7 @@ bool StartsHtml(std::string_view line) {
 
 // Whether a line is the one under a table's head.
 bool RulesTable(std::string_view line) {
-    return line.find('-') != std::string_view::npos && line.find('|') != std::string_view::npos && line.find_first_not_of("|-: \t") == std::string_view::npos;
+    return Has(line, '-') && Has(line, '|') && OnlyOf(line, "|-: \t");
 }
 
 } // namespace
@@ -218,8 +220,8 @@ bool StartsBlock(std::string_view line, bool below) {
     case '=': return below && AllBlank(line.substr(run('=')));
     case '<': {
         // A comment is a block with what is on its line, but may begin a paragraph.
-        if (const size_t close = line.compare(0, 4, "<!--") == 0 ? line.find("-->") : std::string_view::npos; close != std::string_view::npos) {
-            const size_t text = line.find_first_not_of(" \t", close + 3);
+        if (const size_t close = CommentEnd(line); close > 0) {
+            const size_t text = line.find_first_not_of(" \t", close);
             return below || text == std::string_view::npos || StartsBlock(line.substr(text));
         }
         return StartsHtml(line);
@@ -237,12 +239,13 @@ bool StartsBlock(std::string_view line, bool below) {
     if (!Digit(line[0])) return false;
     size_t digits = 0;
     while (digits < line.size() && Digit(line[digits])) digits++;
-    return digits <= 9 && digits < line.size() && (line[digits] == '.' || line[digits] == ')') && ends(digits + 1) && digits + 1 < line.size();
+    const bool mark = digits <= 9 && digits + 1 < line.size() && (line[digits] == '.' || line[digits] == ')');
+    return mark && ends(digits + 1);
 }
 
 std::string AsText(std::string line, bool below) {
-    if (const size_t comment = line.compare(0, 4, "<!--") == 0 ? line.find("-->") : std::string::npos; comment != std::string::npos) {   // it would show
-        const size_t text = std::min(line.find_first_not_of(" \t", comment + 3), line.size());
+    if (const size_t comment = CommentEnd(line); comment > 0) {   // it would show
+        const size_t text = std::min(line.find_first_not_of(" \t", comment), line.size());
         return line.substr(0, text) + AsText(line.substr(text), below);
     }
     if (!StartsBlock(line, below)) return line;
@@ -252,7 +255,8 @@ std::string AsText(std::string line, bool below) {
         // By its colon, as the brackets may be those of a note or a link.
         const std::string_view first = std::string_view(line).substr(0, line.find('\n'));
         const size_t colon = first.find("]:");
-        if (colon != std::string_view::npos && first.find("]:", colon + 2) == std::string_view::npos && first.substr(0, colon).find('`') == std::string_view::npos) mark = colon + 1;
+        const bool one = colon != std::string_view::npos && !Has(first.substr(colon + 2), "]:");
+        if (one && !Has(first.substr(0, colon), '`')) mark = colon + 1;
     }
     return line.replace(mark, 1, Backslashed(line[mark]));
 }
@@ -306,7 +310,8 @@ std::string NoMark(std::string line) {
     size_t mark = std::min(line.find_first_not_of(" \t"), line.size()), end = mark;
     while (end < line.size() && Digit(line[end])) end++;
     const std::string_view marks = end > mark ? ".)" : "-+*#";
-    if (end >= line.size() || marks.find(line[end]) == std::string_view::npos || !AllBlank(std::string_view(line).substr(end + 1))) return line;
+    const bool marked = end < line.size() && Has(marks, line[end]);
+    if (!marked || !AllBlank(std::string_view(line).substr(end + 1))) return line;
     return line.replace(end, 1, Backslashed(line[end]));
 }
 
@@ -329,8 +334,8 @@ size_t BlockNameOf(std::string_view content) {
     content = content.substr(0, content.find_last_not_of(" \t\n") + 1);
     const size_t word = content.find_last_of(" \t\n") + 1;
     if (content.size() < word + 2 || content[word] != '^') return std::string_view::npos;
-    const auto part = [](char c) { return c == '-' || Digit(c) || ((c | 32) >= 'a' && (c | 32) <= 'z'); };
-    return std::all_of(content.begin() + static_cast<std::ptrdiff_t>(word) + 1, content.end(), part) ? word : std::string_view::npos;
+    const auto sign = [](char c) { return c == '-' || Digit(c) || ((c | 32) >= 'a' && (c | 32) <= 'z'); };
+    return std::all_of(content.begin() + static_cast<std::ptrdiff_t>(word) + 1, content.end(), sign) ? word : std::string_view::npos;
 }
 
 std::string NoLastMark(std::string content) {
@@ -407,7 +412,9 @@ std::string Relined(std::string_view content, std::string_view from, const std::
         out += content[at];
         if (content[at] != '\n') continue;
         out += to;
-        for (size_t skip = 0; skip < from.size() && at + 1 < content.size() && (Blank(content[at + 1]) || content[at + 1] == '>'); skip++) at++;
+        // As much of the container's marks as stands there.
+        const auto within = [&] { return at + 1 < content.size() && (Blank(content[at + 1]) || content[at + 1] == '>'); };
+        for (size_t skip = 0; skip < from.size() && within(); skip++) at++;
     }
     return out;
 }
@@ -433,7 +440,7 @@ size_t BehindHidden(std::string_view line) {
 
 std::string DialectMarks(std::string_view line) {
     std::string marks(line.size(), 0);
-    const auto mark = [&](size_t from, size_t to) { std::fill(marks.begin() + static_cast<std::ptrdiff_t>(from), marks.begin() + static_cast<std::ptrdiff_t>(to), 1); };
+    const auto mark = [&](size_t from, size_t to) { std::fill_n(marks.begin() + static_cast<std::ptrdiff_t>(from), to - from, '\1'); };
     for (size_t at = 0; at + 1 < line.size();) {
         const char c = line[at];
         if (c == '`') {
@@ -446,9 +453,12 @@ std::string DialectMarks(std::string_view line) {
             continue;
         }
         const size_t close = line.find(c == '[' ? "]]" : line.substr(at, 2), at + 2);
-        if (close != std::string_view::npos && close > at + 2 && (c != '[' || line.substr(at + 2, close - at - 2).find('[') == std::string_view::npos)) {
+        const bool words = close != std::string_view::npos && close > at + 2;
+        if (words && (c != '[' || !Has(line.substr(at + 2, close - at - 2), '['))) {
             const size_t bar = c == '[' ? line.substr(0, close).find('|', at) : std::string_view::npos;
-            mark(at - (c == '[' && at > 0 && line[at - 1] == '!' ? 1 : 0), c == '%' ? close : bar == std::string_view::npos ? at + 2 : bar + 1);
+            const size_t embeds = c == '[' && at > 0 && line[at - 1] == '!' ? 1 : 0;
+            const size_t opened = bar == std::string_view::npos ? at + 2 : bar + 1;
+            mark(at - embeds, c == '%' ? close : opened);
             mark(close, close + 2);
         }
         at += 2;
@@ -462,7 +472,8 @@ std::string NoCode(std::string text) {
             at += 2;
             continue;
         }
-        const size_t marks = std::min(text.find_first_not_of('`', at), text.size()) - at, end = text.find(text.substr(at, marks), at + marks);
+        const size_t marks = std::min(text.find_first_not_of('`', at), text.size()) - at;
+        const size_t end = text.find(text.substr(at, marks), at + marks);
         if (end == std::string::npos) at += marks;
         else text.erase(at, end + marks - at);
     }
@@ -506,12 +517,16 @@ bool MadePicture(std::string_view content, std::string_view shows) {
         size_t marks = 0;
         while (marks < at && content[at - 1 - marks] == '\\') marks++;
         const size_t end = marks % 2 != 0 ? 0 : TinyPdf::Internal::ParseImageAt(content, at, words, picture);
-        if (end != 0 && content.substr(at + 2, end - at - 2).find("![") != std::string_view::npos && content.substr(at + 2, content.find("](", at) - at - 2).find("![") != std::string_view::npos) return true;   // two in one
+        if (end != 0) {
+            const size_t inner = content.find("![", at + 2), target = content.find("](", at);
+            if (inner < end - 1 && (target == std::string_view::npos || inner + 1 < target)) return true;   // two in one
+        }
         pictures += end != 0;
         next = end != 0 ? end : at + 2;
     }
     if (pictures == 0) return false;
-    for (size_t at = shows.find(doc::kObject); at != std::string_view::npos; at = shows.find(doc::kObject, at + doc::kObjectBytes)) objects++;
+    const std::string_view object(doc::kObject, doc::kObjectBytes);
+    for (size_t at = shows.find(object); at != std::string_view::npos; at = shows.find(object, at + object.size())) objects++;
     return pictures > objects;
 }
 
@@ -521,7 +536,10 @@ bool IsPicture(std::string_view source) {
 }
 
 std::vector<doc::InlineSpan> Paired(std::vector<doc::InlineSpan> spans) {
-    const auto tag = [](const doc::InlineSpan& span) { return span.raw && span.text.size() > 2 && span.text[0] == '<' && span.text[1] != '!' && span.text != "<br>" && span.text.compare(0, 4, "<img") != 0; };
+    const auto tag = [](const doc::InlineSpan& span) {
+        const std::string_view text = span.text;
+        return span.raw && text.size() > 2 && text[0] == '<' && text[1] != '!' && text != "<br>" && text.substr(0, 4) != "<img";
+    };
     std::vector<size_t> open, alone;
     for (size_t i = 0; i < spans.size(); i++) {
         if (!tag(spans[i])) continue;
@@ -536,7 +554,8 @@ std::vector<doc::InlineSpan> Paired(std::vector<doc::InlineSpan> spans) {
 }
 
 std::vector<doc::InlineSpan> Hidden(std::string& gap, int& anchors) {
-    static constexpr std::string_view kStyles[] = {"b", "strong", "i", "em", "s", "del", "strike", "u", "ins", "mark", "sup", "sub", "code", "kbd", "samp", "tt", "br"};
+    static constexpr std::string_view kStyles[] = {"b", "strong", "i", "em", "s", "del", "strike", "u", "ins",
+                                                   "mark", "sup", "sub", "code", "kbd", "samp", "tt", "br"};
     std::vector<doc::InlineSpan> hidden;
     for (size_t at = gap.find_first_of("<!"); at != std::string::npos; at = gap.find_first_of("<!", at)) {
         size_t end = 0;
@@ -552,7 +571,8 @@ std::vector<doc::InlineSpan> Hidden(std::string& gap, int& anchors) {
             const std::string_view tag = std::string_view(gap).substr(name, stop - name);
             const size_t close = gap.find('>', stop);
             const bool ends = name == at + 2;
-            bool kept = !tag.empty() && close != std::string::npos && std::find(std::begin(kStyles), std::end(kStyles), tag) == std::end(kStyles);
+            const bool style = std::find(std::begin(kStyles), std::end(kStyles), tag) != std::end(kStyles);
+            bool kept = !style && !tag.empty() && close != std::string::npos;
             if (kept && tag == "a") {
                 kept = ends ? anchors > 0 : gap.substr(at, close - at).find("href") == std::string::npos;
                 if (kept) anchors += ends ? -1 : 1;

@@ -104,7 +104,8 @@ size_t PageEditor::BehindLetters(std::string_view content, size_t letters, doc::
     for (const TinyPdf::Internal::InlinePiece& piece : pieces) {
         const std::string_view source = std::string_view(line).substr(piece.from, piece.size);
         if (!piece.copied && source.compare(0, 4, "![](") == 0 && place == doc::InlinePlace::Heading) continue;   // which does not show
-        if (!piece.copied && (source[0] == '$' || IsPicture(source) || (source.size() > 2 && source.compare(0, 2, "\\(") == 0) || IsNote(source))) {
+        const bool formula = !piece.copied && (source[0] == '$' || (source.size() > 2 && Begins(source, "\\(")));
+        if (formula || (!piece.copied && (IsPicture(source) || IsNote(source)))) {
             seen += doc::kObjectBytes;   // one thing of the page
             if (seen >= letters) return piece.from + piece.size;
             continue;
@@ -122,8 +123,8 @@ size_t PageEditor::BehindLetters(std::string_view content, size_t letters, doc::
 bool PageEditor::Refers(std::string_view before, std::string_view text, std::string_view after) const {
     if (!map_ || !map_->References()) return false;
     const size_t blank = before.find_last_of(" \t\n");
-    return before.find('@', blank == std::string_view::npos ? 0 : blank) != std::string_view::npos || text.find('@') != std::string_view::npos ||
-           after.substr(0, after.find_first_of(" \t\n")).find('@') != std::string_view::npos;
+    if (Has(before.substr(blank == std::string_view::npos ? 0 : blank), '@') || Has(text, '@')) return true;
+    return Has(after.substr(0, after.find_first_of(" \t\n")), '@');
 }
 
 std::string PageEditor::Escaped(char c) const {
@@ -137,7 +138,8 @@ std::string PageEditor::Escaped(std::string_view text) const {
     std::string out;
     for (const char c : text) {
         if (inCell_ && c == '|') out += "\\|";
-        else if ((inCaption_ == Caption::Fence && c == '"') || (!inCode_ && std::string_view("*_~`[]<>&\\$").find(c) != std::string_view::npos)) out += Escaped(c);
+        else if (inCaption_ == Caption::Fence && c == '"') out += Escaped(c);
+        else if (!inCode_ && Has("*_~`[]<>&\\$", c)) out += Escaped(c);
         else out += c;
     }
     return out;
@@ -147,12 +149,14 @@ bool PageEditor::Holds(Caption caption, std::string_view content) {
     if (caption == Caption::Fence) return content.find_first_of("\"`\n") == std::string_view::npos;
     if (caption == Caption::Line) {   // nor is its name behind a backslash
         const size_t text = content.find_last_not_of('\\');
-        return content.find("\n\n") == std::string_view::npos && (content.size() - (text == std::string_view::npos ? 0 : text + 1)) % 2 == 0;
+        const size_t marks = content.size() - (text == std::string_view::npos ? 0 : text + 1);
+        return marks % 2 == 0 && !Has(content, "\n\n");
     }
     if (caption == Caption::None) return true;
     // Its brackets are closed in it, and its end closes the figure's.
     const std::string words = std::string(content) + "]", shown = NoCode(words);
-    return ClosingBracket(words, 0) == content.size() && ClosingBracket(shown, 0) + 1 == shown.size() && content.find("]:") == std::string_view::npos;
+    const bool closes = ClosingBracket(words, 0) == content.size() && ClosingBracket(shown, 0) + 1 == shown.size();
+    return closes && !Has(content, "]:");
 }
 
 bool PageEditor::ShowsPicture(const doc::InlineSpan& span) {
@@ -165,7 +169,8 @@ bool PageEditor::IsNoteLink(const doc::InlineSpan& span) {
 
 bool PageEditor::IsReference(const doc::InlineSpan& span) {
     if (!span.raw || span.text.size() < 2) return false;
-    return span.text[0] == '@' || (span.text[0] == '[' && span.text[1] != '^' && span.text[1] != '[' && span.text.find('@') != std::string::npos);
+    const bool group = span.text[0] == '[' && span.text[1] != '^' && span.text[1] != '[';
+    return span.text[0] == '@' || (group && Has(span.text, '@'));
 }
 
 // One of the texts that Placed writes, and what is around it, by which its signs are written.
@@ -173,7 +178,7 @@ struct PageEditor::Placing {
     const std::vector<doc::InlineSpan>& spans;
     Caption caption = Caption::None;
     doc::InlinePlace place = doc::InlinePlace::Line;
-    bool part = false;          // of a sentence, in the rest of which a mark could end
+    bool sentence = false;      // of a sentence, in the rest of which a mark could end
     size_t k = 0;               // which of the spans
     bool before = false;        // a reference or a picture is behind
     std::string words{};        // it behind what is written before it from the last "{" on, where a name would begin
@@ -182,18 +187,20 @@ struct PageEditor::Placing {
     std::vector<TinyPdf::Internal::InlinePiece> pieces{};   // it as references are looked for in it
 };
 
-std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpan>& all, Caption caption, doc::InlinePlace place, bool part) const {
+std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpan>& all, Caption caption, doc::InlinePlace place,
+                                                bool sentence) const {
     std::vector<doc::InlineSpan> spans;   // as long as they look alike, for names that lie in two
     for (const doc::InlineSpan& span : all) {
         if (!spans.empty() && Alike(spans.back(), span)) spans.back().text += span.text;
         else spans.push_back(span);
     }
     const doc::ReferenceWriter* const references = map_ ? map_->References() : nullptr;
-    const auto link = std::find_if(spans.rbegin(), spans.rend(), [](const doc::InlineSpan& span) { return IsReference(span) || ShowsPicture(span); });
+    const auto linked = [](const doc::InlineSpan& span) { return IsReference(span) || ShowsPicture(span); };
+    const auto link = std::find_if(spans.rbegin(), spans.rend(), linked);
     const size_t beforeLinks = static_cast<size_t>(spans.rend() - link);   // that many spans, up to the last reference or picture
     std::vector<doc::InlineSpan> out;
     out.reserve(spans.size());
-    Placing one{spans, caption, place, part};
+    Placing one{spans, caption, place, sentence};
     for (size_t k = 0; k < spans.size(); k++) {
         if (spans[k].raw) {
             out.push_back(spans[k]);
@@ -212,7 +219,8 @@ std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpa
         one.pieces.clear();
         if (references && text.find('@') != std::string::npos) {
             std::string read = text;
-            if (part || one.before || caption == Caption::Figure) std::replace(read.begin(), read.end(), '[', '(');   // which are escaped
+            const bool escaped = sentence || one.before || caption == Caption::Figure;
+            if (escaped) std::replace(read.begin(), read.end(), '[', '(');
             references->Write(read, true, &one.pieces);
         }
         // The signs that need more than the writer gives them go in as Markdown, in the style of what is around them, as "\\@"
@@ -242,7 +250,8 @@ std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpa
 // The reference `spans[k]` as it is written between what is beside it, but for what a link's bracket stands before.
 std::string PageEditor::ReferenceAt(const std::vector<doc::InlineSpan>& spans, size_t k, doc::InlinePlace place) {
     const auto edge = [&](size_t i) {
-        return i < spans.size() && !IsReference(spans[i]) && (place == doc::InlinePlace::Heading || spans[i].link == spans[k].link) ? spans[i].text : std::string();
+        const bool there = i < spans.size() && !IsReference(spans[i]);
+        return there && (place == doc::InlinePlace::Heading || spans[i].link == spans[k].link) ? spans[i].text : std::string();
     };
     std::string behind = edge(k + 1);
     for (size_t next = k + 2; next < spans.size() && behind.size() < 64; next++) {
@@ -250,7 +259,8 @@ std::string PageEditor::ReferenceAt(const std::vector<doc::InlineSpan>& spans, s
         if (more.empty()) break;
         behind += more;
     }
-    return ui::markdown::ReferenceBetween(spans[k].text, k == 0 ? std::string() : IsReference(spans[k - 1]) ? spans[k - 1].text : edge(k - 1), behind);
+    const std::string before = k == 0 ? std::string() : IsReference(spans[k - 1]) ? spans[k - 1].text : edge(k - 1);
+    return ui::markdown::ReferenceBetween(spans[k].text, before, behind);
 }
 
 // How the sign at `at` of a text is written where the writer of inline Markdown would not do; empty where it does.
@@ -260,13 +270,14 @@ std::string PageEditor::SignAt(const Placing& one, size_t at) const {
     const bool linked = !one.spans[one.k].link.empty(), figure = one.caption == Caption::Figure, closed = at > 0 && text[at - 1] == ']';
     const char c = text[at];
     if (linked && text.compare(at, 2, "[^") == 0) return "&#91;";   // no note
-    if (one.part && linked && c == '[') return "&#91;";
-    if (one.part && linked && c == ']') return kBracket;
-    if (one.part && std::string_view(obsidian_ ? "[]`*_~$<\\^" : "[]`*_~$<\\").find(c) != std::string_view::npos) return Backslashed(c);
+    if (one.sentence && linked && c == '[') return "&#91;";
+    if (one.sentence && linked && c == ']') return kBracket;
+    if (one.sentence && std::string_view(obsidian_ ? "[]`*_~$<\\^" : "[]`*_~$<\\").find(c) != std::string_view::npos) return Backslashed(c);
     switch (c) {
     case '(': {   // no link's target
         const doc::InlineSpan* const last = at == 0 && one.k > 0 ? &one.spans[one.k - 1] : nullptr;
-        return (one.part && closed) || (last && (IsReference(*last) || (last->raw && last->text.compare(0, 2, "[^") == 0))) ? "&#40;" : "";
+        const bool reference = last && (IsReference(*last) || (last->raw && IsNote(last->text)));
+        return reference || (one.sentence && closed) ? "&#40;" : "";
     }
     case '!':   // nor is the note embedded, for which a backslash is no help
         return at + 1 == text.size() && one.k + 1 < one.spans.size() && IsNoteLink(one.spans[one.k + 1]) ? "&#33;" : "";
@@ -277,11 +288,16 @@ std::string PageEditor::SignAt(const Placing& one, size_t at) const {
     case '"': return one.caption == Caption::Fence ? Backslashed('"') : "";
     case '`': return one.caption == Caption::Fence ? kBacktick : "";
     case '}': {
-        const auto names = [&](size_t end) { return engine::LabelAt(std::string_view(one.words).substr(0, one.start + end), one.brace).end == one.start + end; };
+        const auto names = [&](size_t end) {
+            const std::string_view words = std::string_view(one.words).substr(0, one.start + end);
+            return engine::LabelAt(words, one.brace).end == words.size();
+        };
         return names(at + 1) || (at > 0 && text[at - 1] == '}' && names(at)) ? std::string(kBrace) : std::string();
     }
     case '@': {
-        const auto taken = [&](const engine::InlinePiece& piece) { return !piece.copied && piece.from <= at && at < size_t(piece.from) + piece.size; };
+        const auto taken = [&](const engine::InlinePiece& piece) {
+            return !piece.copied && piece.from <= at && at < size_t(piece.from) + piece.size;
+        };
         if (std::none_of(one.pieces.begin(), one.pieces.end(), taken)) return {};
         return std::string(one.place == doc::InlinePlace::Heading ? kHeadingSign : kSign);
     }
@@ -323,7 +339,8 @@ doc::CharStyle PageEditor::Base(const Paragraph& p) const {
 // How a piece of the page that is one thing is written; empty for text copied.
 std::string PageEditor::PieceSource(const Paragraph& p, const doc::Piece& piece) const {
     size_t begin = 0, end = 0;
-    return !piece.copied && map_->SourceRange({p.at.part, p.at.paragraph, piece.begin}, piece.end, begin, end) ? Copy(begin, end) : std::string();
+    if (piece.copied || !map_->SourceRange({p.at.part, p.at.paragraph, piece.begin}, piece.end, begin, end)) return {};
+    return Copy(begin, end);
 }
 
 // Where a paragraph ends with the marks that end a heading's line, or the line under it.
@@ -344,8 +361,9 @@ std::string PageEditor::TextOf(const Paragraph& p, uint32_t from, uint32_t to) c
         const doc::Piece& piece = chunk.pieces[i];
         const uint32_t begin = std::max(piece.begin, from), end = std::min(piece.end, to);
         if (begin >= end) continue;
-        const bool same = i > paragraph.pieceBegin && !piece.copied && !chunk.pieces[i - 1].copied && chunk.pieces[i - 1].source == piece.source;
-        if (const std::string source = PieceSource(p, piece); IsPicture(source) || IsFormula(source) || IsNote(source)) out.append(doc::kObject, same ? 0 : doc::kObjectBytes);
+        const doc::Piece* const last = i > paragraph.pieceBegin ? &chunk.pieces[i - 1] : nullptr;
+        const bool same = last && !piece.copied && !last->copied && last->source == piece.source;
+        if (IsThing(PieceSource(p, piece))) out.append(doc::kObject, same ? 0 : doc::kObjectBytes);
         else out += chunk.Text(begin, end);
     }
     return out;
@@ -355,11 +373,14 @@ std::string PageEditor::TextOf(const Paragraph& p, uint32_t from, uint32_t to) c
 // be a caption; or a line in it would.
 bool PageEditor::Blocks(const Paragraph& p, std::string_view text) const {
     if (text.empty()) return false;
-    if ((!p.led && StartsBlock(p.followed ? std::string(text) + Copy(p.end, LineEnd(p.end)) : std::string(text))) || (IsCaption(text) && BesideCode(p)) || NamesCaption(text)) return true;
+    const auto first = [&] { return p.followed ? std::string(text) + Copy(p.end, LineEnd(p.end)) : std::string(text); };
+    if (!p.led && StartsBlock(first())) return true;
+    if ((IsCaption(text) && BesideCode(p)) || NamesCaption(text)) return true;
     const std::string container = text.find('\n') != std::string_view::npos ? Continuation(p.prefix) : std::string();
     for (size_t at = text.find('\n'); at != std::string_view::npos; at = text.find('\n', at + 1)) {
         std::string_view line = text.substr(at + 1, text.find('\n', at + 1) - at - 1);
-        line.remove_prefix(static_cast<size_t>(std::mismatch(line.begin(), line.end(), container.begin(), container.end()).first - line.begin()));
+        const auto own = std::mismatch(line.begin(), line.end(), container.begin(), container.end()).first;
+        line.remove_prefix(static_cast<size_t>(own - line.begin()));
         if (StartsBlock(line, true)) return true;
     }
     return false;
@@ -429,7 +450,8 @@ void PageEditor::FindNote(const Paragraph& p, uint32_t k, const std::string& gap
     if (const size_t mark = gap.rfind("[["); mark != std::string::npos && gap.find("]]", mark) == std::string::npos) {
         const bool embeds = mark > 0 && gap[mark - 1] == '!' && (mark == 1 || gap[mark - 2] != '\\');
         const std::string rest = Copy(begin, LineEnd(begin));
-        if (const size_t close = rest.find("]]"); close != std::string::npos) gaps.notes.push_back({begin - gap.size() + mark - (embeds ? 1 : 0), begin + close + 2, piece.begin, piece.end});
+        const size_t close = rest.find("]]"), opens = begin - gap.size() + mark - (embeds ? 1 : 0);
+        if (close != std::string::npos) gaps.notes.push_back({opens, begin + close + 2, piece.begin, piece.end});
     }
     Gaps::Note& note = gaps.notes.back();
     if (begin >= note.end) return;
@@ -444,7 +466,11 @@ void PageEditor::HideDialect(std::string& gap, bool last, std::vector<doc::Inlin
         hidden.push_back(RawSpan(gap.substr(mark, until - mark)));
         gap.erase(mark, until - mark);
     };
-    for (size_t mark = gap.find("%%"), close; mark != std::string::npos && (close = gap.find("%%", mark + 2)) != std::string::npos; mark = gap.find("%%", mark)) keep(mark, close + 2);
+    for (size_t mark = gap.find("%%"); mark != std::string::npos; mark = gap.find("%%", mark)) {
+        const size_t close = gap.find("%%", mark + 2);
+        if (close == std::string::npos) break;
+        keep(mark, close + 2);
+    }
     if (const size_t name = gap.rfind(" ^"); last && name != std::string::npos) keep(name, gap.size());
 }
 
@@ -454,7 +480,8 @@ std::string_view PageEditor::TargetOf(const doc::Chunk& chunk, const doc::Run& r
     if (run.link == kNone) return {};
     const doc::Link& link = chunk.links[run.link];
     const std::string_view target = chunk.Text(link.begin, link.end);
-    return target.substr(0, 1) != "#" && target.find(chunk.Text(run.begin, run.end)) == std::string_view::npos ? target : std::string_view();
+    const bool itself = Begins(target, "#") || Has(target, chunk.Text(run.begin, run.end));
+    return itself ? std::string_view() : target;
 }
 
 // Whether nothing but blanks are written between `end` and piece `k` of a paragraph: behind a display formula the page leaves
@@ -462,7 +489,8 @@ std::string_view PageEditor::TargetOf(const doc::Chunk& chunk, const doc::Run& r
 bool PageEditor::BlanksUpTo(const Paragraph& p, uint32_t k, size_t end) const {
     const doc::Piece& piece = map_->ChunkOf(p.at).pieces[k];
     size_t next = 0, nextEnd = 0;
-    return map_->SourceRange({p.at.part, p.at.paragraph, piece.begin}, piece.end, next, nextEnd) && next > end && AllBlank(Copy(end, next));
+    if (!map_->SourceRange({p.at.part, p.at.paragraph, piece.begin}, piece.end, next, nextEnd)) return false;
+    return next > end && AllBlank(Copy(end, next));
 }
 
 // The text [from, to) of a paragraph in spans of one style, what is no text as it is written; `behind`: with what stands
@@ -493,10 +521,14 @@ std::vector<doc::InlineSpan> PageEditor::Spans(const Paragraph& p, uint32_t from
             size_t begin = 0, end = 0;
             const bool known = map_->SourceRange({p.at.part, p.at.paragraph, a}, b, begin, end);
             doc::InlineSpan whole = RawSpan(known && !piece.copied ? Copy(begin, end) : std::string());
-            if (whole.text.size() > 1 && (IsPicture(whole.text) || IsFormula(whole.text) || IsNote(whole.text) || (map_->References() && IsReference(whole)))) {
-                const bool picture = IsPicture(whole.text) && whole.text[0] != '[' && whole.text[1] != 'a';   // without the link it may be in
+            if (whole.text.size() > 1 && (IsThing(whole.text) || (map_->References() && IsReference(whole)))) {
+                // A picture that is written without the link it may be in.
+                const bool picture = IsPicture(whole.text) && whole.text[0] != '[' && whole.text[1] != 'a';
                 if (picture || IsReference(whole)) whole.link = gaps.links[of];
-                if (picture && !marks && whole.link.empty() && run.link != kNone) whole.link = chunk.Text(chunk.links[run.link].begin, chunk.links[run.link].end);
+                if (picture && !marks && whole.link.empty() && run.link != kNone) {
+                    const doc::Link& link = chunk.links[run.link];
+                    whole.link = chunk.Text(link.begin, link.end);
+                }
                 if (begin != thing) spans.push_back(std::move(whole));
                 thing = begin;
                 continue;
@@ -504,7 +536,8 @@ std::vector<doc::InlineSpan> PageEditor::Spans(const Paragraph& p, uint32_t from
             if (run.kind != doc::Run::Kind::Text || whole.text.find('\n') != std::string::npos) {
                 if (!known) whole.text = " ";
                 else if (piece.copied) whole.text = Copy(begin, end);
-                if (known && run.object != kNone && b == run.end && b < to && k + 1 < paragraph.pieceEnd && BlanksUpTo(p, k + 1, end)) whole.text += ' ';
+                const bool ends = known && run.object != kNone && b == run.end && b < to && k + 1 < paragraph.pieceEnd;
+                if (ends && BlanksUpTo(p, k + 1, end)) whole.text += ' ';
                 spans.push_back(std::move(whole));
                 continue;
             }
@@ -536,12 +569,15 @@ doc::InlineSpan PageEditor::LookOf(const doc::Run& run, const doc::CharStyle& ba
     return like;
 }
 
-std::string PageEditor::Written(const std::vector<doc::InlineSpan>& spans, Caption caption, doc::InlinePlace place, bool part) const {
+std::string PageEditor::Written(const std::vector<doc::InlineSpan>& spans, Caption caption, doc::InlinePlace place, bool sentence) const {
     const auto thing = [](const doc::InlineSpan& span) { return ShowsPicture(span) || IsNoteLink(span); };
-    const bool placed = map_->References() || part || std::any_of(spans.begin(), spans.end(), thing);
-    std::string text = placed ? doc::InlineMarkdown(Placed(spans, caption, place, part), place, obsidian_) : doc::InlineMarkdown(spans, place, obsidian_);
+    const bool placed = map_->References() || sentence || std::any_of(spans.begin(), spans.end(), thing);
+    std::string text;
+    if (placed) text = doc::InlineMarkdown(Placed(spans, caption, place, sentence), place, obsidian_);
+    else text = doc::InlineMarkdown(spans, place, obsidian_);
     if (place == doc::InlinePlace::Line && caption == Caption::None) text = NoInnerMarks(std::move(text));
-    if (place == doc::InlinePlace::Heading && ClosesHeading(text)) text.insert(text.find_last_of('#'), 1, '\\');   // no marks of its line's end
+    const bool closes = place == doc::InlinePlace::Heading && ClosesHeading(text);   // by marks of its line's end
+    if (closes) text.insert(text.find_last_of('#'), 1, '\\');
     return text;
 }
 
@@ -577,7 +613,9 @@ std::string PageEditor::Shown(const std::vector<doc::InlineSpan>& spans, doc::In
 std::vector<doc::InlineSpan> PageEditor::Begun(std::vector<doc::InlineSpan> spans, const Paragraph& p) {
     if (p.cell || p.caption != Caption::None) return spans;
     const auto comment = [](const doc::InlineSpan& span) { return span.raw && span.text.compare(0, 4, "<!--") == 0; };
-    const auto end = [](const doc::InlineSpan& span) { return AllBlank(span.text) || (span.raw && (span.text == "<br>" || AllBlank(OneLine(span.text)))); };   // of a line
+    const auto end = [](const doc::InlineSpan& span) {   // of a line
+        return AllBlank(span.text) || (span.raw && (span.text == "<br>" || AllBlank(OneLine(span.text))));
+    };
     const auto shown = std::find_if(spans.begin(), spans.end(), [&](const doc::InlineSpan& span) { return !comment(span) && !end(span); });
     spans.erase(std::remove_if(spans.begin(), shown, end), shown);
     return spans;
@@ -593,17 +631,21 @@ bool PageEditor::Seam(const Paragraph& p, uint32_t at, bool before) const {
     const auto holds = [at](const auto& stretch) { return stretch.begin < at && at < stretch.end; };
     const auto run = std::find_if(chunk.runs.begin() + paragraph.runBegin, chunk.runs.begin() + paragraph.runEnd, holds);
     const auto piece = std::find_if(chunk.pieces.begin() + paragraph.pieceBegin, chunk.pieces.begin() + paragraph.pieceEnd, holds);
-    if (run == chunk.runs.begin() + paragraph.runEnd || piece == chunk.pieces.begin() + paragraph.pieceEnd || !piece->copied || run->link != kNone) return false;
+    const bool within = run != chunk.runs.begin() + paragraph.runEnd && piece != chunk.pieces.begin() + paragraph.pieceEnd;
+    if (!within || !piece->copied || run->link != kNone) return false;
     const std::vector<doc::CharStyle>& styles = map_->Of().flow->styles->chars;
     const doc::CharStyle &look = styles[run->style], base = Base(p);
-    return look.bold == base.bold && look.italic == base.italic && !look.strike && !look.underline && !look.code && !look.mark && look.script == 0;
+    const bool lines = look.strike || look.underline || look.mark || look.script != 0;
+    return !lines && !look.code && look.bold == base.bold && look.italic == base.italic;
 }
 
 // Whether the rest of the sentence a paragraph is a piece of shows around `content` as it did: it is read as one.
 bool PageEditor::InSentence(const Paragraph& p, const std::string& content) const {
     std::string lead, rest;
     Beside(p, lead, rest);
-    const auto shown = [&](const std::string& before, std::string_view piece, const std::string& after) { return Letters(Shown(before + OneLine(piece) + after, p.Place())); };
+    const auto shown = [&](const std::string& before, std::string_view piece, const std::string& after) {
+        return Letters(Shown(before + OneLine(piece) + after, p.Place()));
+    };
     const std::string had = Copy(p.begin, p.end), was = shown({}, had, {});
     std::string sentence = shown(lead, had, rest);
     const size_t at = shown(lead, {}, {}).size();
@@ -612,7 +654,7 @@ bool PageEditor::InSentence(const Paragraph& p, const std::string& content) cons
 }
 
 // Whether a line of a paragraph's content is empty, or has nothing but a picture, which would be a paragraph of its own.
-bool PageEditor::Parts(std::string_view content) {
+bool PageEditor::FallsApart(std::string_view content) {
     if (content.find('\n') == std::string_view::npos) return false;
     for (size_t at = 0; at <= content.size();) {
         const size_t end = std::min(content.find('\n', at), content.size());
@@ -633,23 +675,30 @@ bool PageEditor::Parts(std::string_view content) {
 }
 
 // What stands before an item's text on its line, but for the quotes and blanks before that.
-std::string PageEditor::Marker(const Paragraph& p) { return p.prefix.substr(std::min(p.prefix.find_first_not_of(" \t>"), p.prefix.size())); }
+std::string PageEditor::Marker(const Paragraph& p) { return std::string(SkipQuotes(p.prefix)); }
 
 // Whether `content` as a paragraph's says `wanted`, and stays that paragraph's.
 bool PageEditor::Says(const Paragraph& p, const std::string& content, const std::string& wanted) const {
     if (Reading(p, content) != wanted || !Holds(p.caption, content)) return false;
-    if (Linked(p) ? content.find("](") != std::string::npos : MadePicture(content, wanted) && !MadePicture(Copy(p.begin, p.end), TextOf(p, p.at.at, p.textEnd))) return false;
-    if (p.cell && Ambiguous(content) && !Ambiguous(Copy(p.begin, p.end))) return false;
+    const std::string had = Copy(p.begin, p.end);
+    const auto pictures = [&] { return MadePicture(content, wanted) && !MadePicture(had, TextOf(p, p.at.at, p.textEnd)); };
+    if (Linked(p) ? Has(content, "](") : pictures()) return false;
+    if (p.cell && Ambiguous(content) && !Ambiguous(had)) return false;
     if (p.cell || p.caption != Caption::None) return true;
     if ((p.led || p.followed) && !InSentence(p, content)) return false;
-    if (p.style->role == doc::Role::Heading) return p.prefix.find('#') == std::string::npos ? !StartsBlock(content) && NameOf(content) == std::string::npos : !ClosesHeading(content) && NameOf(content) == std::string::npos;
+    if (p.style->role == doc::Role::Heading) {
+        const bool atx = p.prefix.find('#') != std::string::npos;
+        return NameOf(content) == std::string::npos && !(atx ? ClosesHeading(content) : StartsBlock(content));
+    }
     if (wanted.empty()) return true;   // a comment may be left
-    if (content.compare(std::min(content.find_first_not_of(' '), content.size()), 4, "<!--") == 0 && content.find('\n') != std::string::npos && Copy(p.begin, std::min(p.begin + 4, p.end)) != "<!--") return false;   // which has its line for itself
+    const bool lines = content.find('\n') != std::string::npos;
+    // A comment has its line for itself.
+    const bool comment = lines && content.compare(std::min(content.find_first_not_of(' '), content.size()), 4, "<!--") == 0;
+    if (comment && !Begins(had, "<!--")) return false;
     if (p.item && IsRule(Marker(p) + content)) return false;
     if ((LoneDash(content) && BelowItem(p)) || ((p.followed || LineEnd(p.end) > p.end) && NoLastMark(content) != content)) return false;
-    if (Parts(content) && !Parts(Copy(p.begin, p.end))) return false;
-    const std::string had = Copy(p.begin, p.end);
-    return !Blocks(p, content) || (StartsBlock(had) && had[0] == content[0] && content.find('\n') == std::string::npos) || (IsCaption(had) && IsCaption(content));
+    if (FallsApart(content) && !FallsApart(had)) return false;
+    return !Blocks(p, content) || (StartsBlock(had) && had[0] == content[0] && !lines) || (IsCaption(had) && IsCaption(content));
 }
 
 // A paragraph with `with` in place of [from, to) of its text, written anew around it as little as says it, so that the rest
@@ -659,66 +708,106 @@ bool PageEditor::Rewritten(const Paragraph& p, uint32_t from, uint32_t to, const
     from = std::max(from, start);
     to = std::max(to, from);
     // The marks of styles that do not show stay, or go where nothing else says it.
-    if (p.style->role == doc::Role::Heading || IsTitle(p)) return Rewritten(p, from, to, with, true, out) || Rewritten(p, from, to, with, false, out);
+    const bool kept = p.style->role == doc::Role::Heading || IsTitle(p);
+    if (kept && Rewritten(p, from, to, with, true, out)) return true;
     return Rewritten(p, from, to, with, false, out);
 }
 
-// The same with the marks of styles that do not show as they are written (`marks`), or without them.
-bool PageEditor::Rewritten(const Paragraph& p, uint32_t from, uint32_t to, const std::vector<doc::InlineSpan>& with, bool marks, Rewrite& out) const {
-    const uint32_t start = p.empty ? p.textEnd : p.at.at;
-    const std::string before = TextOf(p, start, from), put = Shown(with, p.Place()), wanted = Plain(before + put + TextOf(p, to, p.textEnd));
+// A paragraph written anew: what goes, what comes, and the stretch [left, right) of its text around that which is written.
+struct PageEditor::Renewal {
+    const Paragraph& p;
+    uint32_t from = 0, to = 0;
+    const std::vector<doc::InlineSpan>& with;
+    bool marks = false;         // those of styles that do not show as they are written
+    uint32_t start = 0;         // of its text
+    std::string before{}, put{}, wanted{};   // what is to show up to `from`, for `with`, and in all
+    uint32_t left = 0, right = 0;
+    bool line = false;          // on one line
+};
+
+// The same with the marks of styles that do not show as they are written (`marks`), or without them: with a word more on each
+// side in each turn, then all of the paragraph, then that on one line.
+bool PageEditor::Rewritten(const Paragraph& p, uint32_t from, uint32_t to, const std::vector<doc::InlineSpan>& with, bool marks,
+                           Rewrite& out) const {
+    Renewal anew{p, from, to, with, marks, p.empty ? p.textEnd : p.at.at};
+    anew.before = TextOf(p, anew.start, from);
+    anew.put = Shown(with, p.Place());
+    anew.wanted = Plain(anew.before + anew.put + TextOf(p, to, p.textEnd));
+    anew.left = from;
+    anew.right = to;
+    for (int turn = 0; !anew.line; turn++) {
+        anew.line = turn > 0 && anew.left == anew.start && anew.right == p.textEnd;
+        if (turn < 3) {
+            anew.left -= anew.left > anew.start ? 1 : 0;
+            anew.right += anew.right < p.textEnd ? 1 : 0;
+            while (anew.left > anew.start && !Seam(p, anew.left, true)) anew.left--;
+            while (anew.right < p.textEnd && !Seam(p, anew.right, false)) anew.right++;
+        } else {
+            anew.left = anew.start;
+            anew.right = p.textEnd;
+        }
+        if (WriteStretch(anew, out)) return KeepsComments(p, from, to, out);
+    }
+    // What the page has is not all known here, as a link by a reference: it is written as well as it can be.
+    if (marks || !Holds(p.caption, out.text) || !KeepsComments(p, from, to, out)) return false;
+    return Reading(p, Copy(p.begin, p.end)) != Plain(TextOf(p, anew.start, p.textEnd));
+}
+
+// Writes the stretch as it stands, or with each sign as text that the rest of the paragraph may read otherwise; false when neither
+// says what is wanted.
+bool PageEditor::WriteStretch(const Renewal& anew, Rewrite& out) const {
+    const Paragraph& p = anew.p;
     const auto source = [&](uint32_t at) {
         size_t begin = 0, end = 0;
         map_->SourceRange({p.at.part, p.at.paragraph, at}, at + 1, begin, end);
         return begin;
     };
-    uint32_t left = from, right = to;
-    bool whole = false, line = false;   // all of it, and on one line
-    for (int turn = 0; !line; turn++) {
-        line = whole;
-        if (turn < 3) {
-            // A word further on each side.
-            left -= left > start ? 1 : 0;
-            right += right < p.textEnd ? 1 : 0;
-            while (left > start && !Seam(p, left, true)) left--;
-            while (right < p.textEnd && !Seam(p, right, false)) right++;
-        } else {
-            left = start;
-            right = p.textEnd;
+    out.begin = anew.left == anew.start ? p.begin : source(anew.left);
+    out.end = anew.right == p.textEnd ? p.end : source(anew.right);
+    const std::vector<doc::InlineSpan> spans = StretchSpans(anew);
+    const std::string head = Copy(p.begin, out.begin), tail = Copy(out.end, p.end);
+    const bool begins = out.begin == p.begin && !p.cell && p.caption == Caption::None && !Has(p.prefix, '#');
+    const bool thing = anew.to == p.textEnd && !anew.with.empty() && anew.with.back().raw &&
+                       (IsPicture(anew.with.back().text) || IsFormula(anew.with.back().text));
+    for (const bool sentence : {false, true}) {
+        out.text = Written(spans, p.caption, p.Place(), sentence || p.led || p.followed);
+        if (begins) {
+            const std::string text = ContentAsText(p, head + out.text + tail);
+            if (Ends(text, tail)) out.text = text.substr(0, text.size() - tail.size());
         }
-        whole = left == start && right == p.textEnd;
-        out.begin = left == start ? p.begin : source(left);
-        out.end = right == p.textEnd ? p.end : source(right);
-        std::vector<doc::InlineSpan> spans = Spans(p, left, from, false, marks), after = Spans(p, to, right, true, marks);
-        // Comments that begin the paragraph stay in front.
-        const auto first = std::find_if(after.begin(), after.end(), [&](const doc::InlineSpan& span) { return from != start || to != from || !span.raw || span.text.compare(0, 4, "<!--") != 0; });
-        spans.insert(spans.end(), after.begin(), first);
-        spans.insert(spans.end(), with.begin(), with.end());
-        spans.insert(spans.end(), first, after.end());
-        if (line) spans = OnOneLine(std::move(spans));
-        const std::vector<doc::InlineSpan> begun = left == start ? Begun(spans, p) : spans;
-        const std::string head = Copy(p.begin, out.begin), tail = Copy(out.end, p.end);
-        for (const bool part : {false, true}) {
-            out.text = Written(begun, p.caption, p.Place(), part || p.led || p.followed);
-            const std::string content = head + out.text + tail;
-            // What would begin a block is text.
-            if (out.begin == p.begin && !p.cell && p.caption == Caption::None && p.prefix.find('#') == std::string::npos) {
-                std::string text = NoCaption(AsText(content, false), p);
-                if (p.item && IsRule(Marker(p) + text)) text.insert(0, 1, '\\');
-                if ((LoneDash(text) && BelowItem(p)) || p.followed || LineEnd(p.end) > p.end) text = NoLastMark(std::move(text));
-                if (text.size() >= tail.size() && text.compare(text.size() - tail.size(), tail.size(), tail) == 0) out.text = text.substr(0, text.size() - tail.size());
-            }
-            // From the paragraph's begin, as the stretch may lie within bold text.
-            const std::string all = head + out.text + tail;
-            out.first = before.empty() ? out.begin : p.begin + Behind(before, all, p);
-            const bool thing = to == p.textEnd && !with.empty() && with.back().raw && (IsPicture(with.back().text) || IsFormula(with.back().text));
-            out.last = put.empty() ? out.first : thing ? p.begin + all.size() : p.begin + Behind(before + put, all, p);
-            if (Says(p, all, wanted)) return KeepsComments(p, from, to, out);
-        }
+        // From the paragraph's begin, as the stretch may lie within bold text.
+        const std::string all = head + out.text + tail;
+        out.first = anew.before.empty() ? out.begin : p.begin + Behind(anew.before, all, p);
+        if (anew.put.empty()) out.last = out.first;
+        else out.last = p.begin + (thing ? all.size() : Behind(anew.before + anew.put, all, p));
+        if (Says(p, all, anew.wanted)) return true;
     }
-    // What the page has is not all known here, as a link by a reference: it is written as well as it can be.
-    const std::string had = Copy(p.begin, p.end);
-    return !marks && Holds(p.caption, out.text) && KeepsComments(p, from, to, out) && Reading(p, had) != Plain(TextOf(p, start, p.textEnd));
+    return false;
+}
+
+// What is written in the stretch: what stays of it around what comes.
+std::vector<doc::InlineSpan> PageEditor::StretchSpans(const Renewal& anew) const {
+    const Paragraph& p = anew.p;
+    std::vector<doc::InlineSpan> spans = Spans(p, anew.left, anew.from, false, anew.marks);
+    const std::vector<doc::InlineSpan> after = Spans(p, anew.to, anew.right, true, anew.marks);
+    // Comments that begin the paragraph stay in front.
+    const bool front = anew.from == anew.start && anew.to == anew.from;
+    const auto other = [&](const doc::InlineSpan& span) { return !front || !span.raw || !Begins(span.text, "<!--"); };
+    const auto first = std::find_if(after.begin(), after.end(), other);
+    spans.insert(spans.end(), after.begin(), first);
+    spans.insert(spans.end(), anew.with.begin(), anew.with.end());
+    spans.insert(spans.end(), first, after.end());
+    if (anew.line) spans = OnOneLine(std::move(spans));
+    if (anew.left == anew.start) spans = Begun(std::move(spans), p);
+    return spans;
+}
+
+// A paragraph's content with what would begin a block as text.
+std::string PageEditor::ContentAsText(const Paragraph& p, const std::string& content) const {
+    std::string text = NoCaption(AsText(content, false), p);
+    if (p.item && IsRule(Marker(p) + text)) text.insert(0, 1, '\\');
+    if ((LoneDash(text) && BelowItem(p)) || p.followed || LineEnd(p.end) > p.end) text = NoLastMark(std::move(text));
+    return text;
 }
 
 // Whether the comments outside of [from, to) are still there: where the page has something else than what is read here they
@@ -732,7 +821,9 @@ bool PageEditor::KeepsComments(const Paragraph& p, uint32_t from, uint32_t to, c
     for (size_t at = had.find("<!--"); at != std::string::npos; at = had.find("<!--", at + 1)) {
         const size_t end = had.find("-->", at);
         if (end == std::string::npos) break;
-        const bool goes = out.begin + at >= map_->SourceOf({p.at.part, p.at.paragraph, from}) && out.begin + at < map_->SourceOf({p.at.part, p.at.paragraph, to});
+        const size_t place = out.begin + at;
+        const auto source = [&](uint32_t of) { return map_->SourceOf({p.at.part, p.at.paragraph, of}); };
+        const bool goes = place >= source(from) && place < source(to);
         if (!goes && out.text.find(had.substr(at, end - at)) == std::string::npos) return false;
     }
     return true;

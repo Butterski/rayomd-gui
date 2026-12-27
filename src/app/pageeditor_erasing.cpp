@@ -15,7 +15,8 @@ bool PageEditor::ContentIn(const Paragraph& p, doc::InlinePlace place, bool item
     const bool heading = place == doc::InlinePlace::Heading;
     const std::string wanted = Plain(TextOf(p, p.at.at, p.textEnd)), had = heading ? OneLine(Copy(p.begin, p.end)) : Copy(p.begin, p.end);
     const auto says = [&](const std::string& text) {
-        return Plain(Shown(item ? OneLine(text) : AsRead(text), place)) == wanted && !(heading && (ClosesHeading(text) || NameOf(text) != std::string::npos));
+        if (heading && (ClosesHeading(text) || NameOf(text) != std::string::npos)) return false;
+        return Plain(Shown(item ? OneLine(text) : AsRead(text), place)) == wanted;
     };
     content = had;
     if ((p.Place() != place || (item != p.item && content.find('\n') != std::string::npos)) && !says(content)) {
@@ -81,7 +82,8 @@ void PageEditor::NoItem(const Paragraph& p, const ui::markdown::LinePrefix& pref
     const std::string content = Copy(p.begin, std::min(p.end, LineEnd(p.begin)));
     const bool heading = p.prefix.find('#') != std::string::npos;
     if (heading) edits[0].len = p.lineStart + p.prefix.find('#') - from;   // it stays one
-    if (std::string text = NoCaption(NoMark(AsText(content, false)), p); text != content && !heading && !p.whole) edits.push_back({p.begin, content.size(), std::move(text)});
+    std::string text = NoCaption(NoMark(AsText(content, false)), p);
+    if (text != content && !heading && !p.whole) edits.push_back({p.begin, content.size(), std::move(text)});
     // Its other lines lose their indentation.
     const size_t width = edits[0].len, end = std::max(p.end, EndOf(p));   // with the line under a heading
     for (size_t line = LineEnd(p.begin); line < end; line = LineEnd(line + 1)) {
@@ -189,7 +191,8 @@ bool PageEditor::JoinPast(const Paragraph& first, const Paragraph& second) {
             const std::string text = Copy(start, stop);
             const std::string_view content = std::string_view(text).substr(ui::markdown::ParseLinePrefix(text).quoteEnd);
             if (AllBlank(content) || content.find_first_not_of("=- \t") == std::string_view::npos) continue;
-            if (content.compare(0, 10, "\\pagebreak") == 0 || content.compare(0, 8, "\\newpage") == 0) Apply({{start, stop - start, ""}}, second.begin - (stop - start));
+            const bool breaks = Begins(content, "\\pagebreak") || Begins(content, "\\newpage");
+            if (breaks) Apply({{start, stop - start, ""}}, second.begin - (stop - start));
             else MoveTo(first.End(), false);
             return true;
         }
@@ -216,7 +219,8 @@ void PageEditor::Join(const Paragraph& first, const Paragraph& second) {
         return;
     }
     if (!Joinable(first, second)) {
-        const bool nothing = second.empty && !second.led && !second.cell && !second.code && second.caption == Caption::None && AllBlank(Copy(second.begin, second.end));
+        const bool text = !second.cell && !second.code && !second.led && second.caption == Caption::None;
+        const bool nothing = text && second.empty && AllBlank(Copy(second.begin, second.end));
         if (!nothing) {
             MoveTo(first.End(), false);
             return;
@@ -236,12 +240,14 @@ void PageEditor::Join(const Paragraph& first, const Paragraph& second) {
 // Puts the text of `second` behind that of `first`: as it is written where that says the same, else both written anew.
 void PageEditor::JoinText(const Paragraph& first, const Paragraph& second) {
     const bool heading = first.style->role == doc::Role::Heading;
-    const std::string kept = second.prefix.substr(std::min(second.prefix.find("<!--"), second.prefix.size()));   // a comment before a picture
+    // A comment before a picture.
+    const std::string kept = second.prefix.substr(std::min(second.prefix.find("<!--"), second.prefix.size()));
     std::string tail = kept + Relined(Copy(second.begin, second.end), Continuation(second.prefix), Continuation(first.prefix));
     if (heading) tail = OneLine(tail);
     const std::string head = Copy(first.begin, first.end);
     // Behind a backslash, which would not show, a reference would be none; and the engine reads a link over a formula.
-    const bool refers = tail.compare(0, 1, "@") == 0 || (tail.compare(0, 1, "[") == 0 && tail.find('@') < tail.find(']')) || TextOf(second, second.at.at, second.textEnd).compare(0, 1, "@") == 0;
+    const bool group = Begins(tail, "[") && tail.find('@') < tail.find(']');
+    const bool refers = group || Begins(tail, "@") || Begins(TextOf(second, second.at.at, second.textEnd), "@");
     std::string lead, rest, none;   // of the sentences they are pieces of
     if (first.led) Beside(first, lead, none);
     if (second.followed) Beside(second, none, rest);
@@ -253,10 +259,15 @@ void PageEditor::JoinText(const Paragraph& first, const Paragraph& second) {
     // words of a listing beside them.
     const std::string line = head + tail;
     const bool touch = !head.empty() && !tail.empty() && (head.back() == '\\' || (head.back() == tail[0] && Punctuation(tail[0])));
-    const bool captioned = first.caption == Caption::None && IsCaption(line) && (BesideCode(second) || (!IsCaption(TrimmedEnd(head)) && BesideCode(first)));
-    const bool anew = touch || captioned || (heading && ClosesHeading(line)) || (head.find('[') != std::string::npos && tail.find("![") != std::string::npos) ||
-                      (Blocks(first, line) && !Blocks(first, head)) ||
-                      Reading(first, lead + line + rest) != Plain(Shown(lead + AsRead(head), first.Place()) + Shown(AsRead(tail) + rest, second.Place()));
+    const bool words = first.caption == Caption::None && IsCaption(line);
+    const bool captioned = words && (BesideCode(second) || (!IsCaption(TrimmedEnd(head)) && BesideCode(first)));
+    const bool links = Has(head, '[') && Has(tail, "![");
+    const bool turns = (heading && ClosesHeading(line)) || (Blocks(first, line) && !Blocks(first, head));
+    const auto says = [&] {
+        const std::string both = Shown(lead + AsRead(head), first.Place()) + Shown(AsRead(tail) + rest, second.Place());
+        return Reading(first, lead + line + rest) == Plain(both);
+    };
+    const bool anew = touch || captioned || links || turns || !says();
     const std::string apart = Apart(second, tail);
     std::string text;
     size_t from = first.end, caret = 0;
@@ -279,7 +290,8 @@ void PageEditor::JoinText(const Paragraph& first, const Paragraph& second) {
 
 // The texts of two paragraphs as one of the first's kind, `kept` between them, and where in it the second begins. `captioned`:
 // it is not to be a caption. False when there is no way to write it.
-bool PageEditor::JoinedAnew(const Paragraph& first, const Paragraph& second, const std::string& kept, bool captioned, std::string& text, size_t& caret) const {
+bool PageEditor::JoinedAnew(const Paragraph& first, const Paragraph& second, const std::string& kept, bool captioned, std::string& text,
+                            size_t& caret) const {
     const bool heading = first.style->role == doc::Role::Heading;
     Paragraph both = first;
     both.followed = second.followed;
@@ -296,12 +308,14 @@ bool PageEditor::JoinedAnew(const Paragraph& first, const Paragraph& second, con
     text = written();
     if (captioned && IsCaption(text)) text.replace(text.find(':'), 1, Backslashed(':'));
     if (Blocks(first, text) && !Blocks(first, head)) return false;
-    const std::string shown = TextOf(first, first.at.at, first.textEnd), joined = Letters(shown + TextOf(second, second.at.at, second.textEnd));
+    const std::string shown = TextOf(first, first.at.at, first.textEnd);
+    const std::string joined = Letters(shown + TextOf(second, second.at.at, second.textEnd));
     caret = Behind(shown, text, both);
     if (Letters(Reading(first, text)) == joined) return true;
     both.led = true;   // each sign that may be read otherwise as text
     text = written();
-    caret = Behind(Shown(Spans(first, first.at.at, first.textEnd), first.Place()), text, both);   // pictures side by side as two, which are one of the page
+    // Pictures side by side count as two there, which are one of the page.
+    caret = Behind(Shown(Spans(first, first.at.at, first.textEnd), first.Place()), text, both);
     // Where not all of it is known here it is written as well as it can be.
     const auto known = [&](const Paragraph& p) { return Reading(p, Copy(p.begin, p.end)) == Plain(TextOf(p, p.at.at, p.textEnd)); };
     return Letters(Reading(first, text)) == joined || !known(first) || !known(second);
@@ -350,7 +364,8 @@ bool PageEditor::EraseSpace(const Paragraph& p, bool word) {
     const auto blank = [&](size_t i) { return i < editor_.Buffer().Size() && Blank(editor_.Buffer().At(i)); };
     bool goes = false;
     if (p.empty && !p.code) {
-        const ui::markdown::LinePrefix prefix = ui::markdown::ParseLinePrefix(Copy(line, std::min(at, line + ui::markdown::kLinePrefixBytes)));
+        const std::string head = Copy(line, std::min(at, line + ui::markdown::kLinePrefixBytes));
+        const ui::markdown::LinePrefix prefix = ui::markdown::ParseLinePrefix(head);
         const size_t from = p.style->role == doc::Role::Heading ? p.begin : line + (prefix.list || prefix.quote ? prefix.markerEnd : 0);
         goes = at > from && blank(at - 1) && (!p.cell || (at > 1 && blank(at - 2)));
     } else if (!p.empty && !word) {
@@ -364,7 +379,9 @@ bool PageEditor::EraseSpace(const Paragraph& p, bool word) {
 // Takes the letter or the word next to the caret in its paragraph; false when there is none.
 bool PageEditor::EraseStep(bool forward, bool word) {
     Position to = Beyond(caret_, forward, word);
-    if (OneParagraph(to, caret_) && map_->ChunkOf(caret_).Text(std::min(to.at, caret_.at), std::max(to.at, caret_.at)) == kGhost) to = Beyond(to, forward, word);   // which is not there
+    const bool within = OneParagraph(to, caret_);
+    const uint32_t from = std::min(to.at, caret_.at), stop = std::max(to.at, caret_.at);
+    if (within && map_->ChunkOf(caret_).Text(from, stop) == kGhost) to = Beyond(to, forward, word);   // which is not there
     if (!OneParagraph(to, caret_) || to == caret_) return false;
     // What stands before a paragraph's own text (a task's box, a heading's number) is not to erase.
     size_t begin = 0, end = 0;
@@ -382,8 +399,9 @@ bool PageEditor::EraseStep(bool forward, bool word) {
 // Takes the empty paragraph `p` with the blank lines behind it; `next` stays what it is, as a caption may stand behind what it
 // is the caption of.
 void PageEditor::EraseEmpty(const Paragraph& p, const Paragraph& next) {
-    const bool front = p.lineStart == 0 && Copy(next.lineStart, std::min(next.lineStart + 3, editor_.Buffer().Size())) == "---";   // a rule would begin the front matter
-    if (front || p.led || (p.item && !next.item) || !AllBlank(Copy(p.begin, p.end))) {   // the rest of a sentence, or of the item, or what does not show
+    // A rule would begin the front matter; and the rest of a sentence or of an item, or what does not show, stays.
+    const bool front = p.lineStart == 0 && Copy(next.lineStart, std::min(next.lineStart + 3, editor_.Buffer().Size())) == "---";
+    if (front || p.led || (p.item && !next.item) || !AllBlank(Copy(p.begin, p.end))) {
         MoveTo(next.at, false);
         return;
     }
@@ -434,7 +452,9 @@ void PageEditor::EraseText(const Paragraph& p, size_t begin, size_t end, uint32_
     while (next < size && Blank(editor_.Buffer().At(next))) next++;
     const std::string below = next < size && editor_.Buffer().At(next) == '\n' ? Copy(next + 1, LineEnd(next + 1)) : std::string();
     const ui::markdown::LinePrefix marks = ui::markdown::ParseLinePrefix(below);
-    if (emptied && p.whole && !p.led && !marks.list && !AllBlank(below.substr(marks.quoteEnd)) && !StartsBlock(below.substr(marks.quoteEnd))) {
+    const std::string_view under = std::string_view(below).substr(marks.quoteEnd);
+    const bool text = emptied && !marks.list && !AllBlank(under) && !StartsBlock(under);
+    if (text && p.whole && !p.led) {
         // A picture on a line above text, which comes up.
         end = next + 1 + below.find_first_not_of(" \t>");
     } else if (begin == p.begin) {
@@ -446,7 +466,8 @@ void PageEditor::EraseText(const Paragraph& p, size_t begin, size_t end, uint32_
         else if (blanks != std::string::npos) caret += blanks;
     }
     // Two bars side by side are no cell.
-    const bool bars = p.cell && emptied && begin > 0 && editor_.Buffer().At(begin - 1) == '|' && end < size && editor_.Buffer().At(end) == '|';
+    const auto at = [&](size_t i) { return i < size ? editor_.Buffer().At(i) : '\0'; };
+    const bool bars = p.cell && emptied && begin > 0 && at(begin - 1) == '|' && at(end) == '|';
     std::vector<Replacement> edits(1, {begin, end - begin, bars ? " " : ""});
     if (emptied && p.followed && !p.led) {
         // Blanks behind it are not to make code of the rest.
@@ -457,8 +478,9 @@ void PageEditor::EraseText(const Paragraph& p, size_t begin, size_t end, uint32_
     // Between two marks that are the same, or where more went than its text, it is behind as many letters as on the page.
     const char mark = begin > p.begin ? editor_.Buffer().At(begin - 1) : ' ';
     const std::string shown = TextOf(p, p.at.at, upTo);
-    const bool same = std::string_view("*_~`").find(mark) != std::string_view::npos && !shown.empty() && shown.back() == mark;   // text, or the one beside it is
-    if (begin > p.begin && (more || same || (end < p.end && editor_.Buffer().At(begin - 1) == editor_.Buffer().At(end) && Punctuation(editor_.Buffer().At(end))))) {
+    const bool same = Has("*_~`", mark) && !shown.empty() && shown.back() == mark;   // text, or the one beside it is
+    const bool twice = end < p.end && mark == at(end) && Punctuation(mark);
+    if (begin > p.begin && (more || same || twice)) {
         caret = p.begin + Behind(shown, Copy(p.begin, begin) + Copy(end, p.end), p);
     }
     Apply(std::move(edits), caret);
@@ -467,7 +489,8 @@ void PageEditor::EraseText(const Paragraph& p, size_t begin, size_t end, uint32_
 // Two pictures side by side are one thing of the page: takes the one beside the caret; false for anything else.
 bool PageEditor::EraseBeside(const Position& from, const Position& to, size_t begin, size_t end) {
     const std::string source = Copy(begin, end);
-    if (!IsPicture(source) || source[0] == '[' || (caret_ != from && caret_ != to) || map_->ChunkOf(from).Text(from.at, to.at) != std::string_view(doc::kObject, doc::kObjectBytes)) return false;
+    if (!IsPicture(source) || source[0] == '[' || (caret_ != from && caret_ != to)) return false;
+    if (map_->ChunkOf(from).Text(from.at, to.at) != std::string_view(doc::kObject, doc::kObjectBytes)) return false;
     size_t last = 0;
     for (size_t at = 0, next = 0; at < source.size(); at = std::min(source.find_first_not_of(' ', next), source.size())) {
         const size_t close = source.compare(at, 2, "![") == 0 ? ClosingBracket(source, at + 2) : std::string::npos;
@@ -491,7 +514,7 @@ bool PageEditor::EraseSimply(const Paragraph& a, size_t begin, size_t end, uint3
         const std::string head = Copy(a.begin, begin), tail = Copy(end, a.end);
         const std::string line = head + tail;
         // A link or an element left without text shows nothing, but is there.
-        const bool hollow = !head.empty() && ((head.back() == '[' && tail.compare(0, 2, "](") == 0) || (head.back() == '>' && tail.compare(0, 2, "</") == 0));
+        const bool hollow = (Ends(head, "[") && Begins(tail, "](")) || (Ends(head, ">") && Begins(tail, "</"));
         const bool escapes = !head.empty() && head.back() == '\\' && !tail.empty() && Punctuation(tail[0]);   // what is a backslash itself
         if (!hollow && !escapes && Balanced(Copy(begin, end)) && Says(a, line, wanted)) {
             EraseText(a, begin, end, upTo, widen > 0);
@@ -534,13 +557,15 @@ void PageEditor::EraseWithin(const Position& from, const Position& to, const Par
     const std::string wanted = Plain(TextOf(a, a.at.at, from.at) + TextOf(a, to.at, a.textEnd));
     if (EraseBeside(from, to, begin, end)) return;
     // Comments before the text or behind it stay.
-    for (std::string gone = Copy(begin, end); gone.compare(0, 4, "<!--") == 0 && gone.find("-->") != std::string::npos; gone = Copy(begin, end)) {
-        begin += gone.find("-->") + 3;
+    for (size_t comment = CommentEnd(Copy(begin, end)); comment > 0; comment = CommentEnd(Copy(begin, end))) {
+        begin += comment;
         while (begin < end && Blank(editor_.Buffer().At(begin)) && editor_.Buffer().At(begin + 1) == '<') begin++;
     }
     // A line left with tags alone would begin a block of HTML.
     const size_t left = std::max(a.begin, LineStart(begin)), stop = LineEnd(end);
-    if (const std::string tags = Copy(left, begin); stop < a.end && begin > left && tags[0] == '<' && tags.back() == '>' && Shown(tags, a.Place()).empty() && AllBlank(Copy(end, stop))) {
+    const std::string tags = Copy(left, begin);
+    const bool tagged = stop < a.end && begin > left && tags[0] == '<' && tags.back() == '>' && Shown(tags, a.Place()).empty();
+    if (tagged && AllBlank(Copy(end, stop))) {
         end = std::min(stop + 1 + Copy(stop + 1, a.end).find_first_not_of(" \t>"), a.end);
     }
     // The simplest edit that shows it: the text alone, with the delimiters that would be left without text,
@@ -556,7 +581,8 @@ void PageEditor::EraseWithin(const Position& from, const Position& to, const Par
     if (EraseSimply(a, begin, end, from.at, wanted)) return;
     // What shows nothing before the text stays.
     std::vector<doc::InlineSpan> hidden = Spans(a, from.at, to.at);
-    hidden.erase(std::find_if(hidden.begin(), hidden.end(), [&](const doc::InlineSpan& span) { return !span.raw || !Shown(span.text, doc::InlinePlace::Line).empty(); }), hidden.end());
+    const auto shows = [&](const doc::InlineSpan& span) { return !span.raw || !Shown(span.text, doc::InlinePlace::Line).empty(); };
+    hidden.erase(std::find_if(hidden.begin(), hidden.end(), shows), hidden.end());
     Rewrite anew;
     if (!Rewritten(a, from.at, to.at, hidden, anew)) return;
     const size_t text = anew.text.find_first_not_of(' ');
@@ -565,14 +591,18 @@ void PageEditor::EraseWithin(const Position& from, const Position& to, const Par
 
 // Takes what is before `to` in `b` with the lines from the first one of `a` on; `b` stays what it is.
 void PageEditor::EraseLines(const Position& to, const Paragraph& a, const Paragraph& b) {
-    // Text above it that went for itself still does.
-    const auto parts = [&](size_t below) { return GoesOn(a.lineStart) && !AllBlank(Copy(below, LineEnd(below))) ? TrimmedEnd(a.prefix.substr(0, ui::markdown::ParseLinePrefix(a.prefix).quoteEnd)) + "\n" : std::string(); };
-    // One deeper than the first is as deep then.
     const ui::markdown::LinePrefix over = ui::markdown::ParseLinePrefix(a.prefix), under = ui::markdown::ParseLinePrefix(b.prefix);
+    // Text above it that went for itself still does.
+    const auto apart = [&](size_t below) {
+        if (!GoesOn(a.lineStart) || AllBlank(Copy(below, LineEnd(below)))) return std::string();
+        return TrimmedEnd(a.prefix.substr(0, over.quoteEnd)) + "\n";
+    };
+    // One deeper than the first is as deep then.
     std::string prefix = b.prefix;
-    if (under.list && under.quoteEnd == over.quoteEnd && under.indent > over.indent) prefix.erase(under.quoteEnd, under.indent - over.indent);
+    const bool deeper = under.list && under.quoteEnd == over.quoteEnd && under.indent > over.indent;
+    if (deeper) prefix.erase(under.quoteEnd, under.indent - over.indent);
     if (to.at <= FirstAt(to)) {
-        prefix.insert(0, parts(b.lineStart));
+        prefix.insert(0, apart(b.lineStart));
         Apply({{a.lineStart, b.begin - a.lineStart, prefix}}, a.lineStart + prefix.size());
         return;
     }
@@ -587,11 +617,11 @@ void PageEditor::EraseLines(const Position& to, const Paragraph& a, const Paragr
     map_->SourceRange(to, b.textEnd, tailAt, tailEnd);
     std::string tail = Copy(tailAt, b.end);
     if (!Balanced(tail) || Reading(b, tail) != wanted || StartsBlock(tail)) tail = Written(Paired(Spans(b, to.at, b.textEnd)), b);
-    prefix.insert(0, parts(b.lineStart));
+    prefix.insert(0, apart(b.lineStart));
     Apply({{a.lineStart, b.end - a.lineStart, prefix + tail}}, a.lineStart + prefix.size());
 }
 
-// What EraseParts takes of several paragraphs. The caret comes `into` what is written at `caret`.
+// What EraseSeveral takes of several paragraphs. The caret comes `into` what is written at `caret`.
 struct PageEditor::Erasure {
     Position from;
     Position to;
@@ -602,14 +632,15 @@ struct PageEditor::Erasure {
     size_t below = 0;           // and where the first line with text below those begins
 };
 
-// Makes the edits of EraseParts, some of which lie in others.
-void PageEditor::ApplyParts(Erasure parts) {
+// Makes the edits of EraseSeveral, some of which lie in others.
+void PageEditor::ApplyErasure(Erasure all) {
     // In the order of the Markdown, where a caption lies in its picture's or behind its table.
-    std::stable_sort(parts.edits.begin(), parts.edits.end(), [](const Replacement& x, const Replacement& y) { return x.pos != y.pos ? x.pos < y.pos : x.len > y.len; });
+    const auto order = [](const Replacement& x, const Replacement& y) { return x.pos != y.pos ? x.pos < y.pos : x.len > y.len; };
+    std::stable_sort(all.edits.begin(), all.edits.end(), order);
     std::vector<Replacement> made;
-    size_t caret = parts.caret;
+    size_t caret = all.caret;
     std::ptrdiff_t shift = 0;
-    for (Replacement& edit : parts.edits) {
+    for (Replacement& edit : all.edits) {
         if (!made.empty() && made.back().pos + made.back().len > edit.pos) continue;
         if (edit.pos < caret) {
             if (edit.pos + edit.len > caret) caret = edit.pos;
@@ -626,54 +657,55 @@ void PageEditor::ApplyParts(Erasure parts) {
     for (Replacement& edit : made) {
         // Blanks behind what began a line are not to make code of the rest.
         const size_t end = edit.pos + edit.len, blanks = std::min(Copy(end, LineEnd(end)).find_first_not_of(' '), LineEnd(end) - end);
-        if (edit.pos >= caret && edit.text.empty() && LineStart(end) <= edit.pos && AllBlank(Copy(LineStart(edit.pos), edit.pos)) && edit.pos - LineStart(edit.pos) + blanks >= 4) edit.len += blanks;
+        const std::string before = Copy(LineStart(edit.pos), edit.pos);
+        const bool begins = edit.text.empty() && LineStart(end) <= edit.pos && AllBlank(before);
+        if (edit.pos >= caret && begins && before.size() + blanks >= 4) edit.len += blanks;
     }
-    Apply(std::move(made), static_cast<size_t>(static_cast<std::ptrdiff_t>(caret + parts.into) + shift));
+    Apply(std::move(made), static_cast<size_t>(static_cast<std::ptrdiff_t>(caret + all.into) + shift));
 }
 
 // Takes the lines of the paragraph `p`, in one edit with the paragraphs above that go and the blank lines between them.
-void PageEditor::EraseWhole(const Paragraph& p, Erasure& parts) const {
-    if (parts.whole == 0 || parts.below != p.lineStart) {
-        parts.edits.push_back({p.lineStart, 0, ""});
-        parts.whole = parts.edits.size();
+void PageEditor::EraseWhole(const Paragraph& p, Erasure& all) const {
+    if (all.whole == 0 || all.below != p.lineStart) {
+        all.edits.push_back({p.lineStart, 0, ""});
+        all.whole = all.edits.size();
     }
-    parts.below = BehindBlanks(p);
-    Replacement& edit = parts.edits[parts.whole - 1];
+    all.below = BehindBlanks(p);
+    Replacement& edit = all.edits[all.whole - 1];
     const size_t size = editor_.Buffer().Size(), end = std::min(LineEnd(EndOf(p)) + 1, size);
     edit.len = end - edit.pos;
-    const bool joins = parts.below == end && end < size && GoesOn(edit.pos);   // what is above and below them
+    const bool joins = all.below == end && end < size && GoesOn(edit.pos);   // what is above and below them
     edit.text = joins ? TrimmedEnd(Continuation(p.prefix)) + "\n" : std::string();
 }
 
-// Takes from the paragraph `p` what is behind `at` in it and before `parts.to`, or all of it when nothing stays to show; false
-// when it cannot be written without.
-bool PageEditor::ErasePart(const Position& at, const Paragraph& p, Erasure& parts) const {
-    const Position& to = parts.to;
-    const bool first = at == parts.from, last = OneParagraph(at, to);
-    const uint32_t stop = last ? to.at : p.textEnd;
-    size_t begin = 0, end = 0;
-    const bool kept = TakesPicture(at, to), any = !kept && map_->SourceRange(at, stop, begin, end);
-    const std::string wanted = Plain(TextOf(p, p.at.at, at.at) + TextOf(p, stop, p.textEnd));   // what stays of it
-    const bool alone = !p.cell && !p.code && !p.led && !p.followed && (p.caption == Caption::None || p.caption == Caption::Line);
-    const bool noted = p.style->role == doc::Role::Note && parts.from != map_->First();   // by a reference that may stay
-    if (alone && !noted && !first && !kept && wanted.empty() && (!p.empty || p.whole)) {
-        EraseWhole(p, parts);
-        return true;
-    }
-    if (size_t mark = 0; p.code && !last && !first && !AtFence(p, mark)) {
-        begin = p.lineStart;   // a line of code with its end
+// Takes the line of code `p` with its end, unless the selection begins or ends in it.
+void PageEditor::EraseCodeLine(const Position& at, const Paragraph& p, Erasure& all) const {
+    const bool edge = at == all.from || OneParagraph(at, all.to);
+    size_t begin = 0, end = 0, mark = 0;
+    const bool any = map_->SourceRange(at, OneParagraph(at, all.to) ? all.to.at : p.textEnd, begin, end);
+    if (!edge && !AtFence(p, mark)) {
+        begin = p.lineStart;
         end = std::min(LineEnd(p.end) + 1, editor_.Buffer().Size());
     }
-    if (any && p.code && (last || first)) (void)WidenFence(p, Copy(p.lineStart, begin) + Copy(end, LineEnd(end)), parts.edits);
-    const size_t start = map_->SourceOf(parts.from);
-    const bool own = last && p.led && (LineStart(p.begin) > start || AllBlank(Copy(LineStart(start), start))), leads = own && to.at <= p.at.at;   // its line now
+    if (any && edge) (void)WidenFence(p, Copy(p.lineStart, begin) + Copy(end, LineEnd(end)), all.edits);
+    if (end > begin) all.edits.push_back({begin, end - begin, ""});
+}
+
+// Takes the text [at, stop) of the paragraph `p`, where `wanted` is what stays of it; false when it cannot be written without.
+bool PageEditor::EraseSome(const Position& at, uint32_t stop, const Paragraph& p, const std::string& wanted, Erasure& all) const {
+    const bool first = at == all.from, last = OneParagraph(at, all.to);
+    size_t begin = 0, end = 0;
+    // Whether what stays of a sentence behind its formula begins a line now.
+    const auto lineBefore = [&](size_t of) { return Copy(LineStart(of), of); };
+    const size_t start = map_->SourceOf(all.from);
+    const bool own = last && p.led && (LineStart(p.begin) > start || AllBlank(lineBefore(start)));
     std::string left;
-    if (any && !p.code) {
+    if (!SplitsCaption(at, all.to) && map_->SourceRange(at, stop, begin, end)) {
         const auto rest = [&] { return Copy(p.begin, begin) + Copy(end, p.end); };
         if (wanted.empty()) {
             begin = p.begin;
             end = p.label.empty() ? EndOf(p) : p.end;
-            if (first) parts.caret = begin;
+            if (first) all.caret = begin;
         } else if (!Balanced(Copy(begin, end)) || (own && StartsBlock(rest())) || !Says(p, rest(), wanted)) {
             Rewrite anew;
             if (!Rewritten(p, at.at, stop, {}, anew)) return false;
@@ -681,32 +713,50 @@ bool PageEditor::ErasePart(const Position& at, const Paragraph& p, Erasure& part
             end = anew.end;
             left = std::move(anew.text);
             if (first) {
-                parts.caret = begin;
-                parts.into = anew.last - begin;
+                all.caret = begin;
+                all.into = anew.last - begin;
             }
         }
     }
-    if (leads || (last && !first && wanted.empty() && p.followed)) {
-        for (Replacement& edit : NoBlock(p, leads ? p.begin : p.end)) parts.edits.push_back(std::move(edit));
+    const bool leads = own && all.to.at <= p.at.at, follows = last && !first && wanted.empty() && p.followed;
+    if (leads || follows) {
+        for (Replacement& edit : NoBlock(p, leads ? p.begin : p.end)) all.edits.push_back(std::move(edit));
     }
-    if (end > begin) parts.edits.push_back({begin, end - begin, std::move(left)});
+    if (end > begin) all.edits.push_back({begin, end - begin, std::move(left)});
+    return true;
+}
+
+// Takes from the paragraph `p` what is behind `at` in it and before `all.to`, or all of it when nothing stays to show; false
+// when it cannot be written without.
+bool PageEditor::EraseOne(const Position& at, const Paragraph& p, Erasure& all) const {
+    if (p.code) {
+        EraseCodeLine(at, p, all);
+        return true;
+    }
+    const uint32_t stop = OneParagraph(at, all.to) ? all.to.at : p.textEnd;
+    const std::string wanted = Plain(TextOf(p, p.at.at, at.at) + TextOf(p, stop, p.textEnd));
+    const bool alone = !p.cell && !p.led && !p.followed && (p.caption == Caption::None || p.caption == Caption::Line);
+    const bool noted = p.style->role == doc::Role::Note && all.from != map_->First();   // by a reference that may stay
+    const bool goes = wanted.empty() && (!p.empty || p.whole) && at != all.from && !SplitsCaption(at, all.to);
+    if (!goes || !alone || noted) return EraseSome(at, stop, p, wanted, all);
+    EraseWhole(p, all);
     return true;
 }
 
 // Takes from each paragraph of [from, to) its part: tables keep their cells, code its fences, pictures their captions and
 // formulas their names; those wholly inside go.
-void PageEditor::EraseParts(const Position& from, const Position& to, const Paragraph& a) {
-    Erasure parts;
-    parts.from = from;
-    parts.to = to;
-    parts.caret = map_->SourceOf(from);
+void PageEditor::EraseSeveral(const Position& from, const Position& to, const Paragraph& a) {
+    Erasure all;
+    all.from = from;
+    all.to = to;
+    all.caret = map_->SourceOf(from);
     Position at = from;
     do {
         Paragraph p;
         if (!Find(at, p)) break;
-        if (!ErasePart(at, p, parts)) return;
+        if (!EraseOne(at, p, all)) return;
     } while (NextUpTo(at, to));
-    ApplyParts(std::move(parts));
+    ApplyErasure(std::move(all));
     // The caret is in the first one, for its place before the page tells (GhostOf).
     inCode_ = inCodeBlock_ = a.code;
     inCell_ = a.cell;
@@ -725,13 +775,16 @@ void PageEditor::EraseRange(const Position& from, const Position& to) {
     if (!Find(to, b)) return;
 
     // From a paragraph's start on: the lines before the last one go, and that stays what it is.
-    const auto stays = [](const Paragraph& p) { return p.cell || p.code || p.named || p.led || p.followed || p.caption != Caption::None || p.style->role == doc::Role::Note || IsTitle(p); };
+    const auto stays = [](const Paragraph& p) {
+        const bool words = p.caption != Caption::None || p.style->role == doc::Role::Note || IsTitle(p);
+        return words || p.cell || p.code || p.named || p.led || p.followed;
+    };
     const bool apart = stays(a) || stays(b) || (!TakesPictures(a) && HasPicture(b));
     if (!apart && from.at <= FirstAt(from) && b.lineStart >= a.lineStart) {
         EraseLines(to, a, b);
         return;
     }
-    if (apart) EraseParts(from, to, a);
+    if (apart) EraseSeveral(from, to, a);
     else EraseAcross(from, to, a, b);
 }
 
@@ -746,7 +799,8 @@ void PageEditor::EraseAcross(const Position& from, const Position& to, const Par
     if (flat) tail = OneLine(tail);
     const std::string wanted = Plain(TextOf(a, a.at.at, from.at) + TextOf(b, to.at, b.textEnd));
     const std::string line = OneLine(head + tail), blanks = Copy(EndOf(b), LineEnd(EndOf(b)));   // behind which a mark alone is an item's
-    if (Balanced(line) && Plain(Shown(line, a.Place())) == wanted && !StartsBlock(line + blanks) && !(flat && a.prefix.find('#') == std::string::npos)) {
+    const bool ruled = flat && !Has(a.prefix, '#');   // by the line under it
+    if (!ruled && Balanced(line) && Plain(Shown(line, a.Place())) == wanted && !StartsBlock(line + blanks)) {
         const size_t begin = a.begin + head.size();
         std::vector<Replacement> edits(1, {begin, EndOf(b) - begin, tail + a.label});
         if (InItem(a) != InItem(b)) KeepDash(EndOf(b), InItem(b), edits);
@@ -768,7 +822,7 @@ void PageEditor::EraseAcross(const Position& from, const Position& to, const Par
 
 // Whether taking what is selected up to `to` would take the words of a caption with its picture, the paragraph
 // before it, though some of them are not selected.
-bool PageEditor::TakesPicture(const Position& picture, const Position& to) const {
+bool PageEditor::SplitsCaption(const Position& picture, const Position& to) const {
     Position next;
     Paragraph caption;
     return NextParagraph(picture, next) && OneParagraph(next, to) && Find(next, caption) &&

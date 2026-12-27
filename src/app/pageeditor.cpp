@@ -71,7 +71,9 @@ bool PageEditor::LosesSpace(size_t at) const {
     size_t next = at, before = at;
     while (next < end && Blank(buffer.At(next))) next++;
     while (before > start && Blank(buffer.At(before - 1))) before--;
-    if (before == start || (inCell_ && buffer.At(before - 1) == '|' && (before == start + 1 || buffer.At(before - 2) != '\\'))) return false;   // no text
+    if (before == start) return false;
+    const bool escaped = before > start + 1 && buffer.At(before - 2) == '\\';
+    if (inCell_ && buffer.At(before - 1) == '|' && !escaped) return false;   // no text
     const std::string head = Copy(start, before), rest = Copy(next, end);
     const auto begins = [&](std::string_view with) { return rest.compare(0, with.size(), with) == 0; };
     const bool titled = inHeading_ && HeadingText(head);
@@ -81,10 +83,11 @@ bool PageEditor::LosesSpace(size_t at) const {
     if ((inCell_ || titled) && (begins("](") || begins("</"))) return true;
     if (inCell_) return next < end && buffer.At(next) == '|';
     const std::string lead = head.substr(0, ui::markdown::kLinePrefixBytes);
-    if (next < end || head.size() <= ui::markdown::ParseLinePrefix(lead + " ").markerEnd || lead.find_first_not_of(" \t#") == std::string::npos) return false;
+    if (next < end || OnlyOf(lead, " \t#") || head.size() <= ui::markdown::ParseLinePrefix(lead + " ").markerEnd) return false;
     // At its line's end: a paragraph's goes on in the next line, unless two make a line break of it.
-    return inHeading_ || head.compare(std::min(ui::markdown::ParseLinePrefix(lead).markerEnd, head.size()), 4, "<!--") == 0 || end >= buffer.Size() ||
-           next >= at + 2 || BlankAt(end + 1) || EndsText(NoIndent(Copy(end + 1, LineEnd(end + 1))));
+    if (inHeading_ || end >= buffer.Size() || next >= at + 2 || BlankAt(end + 1)) return true;
+    const size_t text = std::min(ui::markdown::ParseLinePrefix(lead).markerEnd, head.size());
+    return head.compare(text, 4, "<!--") == 0 || EndsText(NoIndent(Copy(end + 1, LineEnd(end + 1))));
 }
 
 // Whether the blank `line` [start, end), or one with the marks of quotes only, is a paragraph: between blank lines or what
@@ -153,7 +156,8 @@ void PageEditor::Take() {
         const doc::Piece& piece = chunk.pieces[i];
         if (!piece.copied || caret_.at < piece.begin || caret_.at > piece.end) continue;
         size_t begin = 0, end = 0;
-        if (!map_->SourceRange({caret_.part, caret_.paragraph, piece.begin}, piece.end, begin, end) || caret < begin || caret > end) continue;
+        if (!map_->SourceRange({caret_.part, caret_.paragraph, piece.begin}, piece.end, begin, end)) continue;
+        if (caret < begin || caret > end) continue;
         plainBegin_ = begin;
         plainEnd_ = end;
         break;
@@ -180,11 +184,13 @@ bool PageEditor::Waiting(Event event) {
         else if (key == rgui::Key::B || key == rgui::Key::I || key == rgui::Key::U) needsMap = editor_.HasSelection();
     }
     if (queue_.empty() && (Current() || !needsMap)) return false;
-    if (queue_.empty() && event.kind == Event::Kind::Key && event.key == rgui::Key::Backspace && event.mods == 0 && !editor_.HasSelection() &&
-        plainBegin_ != kNoSource && editor_.Caret() > plainBegin_ && editor_.Caret() <= plainEnd_) {
+    const bool backspace = event.kind == Event::Kind::Key && event.key == rgui::Key::Backspace && event.mods == 0;
+    const bool plain = plainBegin_ != kNoSource && editor_.Caret() > plainBegin_ && editor_.Caret() <= plainEnd_;
+    if (queue_.empty() && backspace && plain && !editor_.HasSelection()) {
         // Inside text that shows as it is written the character before goes without a map.
         const size_t at = editor_.Caret(), before = editor_.StepBack(at), line = LineStart(at);
-        const size_t from = std::max(line, at - std::min(at, ui::markdown::kMaxFilterBytes)), to = std::min(LineEnd(at), at + ui::markdown::kMaxFilterBytes);
+        const size_t from = std::max(line, at - std::min(at, ui::markdown::kMaxFilterBytes));
+        const size_t to = std::min(LineEnd(at), at + ui::markdown::kMaxFilterBytes);
         if ((before > plainBegin_ && !Refers(Copy(from, at), {}, Copy(at, to))) || inCodeBlock_) {
             editor_.HandleKey(rgui::Key::Backspace, 0, nullptr);
             plainEnd_ -= at - before;
@@ -221,6 +227,12 @@ size_t PageEditor::LineEnd(size_t at) const {
     return buffer.LineEnd(buffer.LineOf(at));
 }
 
+// The place behind the blanks at `at`.
+size_t PageEditor::PastBlanks(size_t at) const {
+    while (at < editor_.Buffer().Size() && Blank(editor_.Buffer().At(at))) at++;
+    return at;
+}
+
 // Whether the line at `from` has nothing behind its quote's marks.
 bool PageEditor::BlankAt(size_t from) const {
     const std::string line = Copy(from, LineEnd(from));
@@ -238,7 +250,7 @@ bool PageEditor::FindCaption(const Position& p, Paragraph& out) const {
     if (FirstAt(p) <= paragraph.textBegin || paragraph.task || out.cell || out.style->role == doc::Role::Note) return true;
     // Behind the "Figure 1: " that is the engine's.
     const std::string head = TrimmedEnd(out.prefix);
-    const auto ends = [&](std::string_view with) { return head.size() >= with.size() && head.compare(head.size() - with.size(), with.size(), with) == 0; };
+    const auto ends = [&](std::string_view with) { return Ends(head, with); };
     if (ends("caption=") || ends("caption='")) return false;   // the engine reads those with less in them
     out.caption = ends("![") ? Caption::Figure : ends("caption=\"") ? Caption::Fence : Caption::Line;
     return true;
@@ -248,10 +260,25 @@ bool PageEditor::FindCaption(const Position& p, Paragraph& out) const {
 bool PageEditor::FormulaBeside(const Paragraph& p, bool below) const {
     Position other;
     size_t begin = 0, end = 0;
-    if (!(below ? NextParagraph(p.at, other) : PreviousParagraph(p.at, other)) || !map_->ParagraphRange(other, begin, end) || begin == end || Copy(begin, std::min(end, begin + 2)) != "$$") return false;
+    const bool there = below ? NextParagraph(p.at, other) : PreviousParagraph(p.at, other);
+    if (!there || !map_->ParagraphRange(other, begin, end) || begin == end || Copy(begin, std::min(end, begin + 2)) != "$$") return false;
     if (below) return LineEnd(p.end) < editor_.Buffer().Size() && LineStart(begin) == LineEnd(p.end) + 1 && GoesOn(LineStart(begin));
-    const std::string text = Copy(begin, end);
-    return LineEnd(end) + 1 == LineStart(p.begin) && TinyPdf::Internal::LabelEnds(text).kind != TinyPdf::Internal::Label::None && !ui::markdown::ParseLinePrefix(p.prefix).list && !StartsBlock(Copy(p.begin, LineEnd(p.begin)));
+    if (LineEnd(end) + 1 != LineStart(p.begin)) return false;
+    if (TinyPdf::Internal::LabelEnds(Copy(begin, end)).kind == TinyPdf::Internal::Label::None) return false;
+    return !ui::markdown::ParseLinePrefix(p.prefix).list && !StartsBlock(Copy(p.begin, LineEnd(p.begin)));
+}
+
+// Whether a paragraph of text is written as one thing and nothing else: an object of the page, or a picture that shows its words.
+bool PageEditor::AloneAsThing(const Paragraph& p) const {
+    if (p.begin == p.end || !Has("$!`\\[<", editor_.Buffer().At(p.begin))) return false;
+    const doc::Chunk& chunk = map_->ChunkOf(p.at);
+    const doc::Paragraph& paragraph = map_->ParagraphOf(p.at);
+    const std::string first = Copy(p.begin, std::min(p.end, p.begin + 4));
+    const bool other = IsNote(first) || first == "<!--" || (first[0] == '`' && !IsFence(first));   // text that begins with one
+    if (!other && IsObject(chunk.Text(paragraph))) return true;
+    const auto from = chunk.pieces.begin() + paragraph.pieceBegin, to = chunk.pieces.begin() + paragraph.pieceEnd;
+    const bool picture = IsPicture(first) || (from != to && Begins(first, "<a") && IsPicture(PieceSource(p, *from)));
+    return picture && std::all_of(from, to, [&](const doc::Piece& piece) { return !piece.copied && piece.source == from->source; });
 }
 
 // Whether `out` is nothing but a picture or a formula that is a block of its own, and has a name; false for one whose place
@@ -269,11 +296,7 @@ bool PageEditor::FindThing(Paragraph& out) const {
             if (source.compare(std::min(ui::markdown::ParseLinePrefix(source).markerEnd, source.size()), 2, "<!") == 0) return false;
             if (from == to && IsFence(source) && source.compare(3, 4, "math") != 0) return false;   // nor is what its place is not known of
         }
-        const std::string first = Copy(out.begin, std::min(out.end, out.begin + 4));
-        const bool object = IsObject(chunk.Text(paragraph));
-        const bool picture = IsPicture(first) || (from != to && first.compare(0, 2, "<a") == 0 && IsPicture(PieceSource(out, *from)));
-        out.whole = (object && first.find_first_of("$!`\\[<") == 0 && (first[0] != '`' || IsFence(first)) && first.compare(0, 2, "[^") != 0 && first != "<!--") ||
-                    (picture && std::all_of(from, to, [&](const doc::Piece& piece) { return !piece.copied && piece.source == from->source; }));
+        out.whole = AloneAsThing(out);
     }
     if (out.whole && out.end > out.begin && editor_.Buffer().At(out.end - 1) == '}') {
         const std::string tail = Copy(std::max(out.begin, out.end - std::min(out.end, kMaxLabel)), out.end);
@@ -303,17 +326,21 @@ bool PageEditor::Find(const Position& p, Paragraph& out) const {
     }
     out.style = &map_->Of().flow->styles->paragraphs[paragraph.style];
     // The frame of a quote is a table of the page too; a cell of the Markdown's has its bars.
+    const auto above = [&] { return out.lineStart > 0 ? Copy(LineStart(out.lineStart - 1), out.lineStart - 1) : std::string(); };
     out.cell = out.style->role == doc::Role::Cell &&
-               (out.prefix.find('|') != std::string::npos || (out.lineStart > 0 && Copy(LineStart(out.lineStart - 1), out.lineStart - 1).find('|') != std::string::npos) || Copy(out.end, LineEnd(out.end)).find('|') != std::string::npos);
+               (Has(out.prefix, '|') || Has(Copy(out.end, LineEnd(out.end)), '|') || Has(above(), '|'));
     out.code = out.style->role == doc::Role::Code || out.style->role == doc::Role::MathSource;
     if (map_->References() && !FindCaption(p, out)) return false;
     out.item = paragraph.item || paragraph.task;
     const std::string_view text = chunk.Text(paragraph);
     out.empty = out.code ? text.empty() || text == kGhost : ShowsNothing(text);
     if (!FindThing(out)) return false;
-    if (map_->References() && !out.cell && !out.code && out.caption == Caption::None && out.style->role != doc::Role::Heading && out.style->role != doc::Role::Note) {
+    const bool heads = out.style->role == doc::Role::Heading || out.style->role == doc::Role::Note;
+    if (map_->References() && !heads && !out.cell && !out.code && out.caption == Caption::None) {
         std::string_view lead = out.prefix;
-        for (size_t marker = 1; marker > 0 && !lead.empty(); lead.remove_prefix(marker)) marker = std::min(ui::markdown::ParseLinePrefix(lead).markerEnd, lead.size());
+        for (size_t marker = 1; marker > 0 && !lead.empty(); lead.remove_prefix(marker)) {
+            marker = std::min(ui::markdown::ParseLinePrefix(lead).markerEnd, lead.size());
+        }
         out.led = !AllBlank(lead);
         out.followed = !AllBlank(Copy(out.end, LineEnd(out.end)));
         if (!out.followed && !out.named) out.followed = FormulaBeside(out, true);
@@ -399,7 +426,8 @@ bool PageEditor::BelowItem(const Paragraph& p) const {
         const ui::markdown::LinePrefix prefix = ui::markdown::ParseLinePrefix(text);
         if (depth(prefix) != quote && !AllBlank(text)) return false;
         const std::string_view content = std::string_view(text).substr(prefix.quoteEnd);
-        if (prefix.list || (content.substr(0, 2) == "[^" && content.find("]:") != std::string_view::npos)) return true;   // a note's text goes on as an item's does
+        const bool note = Begins(content, "[^") && Has(content, "]:");   // whose text goes on as an item's does
+        if (prefix.list || note) return true;
         const bool blank = AllBlank(content);
         if (!blank && !Blank(text[prefix.quoteEnd])) apart = true;   // unless it goes on from an item's line
         if (blank && apart) return false;
@@ -429,7 +457,8 @@ uint32_t PageEditor::FirstAt(const Position& p) const {
     if (paragraph.pieceBegin < paragraph.pieceEnd) return map_->ChunkOf(p).pieces[paragraph.pieceBegin].begin;
     // Without text of its own all there is stands before that.
     const bool caption = map_->ChunkOf(p).Text(paragraph).find("\xC2\xA0") != std::string_view::npos;
-    return paragraph.task || caption || (paragraph.sourced && paragraph.source == paragraph.sourceEnd) ? paragraph.textEnd : paragraph.textBegin;
+    const bool bare = paragraph.sourced && paragraph.source == paragraph.sourceEnd;
+    return paragraph.task || caption || bare ? paragraph.textEnd : paragraph.textBegin;
 }
 
 void PageEditor::MoveTo(Position to, bool extend, float x) {
@@ -478,7 +507,9 @@ bool PageEditor::Key(rgui::Key key, uint8_t mods, ui::Context* ctx, float view) 
     case Key::Insert: mine = ctrl != shift; break;
     case Key::A: case Key::C: case Key::X: case Key::V: case Key::Y: case Key::B: case Key::I: case Key::U: mine = ctrl && !shift; break;
     case Key::Z: mine = ctrl; break;
-    case Key::Digit1: case Key::Digit2: case Key::Digit3: case Key::Digit4: case Key::Digit5: case Key::Digit6: mine = ctrl && !shift; break;
+    case Key::Digit1: case Key::Digit2: case Key::Digit3: case Key::Digit4: case Key::Digit5: case Key::Digit6:
+        mine = ctrl && !shift;
+        break;
     case Key::Digit7: case Key::Digit8: case Key::Digit9: mine = ctrl && shift; break;
     default: break;
     }
