@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "app/pageeditor.h"
 
-
 #include <algorithm>
 #include <utility>
 
 namespace rgui {
 
 using doc::kNone;
-using doc::kNoSource;
 using namespace pagemarkdown;
 
 void PageEditor::Toggle(Style style) {
@@ -18,6 +16,13 @@ void PageEditor::Toggle(Style style) {
     if (!Waiting(event)) Do(std::move(event), nullptr);
 }
 
+// The selected part of a paragraph.
+struct PageEditor::Part {
+    Paragraph p;
+    uint32_t from = 0, to = 0;
+    bool first = false, last = false;   // of the selection
+};
+
 void PageEditor::ToggleNow(Style style) {
     Position begin, end;
     if (!Selection(begin, end)) {
@@ -25,84 +30,15 @@ void PageEditor::ToggleNow(Style style) {
         if (!Current() || !Find(caret_, p) || p.styled) pending_[static_cast<int>(style)] = !pending_[static_cast<int>(style)];
         return;
     }
-    // The selected parts of the paragraphs, without the spaces at their ends.
-    struct Part {
-        Paragraph p;
-        uint32_t from, to;
-        bool first, last;   // of the selection
-    };
-    std::vector<Part> parts;
-    for (Position at = begin;;) {
-        Paragraph p;
-        const bool last = at.part == end.part && at.paragraph == end.paragraph;
-        if (Find(at, p) && p.styled) {
-            const std::string& text = map_->ChunkOf(at).text;
-            uint32_t from = at.at, to = last ? end.at : p.textEnd;
-            while (from < to && (text[from] == ' ' || text[from] == '\n')) from++;
-            while (to > from && (text[to - 1] == ' ' || text[to - 1] == '\n')) to--;
-            if (from < to) parts.push_back({p, from, to, parts.empty(), false});
-        }
-        Position next;
-        if (last || !NextParagraph(at, next) || end < next) break;
-        at = next;
-    }
-    if (parts.empty()) return;
-    parts.back().last = true;
-    // As they are written: a caption stands below its table there.
-    std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.p.begin < b.p.begin; });
-    // On, unless all of it has the style.
-    bool all = true;
-    for (const Part& part : parts) {
-        const doc::Chunk& chunk = map_->ChunkOf(part.p.at);
-        const doc::Paragraph& paragraph = map_->ParagraphOf(part.p.at);
-        for (uint32_t i = paragraph.runBegin; i < paragraph.runEnd && all; i++) {
-            const doc::Run& run = chunk.runs[i];
-            const uint32_t a = std::max(run.begin, part.from), b = std::min(run.end, part.to);
-            if (a < b && run.kind == doc::Run::Kind::Text && !AllBlank(chunk.Text(a, b))) all = Styled(part.p.at, b, style);
-        }
-    }
-    const bool on = !all;
+    const std::vector<Part> parts = StyledParts(begin, end);
+    const bool on = !std::all_of(parts.begin(), parts.end(), [&](const Part& part) { return AllStyled(part, style); });
     std::vector<Replacement> edits;
     size_t anchor = 0, caret = 0;
     std::ptrdiff_t shift = 0;
     for (const Part& part : parts) {
-        size_t from = 0, to = 0;
-        if (!map_->SourceRange({part.p.at.part, part.p.at.paragraph, part.from}, part.to, from, to)) continue;
-        const std::string head = Copy(part.p.begin, from), middle = Copy(from, to), tail = Copy(to, part.p.end);
-        const std::string shown = Reading(part.p, head + middle + tail);
-        const std::string open = Delimiter(style, false), close = Delimiter(style, true);
-        std::vector<Replacement> made;
         size_t first = 0, last = 0;   // the text's new place
-        // Around it, when it has no styles of its own there; off again when the delimiters lie around it.
-        if (obsidian_ && head.size() >= 2 && head.compare(head.size() - 2, 2, "[[") == 0) continue;   // the name of a note
-        const bool bare = middle.find_first_of("*_~`<[\n") == std::string::npos && (!obsidian_ || (head + middle + tail).find("==") == std::string::npos);
-        const auto keeps = [&](const std::string& line) { return Says(part.p, line, shown); };
-        if (on && bare && keeps(head + open + middle + close + tail)) {
-            made = {{from, 0, open}, {to, 0, close}};
-            first = from + open.size();
-            last = to + open.size();
-        } else if (!on && head.size() >= open.size() && head.compare(head.size() - open.size(), open.size(), open) == 0 &&
-                   tail.compare(0, close.size(), close) == 0 &&
-                   (style != Style::Italic || (head.size() < 2 || head[head.size() - 2] != '*' || head.compare(std::max<size_t>(head.size(), 3) - 3, 3, "***") == 0)) &&
-                   keeps(head.substr(0, head.size() - open.size()) + middle + tail.substr(close.size()))) {
-            made = {{from - open.size(), open.size(), ""}, {to, close.size(), ""}};
-            first = from - open.size();
-            last = to - open.size();
-        } else {
-            std::vector<doc::InlineSpan> spans = Spans(part.p, part.from, part.to);
-            for (doc::InlineSpan& span : spans) {
-                if (!span.raw) Flag(span, style) = on;
-            }
-            Rewrite anew;
-            if (!Rewritten(part.p, part.from, part.to, spans, anew)) continue;
-            made = {{anew.begin, anew.end - anew.begin, anew.text}};
-            // Inside the delimiters rather than before them.
-            size_t into = anew.first - anew.begin, out = anew.last - anew.begin;
-            while (into < anew.text.size() && std::string_view("*_~`").find(anew.text[into]) != std::string_view::npos) into++;
-            while (out > into && std::string_view("*_~`").find(anew.text[out - 1]) != std::string_view::npos) out--;
-            first = anew.begin + into;
-            last = anew.begin + out;
-        }
+        std::vector<Replacement> made = SetStyle(part, style, on, first, last);
+        if (made.empty()) continue;
         if (part.first) anchor = static_cast<size_t>(static_cast<std::ptrdiff_t>(first) + shift);
         if (part.last) caret = static_cast<size_t>(static_cast<std::ptrdiff_t>(last) + shift);
         for (Replacement& edit : made) {
@@ -113,6 +49,77 @@ void PageEditor::ToggleNow(Style style) {
     if (edits.empty()) return;
     if (caret_ < anchor_) std::swap(anchor, caret);
     Apply(std::move(edits), anchor, caret);
+}
+
+// The parts of [begin, end) that show styles, without the spaces at their ends, as they are written: a caption stands below
+// its table there.
+std::vector<PageEditor::Part> PageEditor::StyledParts(const Position& begin, const Position& end) const {
+    std::vector<Part> parts;
+    Position at = begin;
+    do {
+        Part part;
+        if (Find(at, part.p) && part.p.styled) {
+            const std::string& text = map_->ChunkOf(at).text;
+            part.from = at.at;
+            part.to = OneParagraph(at, end) ? end.at : part.p.textEnd;
+            while (part.from < part.to && (text[part.from] == ' ' || text[part.from] == '\n')) part.from++;
+            while (part.to > part.from && (text[part.to - 1] == ' ' || text[part.to - 1] == '\n')) part.to--;
+            part.first = parts.empty();
+            if (part.from < part.to) parts.push_back(std::move(part));
+        }
+    } while (NextUpTo(at, end));
+    if (!parts.empty()) parts.back().last = true;
+    std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.p.begin < b.p.begin; });
+    return parts;
+}
+
+// Whether all text of a part has the style.
+bool PageEditor::AllStyled(const Part& part, Style style) const {
+    const doc::Chunk& chunk = map_->ChunkOf(part.p.at);
+    const doc::Paragraph& paragraph = map_->ParagraphOf(part.p.at);
+    return std::all_of(chunk.runs.begin() + paragraph.runBegin, chunk.runs.begin() + paragraph.runEnd, [&](const doc::Run& run) {
+        const uint32_t a = std::max(run.begin, part.from), b = std::min(run.end, part.to);
+        return a >= b || run.kind != doc::Run::Kind::Text || AllBlank(chunk.Text(a, b)) || Styled(part.p.at, b, style);
+    });
+}
+
+// The edits that turn a style on or off for a part, and where its text is then; none where it cannot have it.
+std::vector<ui::TextEditor::Replacement> PageEditor::SetStyle(const Part& part, Style style, bool on, size_t& first, size_t& last) const {
+    const Paragraph& p = part.p;
+    size_t from = 0, to = 0;
+    if (!map_->SourceRange({p.at.part, p.at.paragraph, part.from}, part.to, from, to)) return {};
+    const std::string head = Copy(p.begin, from), middle = Copy(from, to), tail = Copy(to, p.end);
+    if (obsidian_ && head.size() >= 2 && head.compare(head.size() - 2, 2, "[[") == 0) return {};   // the name of a note
+    const std::string shown = Reading(p, head + middle + tail), open = Delimiter(style, false), close = Delimiter(style, true);
+    // Around it, when it has no styles of its own there.
+    const bool bare = middle.find_first_of("*_~`<[\n") == std::string::npos && (!obsidian_ || (head + middle + tail).find("==") == std::string::npos);
+    if (on && bare && Says(p, head + open + middle + close + tail, shown)) {
+        first = from + open.size();
+        last = to + open.size();
+        return {{from, 0, open}, {to, 0, close}};
+    }
+    // Off again when the delimiters lie around it; a '*' beside another is of bold text, but for three.
+    const bool around = head.size() >= open.size() && head.compare(head.size() - open.size(), open.size(), open) == 0 && tail.compare(0, close.size(), close) == 0;
+    const bool bold = style == Style::Italic && head.size() >= 2 && head[head.size() - 2] == '*' && head.compare(std::max<size_t>(head.size(), 3) - 3, 3, "***") != 0;
+    if (!on && around && !bold && Says(p, head.substr(0, head.size() - open.size()) + middle + tail.substr(close.size()), shown)) {
+        first = from - open.size();
+        last = to - open.size();
+        return {{first, open.size(), ""}, {to, close.size(), ""}};
+    }
+    std::vector<doc::InlineSpan> spans = Spans(p, part.from, part.to);
+    for (doc::InlineSpan& span : spans) {
+        if (!span.raw) Flag(span, style) = on;
+    }
+    Rewrite anew;
+    if (!Rewritten(p, part.from, part.to, spans, anew)) return {};
+    // Inside the delimiters rather than before them.
+    const auto delimiter = [&](size_t i) { return std::string_view("*_~`").find(anew.text[i]) != std::string_view::npos; };
+    size_t into = anew.first - anew.begin, out = anew.last - anew.begin;
+    while (into < anew.text.size() && delimiter(into)) into++;
+    while (out > into && delimiter(out - 1)) out--;
+    first = anew.begin + into;
+    last = anew.begin + out;
+    return {{anew.begin, anew.end - anew.begin, anew.text}};
 }
 
 std::string PageEditor::LinkTarget() const {
@@ -166,7 +173,7 @@ void PageEditor::SetLinkNow(std::string_view target) {
         begin = {caret_.part, caret_.paragraph, from};
         end = {caret_.part, caret_.paragraph, to};
     }
-    if (begin.part != end.part || begin.paragraph != end.paragraph) end = {begin.part, begin.paragraph, map_->ParagraphOf(begin).textEnd};
+    if (!OneParagraph(begin, end)) end = {begin.part, begin.paragraph, map_->ParagraphOf(begin).textEnd};
     if (!Find(begin, p) || !p.styled || Linked(p)) return;
     std::vector<doc::InlineSpan> spans = Spans(p, begin.at, end.at);
     if (TextOf(p, begin.at, end.at).find("[^") != std::string::npos) return;   // which is never a link's text
@@ -194,7 +201,7 @@ PageEditor::State PageEditor::StateAt() const {
         const doc::Run& run = chunk.runs[i];
         if (run.link != kNone && caret_.at > run.begin && caret_.at <= run.end) state.link = true;
     }
-    if (style.role == doc::Role::Heading) state.block = static_cast<Block>(static_cast<int>(Block::Heading1) + std::clamp<int>(style.level, 1, 6) - 1);
+    if (style.role == doc::Role::Heading) state.block = HeadingOf(style.level);
     else if (style.role == doc::Role::Quote) state.block = Block::Quote;
     else if (style.role == doc::Role::Code || style.role == doc::Role::MathSource) state.block = Block::Code;
     else if (paragraph.task) state.block = Block::Tasks;

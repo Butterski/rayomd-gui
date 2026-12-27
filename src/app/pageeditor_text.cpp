@@ -6,7 +6,6 @@
 #include "core/label.h"
 #include "core/markdown_parser.h"
 #include "doc/references.h"
-#include "ui/markdownedit.h"
 #include "ui/markdownnames.h"
 
 #include <algorithm>
@@ -169,91 +168,118 @@ bool PageEditor::IsReference(const doc::InlineSpan& span) {
     return span.text[0] == '@' || (span.text[0] == '[' && span.text[1] != '^' && span.text[1] != '[' && span.text.find('@') != std::string::npos);
 }
 
+// One of the texts that Placed writes, and what is around it, by which its signs are written.
+struct PageEditor::Placing {
+    const std::vector<doc::InlineSpan>& spans;
+    Caption caption = Caption::None;
+    doc::InlinePlace place = doc::InlinePlace::Line;
+    bool part = false;          // of a sentence, in the rest of which a mark could end
+    size_t k = 0;               // which of the spans
+    bool before = false;        // a reference or a picture is behind
+    std::string ahead{};        // the end of what is written before it, where a name may begin
+    std::vector<TinyPdf::Internal::InlinePiece> pieces{};   // it as references are looked for in it
+};
+
 std::vector<doc::InlineSpan> PageEditor::Placed(const std::vector<doc::InlineSpan>& all, Caption caption, doc::InlinePlace place, bool part) const {
-    namespace engine = TinyPdf::Internal;
-    const auto alike = [](const doc::InlineSpan& a, const doc::InlineSpan& b) {
-        return !a.raw && !b.raw && a.bold == b.bold && a.italic == b.italic && a.strike == b.strike && a.underline == b.underline && a.code == b.code && a.mark == b.mark &&
-               a.script == b.script && a.link == b.link;
-    };
     std::vector<doc::InlineSpan> spans;   // as long as they look alike, for names that lie in two
     for (const doc::InlineSpan& span : all) {
-        if (!spans.empty() && alike(spans.back(), span)) spans.back().text += span.text;
+        if (!spans.empty() && Alike(spans.back(), span)) spans.back().text += span.text;
         else spans.push_back(span);
     }
     const doc::ReferenceWriter* const references = map_ ? map_->References() : nullptr;
-    const auto edge = [&](size_t k, size_t of) {   // but for what a link's bracket stands before
-        return k < spans.size() && !IsReference(spans[k]) && (place == doc::InlinePlace::Heading || spans[k].link == spans[of].link) ? spans[k].text : std::string();
-    };
-    const auto behind = [&](size_t k) {
-        std::string text = edge(k + 1, k);
-        for (size_t next = k + 2; next < spans.size() && text.size() < 64 && !edge(next, k).empty(); next++) text += edge(next, k);
-        return text;
-    };
     std::vector<doc::InlineSpan> out;
-    std::vector<engine::InlinePiece> pieces;
     out.reserve(spans.size());
+    Placing one{spans, caption, place, part};
     for (size_t k = 0; k < spans.size(); k++) {
         if (spans[k].raw) {
             out.push_back(spans[k]);
-            if (IsReference(spans[k])) out.back().text = ui::markdown::ReferenceBetween(spans[k].text, k == 0 ? std::string() : IsReference(spans[k - 1]) ? spans[k - 1].text : edge(k - 1, k), behind(k));
+            if (IsReference(spans[k])) out.back().text = ReferenceAt(spans, k, place);
             continue;
         }
+        const std::string& text = spans[k].text;
+        one.k = k;
+        one.ahead.clear();
+        for (size_t from = out.size(); from > 0 && one.ahead.size() < 64;) one.ahead.insert(0, out[--from].text);
+        one.before = std::any_of(spans.begin() + static_cast<std::ptrdiff_t>(k), spans.end(), [](const doc::InlineSpan& span) { return IsReference(span) || ShowsPicture(span); });
+        one.pieces.clear();
+        if (references && text.find('@') != std::string::npos) {
+            std::string read = text;
+            if (part || one.before || caption == Caption::Figure) std::replace(read.begin(), read.end(), '[', '(');   // which are escaped
+            references->Write(read, true, &one.pieces);
+        }
+        // The signs that need more than the writer gives them go in as Markdown, in the style of what is around them, as "\\@"
+        // is read with the name behind it.
         doc::InlineSpan like = spans[k];
         like.text.clear();
         if (caption == Caption::Fence) like.code = false;
-        // The characters that need more than the writer gives them go in as Markdown.
-        const std::string& text = spans[k].text;
-        std::string ahead;   // a name may begin there
-        for (size_t from = out.size(); from > 0 && ahead.size() < 64;) ahead.insert(0, out[--from].text);
-        const bool before = std::any_of(spans.begin() + static_cast<std::ptrdiff_t>(k), spans.end(), [](const doc::InlineSpan& span) { return IsReference(span) || ShowsPicture(span); });
-        pieces.clear();
-        if (references && text.find('@') != std::string::npos) {
-            std::string read = text;
-            if (part || before || caption == Caption::Figure) std::replace(read.begin(), read.end(), '[', '(');   // which are escaped
-            references->Write(read, true, &pieces);
-        }
-        const auto markdown = [&](size_t at) -> std::string {
-            if (!spans[k].link.empty() && text.compare(at, 2, "[^") == 0) return "&#91;";   // no note
-            if (part && !spans[k].link.empty() && (text[at] == '[' || text[at] == ']')) return text[at] == '[' ? "&#91;" : std::string(kBracket);
-            if (part && std::string_view(obsidian_ ? "[]`*_~$<\\^" : "[]`*_~$<\\").find(text[at]) != std::string_view::npos) return Backslashed(text[at]);
-            switch (text[at]) {
-            case '(': if (part && at > 0 && text[at - 1] == ']') return "&#40;";
-                return at == 0 && k > 0 && IsReference(spans[k - 1]) ? "&#40;" : at == 0 && k > 0 && spans[k - 1].raw && spans[k - 1].text.compare(0, 2, "[^") == 0 ? "&#40;" : "";   // no link's target
-            case '!': return at + 1 == text.size() && k + 1 < spans.size() && IsNoteLink(spans[k + 1]) ? "&#33;" : "";   // nor is the note embedded, for which a backslash is no help
-            case '[': return before || caption == Caption::Figure ? "\\[" : "";   // the link a reference becomes would begin there
-            case ']':
-                if (caption == Caption::Figure && (at + 1 == text.size() || text[at + 1] == '(')) return kBracket;
-                [[fallthrough]];
-            case ':': return caption == Caption::Figure && at > 0 && text[at - 1] == ']' ? "&#58;" : "";
-            case '\\': return caption == Caption::Figure ? std::string("\\") + text[at] : "";
-            case '"': case '`': return caption != Caption::Fence ? "" : text[at] == '`' ? kBacktick : Backslashed('"');
-            case '}': return engine::LabelEnds(ahead + text.substr(0, at + 1)).kind != engine::Label::None || (at > 0 && text[at - 1] == '}' && engine::LabelEnds(ahead + text.substr(0, at)).kind != engine::Label::None) ? std::string(kBrace) : "";
-            case '@': {
-                const auto taken = [&](const engine::InlinePiece& piece) { return !piece.copied && piece.from <= at && at < size_t(piece.from) + piece.size; };
-                if (std::none_of(pieces.begin(), pieces.end(), taken)) return {};
-                return std::string(place == doc::InlinePlace::Heading ? kHeadingSign : kSign);
-            }
-            default: return {};
-            }
+        const auto add = [&](std::string written, bool raw) {
+            out.push_back(like);
+            out.back().raw = raw;
+            out.back().text = std::move(written);
         };
         size_t from = 0;
-        const auto plain = [&](size_t to) {
-            if (to == from) return;
-            out.push_back(like);
-            out.back().text = text.substr(from, to - from);
-        };
         for (size_t at = 0; at < text.size() && !like.code; at++) {
-            std::string written = markdown(at);
+            std::string written = SignAt(one, at);
             if (written.empty()) continue;
-            plain(at);
-            out.push_back(like);   // in the style of what is around it, as "\\@" is read with the name behind it
-            out.back().raw = true;
-            out.back().text = std::move(written);
+            if (at > from) add(text.substr(from, at - from), false);
+            add(std::move(written), true);
             from = at + 1;
         }
-        plain(text.size());
+        if (text.size() > from) add(text.substr(from), false);
     }
     return out;
+}
+
+// The reference `spans[k]` as it is written between what is beside it, but for what a link's bracket stands before.
+std::string PageEditor::ReferenceAt(const std::vector<doc::InlineSpan>& spans, size_t k, doc::InlinePlace place) {
+    const auto edge = [&](size_t i) {
+        return i < spans.size() && !IsReference(spans[i]) && (place == doc::InlinePlace::Heading || spans[i].link == spans[k].link) ? spans[i].text : std::string();
+    };
+    std::string behind = edge(k + 1);
+    for (size_t next = k + 2; next < spans.size() && behind.size() < 64; next++) {
+        const std::string more = edge(next);
+        if (more.empty()) break;
+        behind += more;
+    }
+    return ui::markdown::ReferenceBetween(spans[k].text, k == 0 ? std::string() : IsReference(spans[k - 1]) ? spans[k - 1].text : edge(k - 1), behind);
+}
+
+// How the sign at `at` of a text is written where the writer of inline Markdown would not do; empty where it does.
+std::string PageEditor::SignAt(const Placing& one, size_t at) const {
+    namespace engine = TinyPdf::Internal;
+    const std::string& text = one.spans[one.k].text;
+    const bool linked = !one.spans[one.k].link.empty(), figure = one.caption == Caption::Figure, closed = at > 0 && text[at - 1] == ']';
+    const char c = text[at];
+    if (linked && text.compare(at, 2, "[^") == 0) return "&#91;";   // no note
+    if (one.part && linked && c == '[') return "&#91;";
+    if (one.part && linked && c == ']') return kBracket;
+    if (one.part && std::string_view(obsidian_ ? "[]`*_~$<\\^" : "[]`*_~$<\\").find(c) != std::string_view::npos) return Backslashed(c);
+    switch (c) {
+    case '(': {   // no link's target
+        const doc::InlineSpan* const last = at == 0 && one.k > 0 ? &one.spans[one.k - 1] : nullptr;
+        return (one.part && closed) || (last && (IsReference(*last) || (last->raw && last->text.compare(0, 2, "[^") == 0))) ? "&#40;" : "";
+    }
+    case '!':   // nor is the note embedded, for which a backslash is no help
+        return at + 1 == text.size() && one.k + 1 < one.spans.size() && IsNoteLink(one.spans[one.k + 1]) ? "&#33;" : "";
+    case '[': return one.before || figure ? "\\[" : "";   // the link a reference becomes would begin there
+    case ']':
+        if (figure && (at + 1 == text.size() || text[at + 1] == '(')) return kBracket;
+        return figure && closed ? "&#58;" : "";
+    case ':': return figure && closed ? "&#58;" : "";
+    case '\\': return figure ? "\\\\" : "";
+    case '"': return one.caption == Caption::Fence ? Backslashed('"') : "";
+    case '`': return one.caption == Caption::Fence ? kBacktick : "";
+    case '}': {
+        const auto names = [&](size_t end) { return engine::LabelEnds(one.ahead + text.substr(0, end)).kind != engine::Label::None; };
+        return names(at + 1) || (at > 0 && text[at - 1] == '}' && names(at)) ? std::string(kBrace) : std::string();
+    }
+    case '@': {
+        const auto taken = [&](const engine::InlinePiece& piece) { return !piece.copied && piece.from <= at && at < size_t(piece.from) + piece.size; };
+        if (std::none_of(one.pieces.begin(), one.pieces.end(), taken)) return {};
+        return std::string(one.place == doc::InlinePlace::Heading ? kHeadingSign : kSign);
+    }
+    default: return {};
+    }
 }
 
 // ---- what a paragraph says ------------------------------------------------------------------------------------------
@@ -293,161 +319,177 @@ std::string PageEditor::PieceSource(const Paragraph& p, const doc::Piece& piece)
     return !piece.copied && map_->SourceRange({p.at.part, p.at.paragraph, piece.begin}, piece.end, begin, end) ? Copy(begin, end) : std::string();
 }
 
-// The text [from, to) of a paragraph in spans of one style, what is no text as it is written; `behind`: with what stands
-// behind the last of it and shows nothing; `marks`: with those of styles where
-// none show, in a heading or an alert's title.
-std::vector<doc::InlineSpan> PageEditor::Spans(const Paragraph& p, uint32_t from, uint32_t to, bool behind, bool marks) const {
-    std::vector<doc::InlineSpan> spans;
+// What lies between the pieces of a paragraph's text in its Markdown, each vector by piece.
+struct PageEditor::Gaps {
+    // A link to a note, "[[note|words]]", as it is written and its words on the page: it is one with those.
+    struct Note {
+        size_t begin = 0, end = 0;
+        uint32_t from = 0, to = 0;
+    };
+    std::vector<std::string> links;     // the targets of links as they are written, which the page has only of those that lead somewhere
+    std::vector<std::vector<doc::InlineSpan>> hidden;   // what shows nothing before each, and behind the last one
+    std::vector<Note> notes;            // the first is none
+    std::vector<size_t> note;           // which of them
+};
+
+// `marks`: as Spans has it.
+PageEditor::Gaps PageEditor::ReadGaps(const Paragraph& p, bool marks) const {
     const doc::Chunk& chunk = map_->ChunkOf(p.at);
     const doc::Paragraph& paragraph = map_->ParagraphOf(p.at);
-    const doc::Styles& styles = *map_->Of().flow->styles;
-    const doc::CharStyle base = Base(p);
-    // The targets of links as they are written, which the page has only of those that lead somewhere: "[" and
-    // "](target)" lie between the pieces of text.
-    std::vector<std::string> links(paragraph.pieceEnd - paragraph.pieceBegin);
-    std::vector<std::vector<doc::InlineSpan>> hidden(links.size() + 1);   // before each piece, and behind the last one
-    // A link to a note, "[[note|words]]", is one with its words.
-    struct Note {
-        size_t begin = 0, end = 0;   // as it is written
-        uint32_t from = 0, to = 0;   // its words
-    };
-    std::vector<Note> notes(1);
-    std::vector<size_t> note(links.size(), 0);   // that of each piece; the first is none
+    const uint32_t pieces = paragraph.pieceEnd - paragraph.pieceBegin;
+    Gaps gaps;
+    gaps.links.resize(pieces);
+    gaps.hidden.resize(pieces + 1);
+    gaps.notes.resize(1);
+    gaps.note.resize(pieces, 0);
     int anchors = 0;
-    size_t open = std::string::npos, last = p.begin;
-    for (uint32_t k = 0; k <= links.size(); k++) {
+    size_t open = std::string::npos, last = p.begin;   // the piece a link's bracket is before, and the end of the last one
+    for (uint32_t k = 0; k <= pieces; k++) {
         size_t begin = p.end, end = p.end;
-        if (k < links.size()) {
+        if (k < pieces) {
             const doc::Piece& piece = chunk.pieces[paragraph.pieceBegin + k];
             if (!map_->SourceRange({p.at.part, p.at.paragraph, piece.begin}, piece.end, begin, end)) continue;
         }
         std::string gap = Copy(last, std::max(last, begin));
-        if (obsidian_ && !marks && k < links.size()) {
-            const doc::Piece& piece = chunk.pieces[paragraph.pieceBegin + k];
-            if (const size_t mark = gap.rfind("[["); mark != std::string::npos && gap.find("]]", mark) == std::string::npos) {
-                const std::string rest = Copy(begin, LineEnd(begin));
-                if (const size_t close = rest.find("]]"); close != std::string::npos) notes.push_back({last + mark - (mark > 0 && gap[mark - 1] == '!' && (mark == 1 || gap[mark - 2] != '\\') ? 1 : 0), begin + close + 2, piece.begin, piece.end});
-            }
-            if (begin < notes.back().end) {
-                note[k] = notes.size() - 1;
-                notes.back().to = piece.end - (piece.end - piece.begin >= kGhost.size() && chunk.Text(piece.end - static_cast<uint32_t>(kGhost.size()), piece.end) == kGhost ? static_cast<uint32_t>(kGhost.size()) : 0);
-            }
-        }
         last = end;
         if (marks) {
-            doc::InlineSpan all;
-            all.raw = true;
-            all.text = gap;
-            hidden[k] = std::vector<doc::InlineSpan>(AllBlank(gap) ? 0 : 1, all);
+            if (!AllBlank(gap)) gaps.hidden[k].push_back(RawSpan(std::move(gap)));
             continue;
         }
-        hidden[k] = Hidden(gap, anchors);
-        if (obsidian_) {
-            // Words between "%%", and the name a paragraph ends with.
-            const auto keep = [&](size_t mark, size_t until) {
-                doc::InlineSpan span;
-                span.raw = true;
-                span.text = gap.substr(mark, until - mark);
-                hidden[k].push_back(std::move(span));
-                gap.erase(mark, until - mark);
-            };
-            for (size_t mark = gap.find("%%"), close; mark != std::string::npos && (close = gap.find("%%", mark + 2)) != std::string::npos; mark = gap.find("%%", mark)) keep(mark, close + 2);
-            if (const size_t name = gap.rfind(" ^"); k == links.size() && name != std::string::npos) keep(name, gap.size());
-        }
+        if (obsidian_ && k < pieces) FindNote(p, k, gap, begin, gaps);
+        gaps.hidden[k] = Hidden(gap, anchors);
+        if (obsidian_) HideDialect(gap, k == pieces, gaps.hidden[k]);
+        // "[" and "](target)" lie around the pieces of a link's text.
         const size_t close = gap.find("](");
         if (close != std::string::npos && open != std::string::npos) {
             int depth = 1;
             size_t stop = close + 2;
             for (; stop < gap.size() && depth > 0; stop++) depth += gap[stop] == '(' ? 1 : gap[stop] == ')' ? -1 : 0;
             if (depth == 0) {
-                for (size_t i = open; i < k; i++) links[i] = gap.substr(close + 2, stop - close - 3);
+                for (size_t i = open; i < k; i++) gaps.links[i] = gap.substr(close + 2, stop - close - 3);
             }
             open = std::string::npos;
         }
         const size_t bracket = gap.find('[', close == std::string::npos ? 0 : close + 2);
         if (bracket != std::string::npos && (bracket == 0 || gap[bracket - 1] != '!')) open = k;
     }
+    return gaps;
+}
+
+// Which link to a note piece `k` of a paragraph is in, which is written at `begin` behind `gap`.
+void PageEditor::FindNote(const Paragraph& p, uint32_t k, const std::string& gap, size_t begin, Gaps& gaps) const {
+    const doc::Chunk& chunk = map_->ChunkOf(p.at);
+    const doc::Piece& piece = chunk.pieces[map_->ParagraphOf(p.at).pieceBegin + k];
+    if (const size_t mark = gap.rfind("[["); mark != std::string::npos && gap.find("]]", mark) == std::string::npos) {
+        const bool embeds = mark > 0 && gap[mark - 1] == '!' && (mark == 1 || gap[mark - 2] != '\\');
+        const std::string rest = Copy(begin, LineEnd(begin));
+        if (const size_t close = rest.find("]]"); close != std::string::npos) gaps.notes.push_back({begin - gap.size() + mark - (embeds ? 1 : 0), begin + close + 2, piece.begin, piece.end});
+    }
+    Gaps::Note& note = gaps.notes.back();
+    if (begin >= note.end) return;
+    gaps.note[k] = gaps.notes.size() - 1;
+    constexpr uint32_t ghost = kGhost.size();   // no word of it
+    note.to = piece.end - (piece.end - piece.begin >= ghost && chunk.Text(piece.end - ghost, piece.end) == kGhost ? ghost : 0);
+}
+
+// Takes from `gap` into `hidden` what shows nothing in Obsidian's dialect: words between "%%", and the name a paragraph ends with.
+void PageEditor::HideDialect(std::string& gap, bool last, std::vector<doc::InlineSpan>& hidden) {
+    const auto keep = [&](size_t mark, size_t until) {
+        hidden.push_back(RawSpan(gap.substr(mark, until - mark)));
+        gap.erase(mark, until - mark);
+    };
+    for (size_t mark = gap.find("%%"), close; mark != std::string::npos && (close = gap.find("%%", mark + 2)) != std::string::npos; mark = gap.find("%%", mark)) keep(mark, close + 2);
+    if (const size_t name = gap.rfind(" ^"); last && name != std::string::npos) keep(name, gap.size());
+}
+
+// The target of a run's link that is not written around it: one by a reference; an address that stands for itself links
+// itself again, and one within the document is a reference's, which the engine made.
+std::string_view PageEditor::TargetOf(const doc::Chunk& chunk, const doc::Run& run) {
+    if (run.link == kNone) return {};
+    const doc::Link& link = chunk.links[run.link];
+    const std::string_view target = chunk.Text(link.begin, link.end);
+    return target.substr(0, 1) != "#" && target.find(chunk.Text(run.begin, run.end)) == std::string_view::npos ? target : std::string_view();
+}
+
+// Whether nothing but blanks are written between `end` and piece `k` of a paragraph: behind a display formula the page leaves
+// them out.
+bool PageEditor::BlanksUpTo(const Paragraph& p, uint32_t k, size_t end) const {
+    const doc::Piece& piece = map_->ChunkOf(p.at).pieces[k];
+    size_t next = 0, nextEnd = 0;
+    return map_->SourceRange({p.at.part, p.at.paragraph, piece.begin}, piece.end, next, nextEnd) && next > end && AllBlank(Copy(end, next));
+}
+
+// The text [from, to) of a paragraph in spans of one style, what is no text as it is written; `behind`: with what stands
+// behind the last of it and shows nothing; `marks`: with those of styles where none show, in a heading or an alert's title.
+std::vector<doc::InlineSpan> PageEditor::Spans(const Paragraph& p, uint32_t from, uint32_t to, bool behind, bool marks) const {
+    std::vector<doc::InlineSpan> spans;
+    const doc::Chunk& chunk = map_->ChunkOf(p.at);
+    const doc::Paragraph& paragraph = map_->ParagraphOf(p.at);
+    const doc::CharStyle base = Base(p);
+    const Gaps gaps = ReadGaps(p, marks);
     size_t thing = kNoSource;   // where the last reference or picture is written, whose other texts are the same one
     for (uint32_t i = paragraph.runBegin; i < paragraph.runEnd; i++) {
         const doc::Run& run = chunk.runs[i];
-        const doc::CharStyle& look = styles.chars[run.style];
-        doc::InlineSpan like;
-        like.bold = look.bold && !base.bold;
-        like.italic = look.italic && !base.italic;
-        like.strike = look.strike;
-        like.underline = look.underline && run.link == kNone;
-        like.code = look.code;
-        like.mark = look.mark;
-        like.script = look.script;
+        const doc::InlineSpan like = LookOf(run, base);
         for (uint32_t k = paragraph.pieceBegin; k < paragraph.pieceEnd; k++) {
             const doc::Piece& piece = chunk.pieces[k];
             const uint32_t a = std::max({piece.begin, run.begin, from}), b = std::min({piece.end, run.end, to});
             if (a >= b) continue;
-            if (a == piece.begin) spans.insert(spans.end(), hidden[k - paragraph.pieceBegin].begin(), hidden[k - paragraph.pieceBegin].end());
-            doc::InlineSpan span = like;
-            const std::string_view text = chunk.Text(a, b);
-            span.link = links[k - paragraph.pieceBegin];
-            if (span.link.empty() && run.link != kNone && !marks) {
-                // By a reference; an address that stands for itself links itself again.
-                const doc::Link& link = chunk.links[run.link];
-                const std::string_view target = chunk.Text(link.begin, link.end);
-                // One within the document that is not written there is a reference's, which the engine made.
-                if (target.substr(0, 1) != "#" && target != chunk.Text(run.begin, run.end) && target.find(chunk.Text(run.begin, run.end)) == std::string_view::npos) span.link = target;
+            const uint32_t of = k - paragraph.pieceBegin;
+            if (a == piece.begin) spans.insert(spans.end(), gaps.hidden[of].begin(), gaps.hidden[of].end());
+            if (const Gaps::Note& note = gaps.notes[gaps.note[of]]; note.end > 0 && note.from >= from && note.to <= to) {
+                if (note.begin != thing) spans.push_back(RawSpan(Copy(note.begin, note.end)));
+                thing = note.begin;
+                continue;
             }
             size_t begin = 0, end = 0;
             const bool known = map_->SourceRange({p.at.part, p.at.paragraph, a}, b, begin, end);
-            if (const Note& link = notes[note[k - paragraph.pieceBegin]]; link.end > 0 && link.from >= from && link.to <= to) {
-                if (link.begin != thing) {
-                    span.raw = true;
-                    span.link.clear();
-                    span.text = Copy(link.begin, link.end);
-                    spans.push_back(std::move(span));
-                }
-                thing = link.begin;
+            doc::InlineSpan whole = RawSpan(known && !piece.copied ? Copy(begin, end) : std::string());
+            if (whole.text.size() > 1 && (IsPicture(whole.text) || IsFormula(whole.text) || (map_->References() && IsReference(whole)))) {
+                if (IsReference(whole)) whole.link = gaps.links[of];
+                if (begin != thing) spans.push_back(std::move(whole));
+                thing = begin;
                 continue;
             }
-            if (known && !piece.copied && end - begin > 1) {
-                doc::InlineSpan whole;
-                whole.raw = true;
-                whole.text = Copy(begin, end);
-                if (IsPicture(whole.text) || IsFormula(whole.text) || (map_->References() && IsReference(whole))) {
-                    if (IsReference(whole)) whole.link = links[k - paragraph.pieceBegin];
-                    if (begin != thing) spans.push_back(std::move(whole));
-                    thing = begin;
-                    continue;
-                }
+            if (run.kind != doc::Run::Kind::Text || whole.text.find('\n') != std::string::npos) {
+                if (!known) whole.text = " ";
+                else if (piece.copied) whole.text = Copy(begin, end);
+                if (known && run.object != kNone && b == run.end && b < to && k + 1 < paragraph.pieceEnd && BlanksUpTo(p, k + 1, end)) whole.text += ' ';
+                spans.push_back(std::move(whole));
+                continue;
             }
-            const bool line = !piece.copied && known && Copy(begin, end).find('\n') != std::string::npos;
-            if (run.kind != doc::Run::Kind::Text || line) {
-                span = doc::InlineSpan();
-                span.raw = true;
-                span.text = known ? Copy(begin, end) : std::string(" ");
-                // The space behind a display formula, which the page leaves out.
-                if (known && run.object != kNone && b == run.end && b < to && k + 1 < paragraph.pieceEnd) {
-                    size_t next = 0, nextEnd = 0;
-                    const doc::Piece& following = chunk.pieces[k + 1];
-                    if (map_->SourceRange({p.at.part, p.at.paragraph, following.begin}, following.end, next, nextEnd) && next > end && AllBlank(Copy(end, next))) span.text += ' ';
-                }
-            } else {
-                span.text = std::string(text);
-                for (size_t ghost = span.text.find(kGhost); ghost != std::string::npos; ghost = span.text.find(kGhost)) span.text.erase(ghost, kGhost.size());
-                if (span.text.empty()) continue;
-            }
-            // Neighbours of one style are one span.
-            const auto alike = [](const doc::InlineSpan& x, const doc::InlineSpan& y) {
-                return !x.raw && !y.raw && x.bold == y.bold && x.italic == y.italic && x.strike == y.strike && x.underline == y.underline &&
-                       x.code == y.code && x.mark == y.mark && x.script == y.script && x.link == y.link;
-            };
-            if (!spans.empty() && alike(spans.back(), span)) spans.back().text += span.text;
+            doc::InlineSpan span = like;
+            span.text = chunk.Text(a, b);
+            EraseEach(span.text, kGhost);
+            if (span.text.empty()) continue;
+            span.link = gaps.links[of];
+            if (span.link.empty() && !marks) span.link = TargetOf(chunk, run);
+            if (!spans.empty() && Alike(spans.back(), span)) spans.back().text += span.text;
             else spans.push_back(std::move(span));
         }
     }
-    if (behind && to == paragraph.textEnd) spans.insert(spans.end(), hidden.back().begin(), hidden.back().end());
+    if (behind && to == paragraph.textEnd) spans.insert(spans.end(), gaps.hidden.back().begin(), gaps.hidden.back().end());
     return spans;
 }
 
+// The styles of a run that are not its paragraph's own.
+doc::InlineSpan PageEditor::LookOf(const doc::Run& run, const doc::CharStyle& base) const {
+    const doc::CharStyle& look = map_->Of().flow->styles->chars[run.style];
+    doc::InlineSpan like;
+    like.bold = look.bold && !base.bold;
+    like.italic = look.italic && !base.italic;
+    like.strike = look.strike;
+    like.underline = look.underline && run.link == kNone;
+    like.code = look.code;
+    like.mark = look.mark;
+    like.script = look.script;
+    return like;
+}
+
 std::string PageEditor::Written(const std::vector<doc::InlineSpan>& spans, Caption caption, doc::InlinePlace place, bool part) const {
-    std::string text = doc::InlineMarkdown(map_->References() || part || std::any_of(spans.begin(), spans.end(), [](const doc::InlineSpan& span) { return ShowsPicture(span) || IsNoteLink(span); }) ? Placed(spans, caption, place, part) : spans, place, obsidian_);
+    const auto thing = [](const doc::InlineSpan& span) { return ShowsPicture(span) || IsNoteLink(span); };
+    const bool placed = map_->References() || part || std::any_of(spans.begin(), spans.end(), thing);
+    std::string text = placed ? doc::InlineMarkdown(Placed(spans, caption, place, part), place, obsidian_) : doc::InlineMarkdown(spans, place, obsidian_);
     if (place == doc::InlinePlace::Line && caption == Caption::None) text = NoInnerMarks(std::move(text));
     if (place == doc::InlinePlace::Heading && ClosesHeading(text)) text.insert(text.find_last_of('#'), 1, '\\');   // no marks of its line's end
     return text;
@@ -478,16 +520,6 @@ size_t PageEditor::Behind(const std::string& shown, std::string_view text, const
 std::string PageEditor::Shown(const std::vector<doc::InlineSpan>& spans, doc::InlinePlace place) const {
     std::string text;
     for (const doc::InlineSpan& span : spans) text += span.raw ? Shown(AsRead(span.text), place) : span.text;
-    return text;
-}
-
-// `before` and `after` as a paragraph's content; `caret` gets the place between them where text goes that is
-// to look as what is before it.
-std::string PageEditor::Written(std::vector<doc::InlineSpan> before, const std::vector<doc::InlineSpan>& after, const Paragraph& p, size_t& caret) const {
-    const std::string shown = Shown(before, p.Place());
-    before.insert(before.end(), after.begin(), after.end());
-    const std::string text = Written(before, p);
-    caret = Behind(shown, text, p);
     return text;
 }
 
@@ -581,6 +613,7 @@ bool PageEditor::Rewritten(const Paragraph& p, uint32_t from, uint32_t to, const
     return Rewritten(p, from, to, with, false, out);
 }
 
+// The same with the marks of styles that do not show as they are written (`marks`), or without them.
 bool PageEditor::Rewritten(const Paragraph& p, uint32_t from, uint32_t to, const std::vector<doc::InlineSpan>& with, bool marks, Rewrite& out) const {
     const uint32_t start = p.empty ? p.textEnd : p.at.at;
     const std::string before = TextOf(p, start, from), put = Shown(with, p.Place()), wanted = Plain(before + put + TextOf(p, to, p.textEnd));

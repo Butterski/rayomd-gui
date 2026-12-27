@@ -50,6 +50,27 @@ std::string AsRead(std::string_view source);
 
 std::vector<doc::InlineSpan> OnOneLine(std::vector<doc::InlineSpan> spans);
 
+// Markdown among the spans of a text, to stay as it is written.
+doc::InlineSpan RawSpan(std::string markdown);
+
+// Text without a style.
+doc::InlineSpan TextSpan(std::string text);
+
+// A text of one span.
+std::vector<doc::InlineSpan> OneSpan(doc::InlineSpan span);
+
+// Whether two spans of text look alike, and can be one.
+bool Alike(const doc::InlineSpan& a, const doc::InlineSpan& b);
+
+// Takes each `gone` out of `text`.
+void EraseEach(std::string& text, std::string_view gone);
+
+// `text` with `with` in place of each `c`.
+std::string Replaced(std::string_view text, char c, std::string_view with);
+
+// The lines of a text, without the blank ones it begins and ends with.
+std::vector<std::string_view> LinesOf(std::string_view text);
+
 // A character of syntax as text: behind a backslash where the engine takes one, else by its number.
 std::string Backslashed(char c);
 
@@ -69,6 +90,10 @@ std::string_view BehindComments(std::string_view line);
 std::string FenceFor(std::string_view code);
 
 inline bool IsFence(std::string_view line) { return line.substr(0, 3) == "```" || line.substr(0, 3) == "~~~"; }
+
+// What a line begins with behind its blanks, and behind the marks of quotes too.
+inline std::string_view SkipBlanks(std::string_view line) { return line.substr(std::min(line.find_first_not_of(" \t"), line.size())); }
+inline std::string_view SkipQuotes(std::string_view line) { return line.substr(std::min(line.find_first_not_of(" \t>"), line.size())); }
 
 // Whether a line would give the listing next to it its words.
 bool IsCaption(std::string_view line);

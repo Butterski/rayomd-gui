@@ -81,6 +81,55 @@ std::vector<doc::InlineSpan> OnOneLine(std::vector<doc::InlineSpan> spans) {
     return spans;
 }
 
+doc::InlineSpan RawSpan(std::string markdown) {
+    doc::InlineSpan span;
+    span.raw = true;
+    span.text = std::move(markdown);
+    return span;
+}
+
+doc::InlineSpan TextSpan(std::string text) {
+    doc::InlineSpan span;
+    span.text = std::move(text);
+    return span;
+}
+
+std::vector<doc::InlineSpan> OneSpan(doc::InlineSpan span) {
+    std::vector<doc::InlineSpan> spans;
+    spans.push_back(std::move(span));
+    return spans;
+}
+
+bool Alike(const doc::InlineSpan& a, const doc::InlineSpan& b) {
+    return !a.raw && !b.raw && a.bold == b.bold && a.italic == b.italic && a.strike == b.strike && a.underline == b.underline && a.code == b.code &&
+           a.mark == b.mark && a.script == b.script && a.link == b.link;
+}
+
+void EraseEach(std::string& text, std::string_view gone) {
+    for (size_t at = text.find(gone); at != std::string::npos; at = text.find(gone, at)) text.erase(at, gone.size());
+}
+
+std::string Replaced(std::string_view text, char c, std::string_view with) {
+    std::string out;
+    for (const char t : text) {
+        if (t == c) out += with;
+        else out += t;
+    }
+    return out;
+}
+
+std::vector<std::string_view> LinesOf(std::string_view text) {
+    std::vector<std::string_view> lines;
+    for (size_t at = 0; at <= text.size();) {
+        const size_t stop = std::min(text.find('\n', at), text.size());
+        lines.push_back(text.substr(at, stop - at));
+        at = stop + 1;
+    }
+    while (!lines.empty() && AllBlank(lines.back())) lines.pop_back();
+    lines.erase(lines.begin(), std::find_if_not(lines.begin(), lines.end(), AllBlank));
+    return lines;
+}
+
 std::string Backslashed(char c) {
     switch (c) {
     case '<': return "&lt;";
@@ -92,6 +141,27 @@ std::string Backslashed(char c) {
     if (Punctuation(c)) return "&#" + std::to_string(static_cast<int>(c)) + ";";
     return std::string(1, c);
 }
+
+namespace {
+
+// Whether a line that begins with '<' begins a block of HTML: with an element that does not stand in text.
+bool StartsHtml(std::string_view line) {
+    const size_t name = line.substr(1, 1) == "/" ? 2 : 1;
+    size_t end = name;
+    while (end < line.size() && ((line[end] | 32) >= 'a' && (line[end] | 32) <= 'z')) end++;
+    const std::string_view tag = line.substr(name, end - name);
+    for (const std::string_view inl : {"u", "mark", "sup", "sub", "b", "i", "s", "a", "br", "em", "strong", "del", "ins", "code", "kbd", "span", "img", "small", "q", "var", "samp"}) {
+        if (tag == inl) return false;
+    }
+    return !tag.empty() || (line.size() > 2 && (line[1] == '!' || line[1] == '?'));
+}
+
+// Whether a line is the one under a table's head.
+bool RulesTable(std::string_view line) {
+    return line.find('-') != std::string_view::npos && line.find('|') != std::string_view::npos && line.find_first_not_of("|-: \t") == std::string_view::npos;
+}
+
+} // namespace
 
 bool StartsBlock(std::string_view line, bool below) {
     size_t at = 0;
@@ -120,7 +190,7 @@ bool StartsBlock(std::string_view line, bool below) {
         size_t marks = 0;
         for (const char c : line) {
             if (c == line[0]) marks++;
-            else if (!Blank(c)) return below && line[0] == '-' && line.find('|') != std::string_view::npos && line.find_first_not_of("|-: \t") == std::string_view::npos;   // a table's
+            else if (!Blank(c)) return below && line[0] == '-' && RulesTable(line);
         }
         if (marks >= 3 && line[0] != '+') return true;
         break;
@@ -132,16 +202,7 @@ bool StartsBlock(std::string_view line, bool below) {
             const size_t text = line.find_first_not_of(" \t", close + 3);
             return below || text == std::string_view::npos || StartsBlock(line.substr(text));
         }
-        // An element of its own starts a block of HTML; one that stands in text does not.
-        size_t name = 1;
-        if (name < line.size() && line[name] == '/') name++;
-        size_t end = name;
-        while (end < line.size() && ((line[end] | 32) >= 'a' && (line[end] | 32) <= 'z')) end++;
-        const std::string_view tag = line.substr(name, end - name);
-        for (const std::string_view inl : {"u", "mark", "sup", "sub", "b", "i", "s", "a", "br", "em", "strong", "del", "ins", "code", "kbd", "span", "img", "small", "q", "var", "samp"}) {
-            if (tag == inl) return false;
-        }
-        return !tag.empty() || (line.size() > 2 && (line[1] == '!' || line[1] == '?'));
+        return StartsHtml(line);
     }
     case '$': return run('$') >= 2 && line.substr(2).find("$$") == std::string_view::npos;
     case '\\': return line.compare(0, 10, "\\pagebreak") == 0 || line.compare(0, 8, "\\newpage") == 0;
@@ -152,7 +213,7 @@ bool StartsBlock(std::string_view line, bool below) {
     }
     default: break;
     }
-    if (below && (line[0] == '|' || line[0] == ':' || line[0] == '-') && line.find('-') != std::string_view::npos && line.find('|') != std::string_view::npos && line.find_first_not_of("|-: \t") == std::string_view::npos) return true;   // a table's
+    if (below && (line[0] == '|' || line[0] == ':' || line[0] == '-') && RulesTable(line)) return true;
     if (!Digit(line[0])) return false;
     size_t digits = 0;
     while (digits < line.size() && Digit(line[digits])) digits++;
@@ -465,10 +526,7 @@ std::vector<doc::InlineSpan> Hidden(std::string& gap, int& anchors) {
             at++;
             continue;
         }
-        doc::InlineSpan span;
-        span.raw = true;
-        span.text = gap.substr(at, end - at);
-        hidden.push_back(std::move(span));
+        hidden.push_back(RawSpan(gap.substr(at, end - at)));
         gap.erase(at, end - at);
     }
     return hidden;
