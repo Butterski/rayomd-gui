@@ -404,8 +404,9 @@ RGUI_TEST("ui.highlight_limits") {
         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         CHECK(runs.size() <= MarkdownHighlighter::kMaxLineRuns);
         // Generous: a linear pass over 16 KiB takes well under a millisecond.
-        CHECK(ms < 50);
-        if (ms >= 50) std::printf("  %zu-byte line starting %.12s took %.1f ms\n", line.size(), line.c_str(), ms);
+        const double most = 50 * rgui::test::kSlow;
+        CHECK(ms < most);
+        if (ms >= most) std::printf("  %zu-byte line starting %.12s took %.1f ms\n", line.size(), line.c_str(), ms);
     }
     // A line over the inline cap keeps its block colours only and reads no more than the cap.
     {

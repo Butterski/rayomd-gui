@@ -611,7 +611,7 @@ double Milliseconds(std::string (*convert)(std::string_view), const std::string&
 }
 
 RGUI_TEST("doc.formula.hostile") {
-    constexpr double kMostMs = 400;   // far above what linear work takes, sanitizers included
+    constexpr double kMostMs = 200 * rgui::test::kSlow;   // far above what linear work takes
     std::string result;
 
     // More levels than the XML reader follows: nothing. Fewer, but more than a formula has: the inner
@@ -719,7 +719,7 @@ RGUI_TEST("doc.formula.speed") {
     }
     std::printf("doc.formula.speed: 1000 formulas, %zu bytes of Office Math in %.2f ms\n", bytes, best);
     CHECK(written > 0);
-    CHECK(best < 100);   // about 2 ms in a release build; sanitizers take their share
+    CHECK(best < 50 * rgui::test::kSlow);   // about 2 ms
 }
 
 } // namespace

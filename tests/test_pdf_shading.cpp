@@ -550,11 +550,7 @@ RGUI_TEST("pdf.shading_malformed") {
 
 // Each stops at its budget, or ends, in about a second.
 RGUI_TEST("pdf.shading_limits") {
-#if defined(__SANITIZE_ADDRESS__)
-    constexpr double kSlow = 10;
-#else
-    constexpr double kSlow = 1;
-#endif
+    using rgui::test::kSlow;
     const auto times = [](int count, const std::string& what) {
         std::string out;
         for (int i = 0; i < count; i++) out += what;

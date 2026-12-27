@@ -42,6 +42,13 @@ std::string Describe(const T& value) {
     }
 }
 
+// What a time bound, made for an optimized build, is multiplied by: sanitizers run about ten times slower.
+#if defined(__SANITIZE_ADDRESS__)
+inline constexpr double kSlow = 10;
+#else
+inline constexpr double kSlow = 1;
+#endif
+
 // The directory of the source tree and of the build (CMake's binary directory).
 const char* SourceDir();
 const char* BuildDir();

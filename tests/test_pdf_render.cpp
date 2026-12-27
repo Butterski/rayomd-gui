@@ -845,7 +845,7 @@ RGUI_TEST("pdf.render_hardening") {
     const rgui::pdf::RenderEnvironment environment{&rgui::pdftest::TestFontIndex(), &images, &fonts};
     double slowest = 0;
     int rendered = 0;
-    constexpr int kMutations = 10000;
+    constexpr int kMutations = static_cast<int>(10000 / rgui::test::kSlow);
     for (int i = 0; i < kMutations; i++) {
         size_t at = 0;
         switch (i % 4) {

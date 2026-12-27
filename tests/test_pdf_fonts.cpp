@@ -443,8 +443,7 @@ RGUI_TEST("pdf.font_cmaps") {
     CHECK(undrawn.font->Unsupported() == "font:cmap" && !undrawn.font->Source() && First(undrawn, "A").width == 345);
     PageWork little;
     little.decode = 500000;
-    CHECK_EQ(LoadComposite("/Encoding 8 0 R", "", program, "/Identity-H usecmap", &little).font->Unsupported(),
-             std::string_view("font:budget"));
+    CHECK(LoadComposite("/Encoding 8 0 R", "", program, "/Identity-H usecmap", &little).font->Unsupported() == "font:budget");
     CHECK(LoadComposite("/Encoding /UniJIS-UCS2-H", "", program).font->Unsupported() == "font:cmap");
     CHECK(LoadComposite("/Encoding /GBK-EUC-H", "", "").font->Unsupported() == "font:cmap");
     // Downwards: the origin is half the advance to the right and 880 up unless /W2 says otherwise.
@@ -986,10 +985,10 @@ RGUI_TEST("pdf.font_work") {
     CHECK(MillisecondsOf([&] {
               PageWork work;
               LoadFont(*file, file->Object(5), &TestFontIndex(), work);
-          }) < 60);
+          }) < 60 * rgui::test::kSlow);
     // A name of a megabyte is not folded.
     const Loaded named = Load("/Subtype /Type1 /BaseFont /" + std::string(1 << 20, 'n'), "", "", &TestFontIndex());
-    CHECK(named.milliseconds < 20);
+    CHECK(named.milliseconds < 20 * rgui::test::kSlow);
     // Text after a font that is not drawn keeps its place.
     const Loaded undrawn = LoadComposite("/Encoding /Identity-H",
                                          "/Subtype /CIDFontType0 /CIDSystemInfo << /Ordering (GB1) >> /W [7 [345]]", "");

@@ -776,7 +776,7 @@ RGUI_TEST("bench.doc_epub") {
         }
         double first = 1e9, second = 1e9;
         const size_t middle = chapter->find("</", chapter->size() / 2);
-        for (int run = 0; run < 15; run++) {
+        for (int run = 0; run < static_cast<int>(20 / rgui::test::kSlow); run++) {
             EpubReader reader;
             Package package = PackageOf(parts);
             auto start = std::chrono::steady_clock::now();

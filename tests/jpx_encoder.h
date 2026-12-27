@@ -75,7 +75,7 @@ inline int Ceil(int a, int b) { return a >= 0 ? (a + b - 1) / b : -(-a / b); }
 inline int CeilShift(int a, int n) { return Ceil(a, 1 << n); }
 inline uint32_t Any(uint32_t below) { return jbig2test::Random() % below; }
 
-inline std::string Number(uint32_t v, int bytes) {
+inline std::string Number(uint64_t v, int bytes) {
     std::string out;
     while (bytes-- > 0) out += static_cast<char>(v >> (8 * bytes));
     return out;

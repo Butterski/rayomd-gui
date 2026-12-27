@@ -170,7 +170,7 @@ bool CheckAccumulate(Rng& rng, const Variant<AccumulateFn>& variant, int testCas
     std::vector<uint8_t> refAlpha(width + 1);
     const uint32_t refAny = rgui_accumulate_row_scalar(refCells.data(), refAlpha.data(), width, evenOdd);
 
-    Buffer cellBuf(rng, cellBytes, rng.Below(32));
+    Buffer cellBuf(rng, cellBytes, 4 * rng.Below(8));
     Buffer alphaBuf(rng, width, rng.Below(32));
     cellBuf.Put(cells.data(), cellBytes);
     Buffer expectCells = cellBuf;
@@ -248,7 +248,7 @@ RGUI_TEST("kernels.blend_solid") {
                 dst[i] = Pixel(rng, dstMode);
                 coverage[i] = Coverage(rng, coverageMode);
             }
-            Buffer dstBuf(rng, n * 4, rng.Below(32));
+            Buffer dstBuf(rng, n * 4, 4 * rng.Below(8));
             Buffer coverageBuf(rng, n, rng.Below(32));
             dstBuf.Put(dst.data(), n * 4);
             coverageBuf.Put(coverage.data(), n);
@@ -284,8 +284,8 @@ RGUI_TEST("kernels.blend_span") {
                 src[i] = Pixel(rng, srcMode);
                 coverage[i] = Coverage(rng, coverageMode);
             }
-            Buffer dstBuf(rng, n * 4, rng.Below(32));
-            Buffer srcBuf(rng, n * 4, rng.Below(32));
+            Buffer dstBuf(rng, n * 4, 4 * rng.Below(8));
+            Buffer srcBuf(rng, n * 4, 4 * rng.Below(8));
             Buffer coverageBuf(rng, n, rng.Below(32));
             dstBuf.Put(dst.data(), n * 4);
             srcBuf.Put(src.data(), n * 4);
@@ -330,7 +330,7 @@ RGUI_TEST("kernels.blend_over") {
         }
         Rng rng{0x9E3779B97F4A7C15ull};
         for (size_t n = 0; n < 70 && ok; n++) {
-            Buffer dst(rng, n * 4, rng.Below(32));
+            Buffer dst(rng, n * 4, 4 * rng.Below(8));
             std::vector<uint32_t> pixels(n + 1);
             for (uint32_t& pixel : pixels) pixel = Pixel(rng, 1);
             dst.Put(pixels.data(), n * 4);
@@ -365,7 +365,7 @@ RGUI_TEST("kernels.span_over") {
         }
         Rng rng{0x9E3779B97F4A7C15ull};
         for (size_t n = 0; n < 70 && ok; n++) {
-            Buffer dst(rng, n * 4, rng.Below(32)), src(rng, n * 4, rng.Below(32));
+            Buffer dst(rng, n * 4, 4 * rng.Below(8)), src(rng, n * 4, 4 * rng.Below(8));
             std::vector<uint32_t> pixels(n + 1), over(n + 1);
             for (uint32_t& pixel : pixels) pixel = Pixel(rng, 1);
             for (uint32_t& pixel : over) pixel = Pixel(rng, 1);
@@ -423,7 +423,7 @@ RGUI_TEST("kernels.blend_mask") {
             std::vector<uint8_t> mask(maskBytes + 1);
             for (size_t i = 0; i < pixels; i++) dst[i] = Pixel(rng, pixelMode);
             for (size_t i = 0; i < maskBytes; i++) mask[i] = Coverage(rng, coverageMode);
-            Buffer dstBuf(rng, pixels * 4, rng.Below(32));
+            Buffer dstBuf(rng, pixels * 4, 4 * rng.Below(8));
             Buffer maskBuf(rng, maskBytes, rng.Below(32));
             dstBuf.Put(dst.data(), pixels * 4);
             maskBuf.Put(mask.data(), maskBytes);
@@ -506,7 +506,7 @@ RGUI_TEST("kernels.bilinear_row") {
             const uint32_t wy1 = rng.Below(3) == 0 ? 0 : rng.Below(256);
             std::vector<uint32_t> expect(n + 1);
             rgui_bilinear_row_scalar(rowA.data(), rowB.data(), wy1, xs.data(), ws.data(), n, expect.data());
-            Buffer dstBuf(rng, n * 4, rng.Below(32));
+            Buffer dstBuf(rng, n * 4, 4 * rng.Below(8));
             Buffer want = dstBuf;
             want.Put(expect.data(), n * 4);
             variant.fn(rowA.data(), rowB.data(), wy1, xs.data(), ws.data(), n, reinterpret_cast<uint32_t*>(dstBuf.Data()));
@@ -532,7 +532,7 @@ RGUI_TEST("kernels.transpose_pixels") {
             const bool up = rng.Below(2) != 0, down = rng.Below(2) != 0;
             std::vector<uint32_t> src(srcStride * h + 1);
             for (uint32_t& pixel : src) pixel = rng.U32();
-            Buffer out(rng, (dstStride * w + 1) * 4, rng.Below(32));
+            Buffer out(rng, (dstStride * w + 1) * 4, 4 * rng.Below(8));
             Buffer expect = out;
             const auto run = [&](TransposeFn fn, Buffer& to) {
                 uint32_t* const dst = reinterpret_cast<uint32_t*>(to.Data());
@@ -565,7 +565,7 @@ RGUI_TEST("kernels.reverse_pixels") {
             std::vector<uint32_t> src(n + 1), reversed(n + 1);
             for (uint32_t& pixel : src) pixel = rng.U32();
             rgui_reverse_pixels_scalar(reversed.data(), src.data(), n);
-            Buffer out(rng, n * 4, rng.Below(32));
+            Buffer out(rng, n * 4, 4 * rng.Below(8));
             Buffer expect = out;
             expect.Put(reversed.data(), n * 4);
             variant.fn(reinterpret_cast<uint32_t*>(out.Data()), src.data(), n);
@@ -602,7 +602,7 @@ RGUI_TEST("kernels.ycc") {
             std::vector<uint32_t> dst(n + 1);
             const uint8_t* const refPlanes[3] = {planes[0].data(), planes[1].data(), planes[2].data()};
             rgui_ycc_to_bgra_scalar(refPlanes, dst.data(), n);
-            Buffer dstBuf(rng, n * 4, rng.Below(32));
+            Buffer dstBuf(rng, n * 4, 4 * rng.Below(8));
             Buffer expect = dstBuf;
             expect.Put(dst.data(), n * 4);
 
@@ -649,7 +649,7 @@ void CheckSamples(const char* isa, SamplesFn fn, SamplesFn reference, size_t cha
         src.Put(samples.data(), n * channels);
         std::vector<uint32_t> pixels(n + 1);
         reference(samples.data(), pixels.data(), n);
-        Buffer dst(rng, n * 4, rng.Below(32));
+        Buffer dst(rng, n * 4, 4 * rng.Below(8));
         Buffer expect = dst;
         expect.Put(pixels.data(), n * 4);
         fn(src.Data(), reinterpret_cast<uint32_t*>(dst.Data()), n);
@@ -693,20 +693,22 @@ RGUI_TEST("kernels.cmyk") {
 
 using rgui::gfx::ImageKernels;
 
-// Runs `call` with the reference and each vector set over inputs of every length and offset: a random
-// source of `sourceBytes(n)` and a random target of `targetBytes(n)`, which all start with the same bytes.
-template <class SourceBytes, class TargetBytes, class Call>
+// Runs `call` with the reference and each vector set over inputs of every length and at every place such values may have: a
+// random source of `sourceBytes(n)`, read as `Source`, and a random target of `targetBytes(n)`, written as `Target`, which all
+// start with the same bytes.
+template <class Source, class Target, class SourceBytes, class TargetBytes, class Call>
 void CheckImageKernel(const char* test, SourceBytes sourceBytes, TargetBytes targetBytes, Call call) {
     for (const auto& variant : Variants<const ImageKernels*>(test, &rgui::gfx::kImageSse2, &rgui::gfx::kImageAvx2)) {
         Rng rng{0x2545F4914F6CDD1Dull};
         for (int testCase = 0; testCase < kCases; testCase++) {
             const size_t n = Length(rng, testCase);
-            const Buffer source(rng, sourceBytes(n), rng.Below(32));
-            Buffer target(rng, targetBytes(n), rng.Below(32));
+            Buffer source(rng, sourceBytes(n), sizeof(Source) * rng.Below(32 / sizeof(Source)));
+            Buffer target(rng, targetBytes(n), sizeof(Target) * rng.Below(32 / sizeof(Target)));
             Buffer expect = target;
             const uint64_t seed = rng.Next();
-            call(*variant.fn, source.bytes.data() + source.offset, target.Data(), n, Rng{seed});
-            call(rgui::gfx::kImageScalar, source.bytes.data() + source.offset, expect.Data(), n, Rng{seed});
+            const Source* const from = reinterpret_cast<const Source*>(source.Data());
+            call(*variant.fn, from, reinterpret_cast<Target*>(target.Data()), n, Rng{seed});
+            call(rgui::gfx::kImageScalar, from, reinterpret_cast<Target*>(expect.Data()), n, Rng{seed});
             if (!SameBytes(target, expect)) {
                 Report(variant.isa, testCase, std::string(test) + ", n " + std::to_string(n));
                 break;
@@ -717,22 +719,22 @@ void CheckImageKernel(const char* test, SourceBytes sourceBytes, TargetBytes tar
 
 RGUI_TEST("kernels.image_bits") {
     const auto packed = [](size_t n) { return (n + 7) / 8; };
-    CheckImageKernel("bitsToPixels", packed, [](size_t n) { return 4 * n; },
-                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng rng) {
-                         const uint32_t colors[2] = {rng.U32(), rng.U32()};
-                         k.bitsToPixels(source, colors, reinterpret_cast<uint32_t*>(target), n);
-                     });
+    CheckImageKernel<uint8_t, uint32_t>("bitsToPixels", packed, [](size_t n) { return 4 * n; },
+                                        [](const ImageKernels& k, const uint8_t* source, uint32_t* target, size_t n, Rng rng) {
+                                            const uint32_t colors[2] = {rng.U32(), rng.U32()};
+                                            k.bitsToPixels(source, colors, target, n);
+                                        });
     for (int shift = 1; shift <= rgui::gfx::kMaxReduceShift; shift++) {
         // Rows as long as a scan's: the widest cells take 256 pixels a step.
-        CheckImageKernel(
+        CheckImageKernel<uint8_t, uint16_t>(
             "countBits", [&](size_t n) { return packed(5 * n); },
             [&](size_t n) { return 2 * ((5 * n + (size_t(1) << shift) - 1) >> shift); },
-            [&](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-                k.countBits(source, reinterpret_cast<uint16_t*>(target), 5 * n, shift);
+            [&](const ImageKernels& k, const uint8_t* source, uint16_t* target, size_t n, Rng) {
+                k.countBits(source, target, 5 * n, shift);
             });
     }
     for (const int bits : {1, 2, 4, 16}) {
-        CheckImageKernel(
+        CheckImageKernel<uint8_t, uint8_t>(
             "unpackSamples", [&](size_t n) { return (n * static_cast<size_t>(bits) + 7) / 8; },
             [](size_t n) { return n; },
             [&](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
@@ -742,15 +744,14 @@ RGUI_TEST("kernels.image_bits") {
 }
 
 RGUI_TEST("kernels.image_sums") {
-    CheckImageKernel("meanOfFour", [](size_t n) { return 16 * n; }, [](size_t n) { return 4 * n; },
-                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-                         const uint32_t* const above = reinterpret_cast<const uint32_t*>(source);
-                         k.meanOfFour(above, above + 2 * n, reinterpret_cast<uint32_t*>(target), n);
-                     });
-    CheckImageKernel("addPixels", [](size_t n) { return 4 * n; }, [](size_t n) { return 8 * n; },
-                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-                         k.addPixels(reinterpret_cast<const uint32_t*>(source), reinterpret_cast<uint16_t*>(target), n);
-                     });
+    CheckImageKernel<uint32_t, uint32_t>("meanOfFour", [](size_t n) { return 16 * n; }, [](size_t n) { return 4 * n; },
+                                         [](const ImageKernels& k, const uint32_t* source, uint32_t* target, size_t n, Rng) {
+                                             k.meanOfFour(source, source + 2 * n, target, n);
+                                         });
+    CheckImageKernel<uint32_t, uint16_t>("addPixels", [](size_t n) { return 4 * n; }, [](size_t n) { return 8 * n; },
+                                         [](const ImageKernels& k, const uint32_t* source, uint16_t* target, size_t n, Rng) {
+                                             k.addPixels(source, target, n);
+                                         });
     for (int shift = 1; shift <= rgui::gfx::kMaxReduceShift; shift++) {
         for (const auto& variant :
              Variants<const ImageKernels*>("meanPixels", &rgui::gfx::kImageSse2, &rgui::gfx::kImageAvx2)) {
@@ -774,58 +775,56 @@ RGUI_TEST("kernels.image_sums") {
 RGUI_TEST("kernels.image_samples") {
     const auto once = [](size_t n) { return n; };
     const auto four = [](size_t n) { return 4 * n; };
-    CheckImageKernel("grayToPixels", once, four,
-                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-                         k.grayToPixels(source, reinterpret_cast<uint32_t*>(target), n);
-                     });
-    CheckImageKernel("invertSamples", once, once,
-                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-                         k.invertSamples(source, target, n);
-                     });
-    CheckImageKernel(
+    CheckImageKernel<uint8_t, uint32_t>("grayToPixels", once, four,
+                                        [](const ImageKernels& k, const uint8_t* source, uint32_t* target, size_t n, Rng) {
+                                            k.grayToPixels(source, target, n);
+                                        });
+    CheckImageKernel<uint8_t, uint8_t>("invertSamples", once, once,
+                                       [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+                                           k.invertSamples(source, target, n);
+                                       });
+    CheckImageKernel<uint8_t, uint8_t>(
         "doubleSamples", [](size_t n) { return (n + 1) / 2; }, once,
         [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
             k.doubleSamples(source, target, n);
         });
-    CheckImageKernel("interleaveInks", four, four,
-                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-                         const uint8_t* const planes[4] = {source, source + n, source + 2 * n, source + 3 * n};
-                         k.interleaveInks(planes, target, n);
-                     });
-    CheckImageKernel("invertedInks", [](size_t n) { return 5 * n; }, four,
-                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-                         k.invertedInks(reinterpret_cast<const uint32_t*>(source), source + 4 * n, target, n);
-                     });
-    CheckImageKernel(
+    CheckImageKernel<uint8_t, uint8_t>("interleaveInks", four, four,
+                                       [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+                                           const uint8_t* const planes[4] = {source, source + n, source + 2 * n, source + 3 * n};
+                                           k.interleaveInks(planes, target, n);
+                                       });
+    CheckImageKernel<uint32_t, uint8_t>("invertedInks", [](size_t n) { return 5 * n; }, four,
+                                        [](const ImageKernels& k, const uint32_t* source, uint8_t* target, size_t n, Rng) {
+                                            k.invertedInks(source, reinterpret_cast<const uint8_t*>(source + n), target, n);
+                                        });
+    CheckImageKernel<uint8_t, uint32_t>(
         "planesToPixels", [](size_t n) { return 3 * n; }, four,
-        [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
+        [](const ImageKernels& k, const uint8_t* source, uint32_t* target, size_t n, Rng) {
             const uint8_t* const planes[3] = {source, source + n, source + 2 * n};
-            k.planesToPixels(planes, reinterpret_cast<uint32_t*>(target), n);
+            k.planesToPixels(planes, target, n);
         });
-    CheckImageKernel(
+    CheckImageKernel<uint32_t, uint8_t>(
         "pixelsToRgb", four, [](size_t n) { return 3 * n; },
-        [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng) {
-            k.pixelsToRgb(reinterpret_cast<const uint32_t*>(source), target, n);
-        });
+        [](const ImageKernels& k, const uint32_t* source, uint8_t* target, size_t n, Rng) { k.pixelsToRgb(source, target, n); });
     for (const size_t distance : {1u, 2u, 3u, 4u, 8u}) {
-        CheckImageKernel("addLeft", once, once,
-                         [&](const ImageKernels& k, const uint8_t*, uint8_t* target, size_t n, Rng) {
-                             k.addLeft(target, n, distance);
-                         });
+        CheckImageKernel<uint8_t, uint8_t>("addLeft", once, once,
+                                           [&](const ImageKernels& k, const uint8_t*, uint8_t* target, size_t n, Rng) {
+                                               k.addLeft(target, n, distance);
+                                           });
     }
 }
 
 RGUI_TEST("kernels.image_masks") {
-    CheckImageKernel("clearKeyed", [](size_t n) { return 4 * n; }, [](size_t n) { return 4 * n; },
-                     [](const ImageKernels& k, const uint8_t* source, uint8_t* target, size_t n, Rng rng) {
-                         // Ranges wide enough that some pixels lie within all four.
-                         uint32_t low = 0, high = 0;
-                         for (int c = 0; c < 32; c += 8) {
-                             low |= rng.Below(64) << c;
-                             high |= (160 + rng.Below(96)) << c;
-                         }
-                         k.clearKeyed(source, low, high, reinterpret_cast<uint32_t*>(target), n);
-                     });
+    CheckImageKernel<uint8_t, uint32_t>("clearKeyed", [](size_t n) { return 4 * n; }, [](size_t n) { return 4 * n; },
+                                        [](const ImageKernels& k, const uint8_t* source, uint32_t* target, size_t n, Rng rng) {
+                                            // Ranges wide enough that some pixels lie within all four.
+                                            uint32_t low = 0, high = 0;
+                                            for (int c = 0; c < 32; c += 8) {
+                                                low |= rng.Below(64) << c;
+                                                high |= (160 + rng.Below(96)) << c;
+                                            }
+                                            k.clearKeyed(source, low, high, target, n);
+                                        });
     // Every colour under every mask, which is the lowest byte alone.
     std::vector<uint32_t> colors(1 << 16), masks(1 << 16);
     Rng rng{99};
@@ -930,7 +929,7 @@ RGUI_TEST("kernels.mul_row") {
         }
         Rng rng{0xD1B54A32D192ED03ull};
         for (size_t n = 0; n < 140; n++) {
-            Buffer a(rng, n, rng.Below(32)), b(rng, n, rng.Below(32)), p(rng, n * 4, rng.Below(32));
+            Buffer a(rng, n, rng.Below(32)), b(rng, n, rng.Below(32)), p(rng, n * 4, 4 * rng.Below(8));
             Buffer out(rng, n, rng.Below(32));
             std::vector<uint32_t> alpha(n + 1);
             std::memcpy(alpha.data(), p.Data(), n * 4);
@@ -1037,7 +1036,7 @@ RGUI_TEST("kernels.blend_modes") {
                 std::vector<uint32_t> d(n + 1), s(n + 1);
                 for (uint32_t& pixel : d) pixel = Pixel(rng, static_cast<uint32_t>(testCase % 3));
                 for (uint32_t& pixel : s) pixel = Pixel(rng, static_cast<uint32_t>(testCase % 3));
-                Buffer dst(rng, n * 4, rng.Below(32)), from(rng, n * 4, rng.Below(32));
+                Buffer dst(rng, n * 4, 4 * rng.Below(8)), from(rng, n * 4, 4 * rng.Below(8));
                 dst.Put(d.data(), n * 4);
                 from.Put(s.data(), n * 4);
                 Buffer want = dst;
@@ -1133,8 +1132,8 @@ RGUI_TEST("kernels.blend_masks") {
         Rng rng{0xBF58476D1CE4E5B9ull};
         for (int testCase = 0; testCase < kCases && ok; testCase++) {
             const size_t n = Length(rng, testCase);
-            Buffer from(rng, n * 4, rng.Below(32)), k(rng, n, rng.Below(32));
-            Buffer out(rng, n * 4, rng.Below(32)), bytes(rng, n, rng.Below(32));
+            Buffer from(rng, n * 4, 4 * rng.Below(8)), k(rng, n, rng.Below(32));
+            Buffer out(rng, n * 4, 4 * rng.Below(8)), bytes(rng, n, rng.Below(32));
             Buffer want = out, wantBytes = bytes;
             const auto pixels = [](Buffer& b) { return reinterpret_cast<uint32_t*>(b.Data()); };
             reference.between(pixels(want), pixels(from), k.Data(), n);
@@ -1194,7 +1193,7 @@ RGUI_TEST("kernels.idct") {
         const size_t stride = 8 + rng.Below(33);
         const size_t outBytes = 7 * stride + 8;
         Buffer outBuf(rng, outBytes, rng.Below(32));
-        Buffer inBuf(rng, sizeof(block), rng.Below(32));
+        Buffer inBuf(rng, sizeof(block), 2 * rng.Below(16));
         inBuf.Put(block, sizeof(block));
         const Buffer inBefore = inBuf;
         std::vector<uint8_t> out(outBuf.Data(), outBuf.Data() + outBytes);

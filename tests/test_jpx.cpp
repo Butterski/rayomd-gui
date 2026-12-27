@@ -977,7 +977,7 @@ RGUI_TEST("jpx.blocks") {
     std::vector<int32_t> v = noise(1), shifted(256);
     for (size_t i = 0; i < 256; i++) {
         v[i] *= 1 << 7;
-        if (i % 3 == 0) v[i] = (i % 2 ? 1 : -1) << 14;
+        if (i % 3 == 0) v[i] = (i % 2 ? 1 : -1) * (1 << 14);
         shifted[i] = i % 3 ? v[i] : v[i] * (1 << 15);
     }
     CHECK(decoded(v, 30, 15, jpxtest::BlockCoder(16, 16, 0, 0, shifted).Code(30)[0].data));

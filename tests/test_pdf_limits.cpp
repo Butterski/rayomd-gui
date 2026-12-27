@@ -42,14 +42,8 @@ using rgui::pdftest::NoHelvetica;
 using rgui::pdftest::PagePdf;
 using rgui::pdftest::Stream;
 using rgui::pdftest::TestEnvironment;
+using rgui::test::kSlow;
 using Clock = std::chrono::steady_clock;
-
-// Time bounds are for optimized builds; sanitizers run about ten times slower.
-#if defined(__SANITIZE_ADDRESS__)
-constexpr double kSlow = 10;
-#else
-constexpr double kSlow = 1;
-#endif
 
 double MsSince(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
