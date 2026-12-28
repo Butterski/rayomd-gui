@@ -383,9 +383,9 @@ on GitHub's runners (the CI runs of 2026-10-19 and 2026-10-20).
 | The same, 8 copies (42 KB, 40 pages) | 1.9 / 2.8 ms (3.2 / 3.8) |
 | The same, 70 copies (364 KB, 350 pages) | 3.7 / 5.3 ms (9.3 / 11.0) |
 | The same, 700 copies (3.6 MB, 3,500 pages; the build worker's part is 17 ms; p99 is the first keystroke after a whole build) | 19 / 40 ms (75 / 102) |
-| Keystroke to the EPUB / DOCX preview, typed in the editor, `tester.md`, median / p99 (2026-12-21) | **0.7 / 1.2 ms**, **0.7 / 1.0 ms** |
-| The same, 8 copies; 70 copies (364 KB, 281 Word pages); 700 copies (2,801 pages), medians | 1.5, 1.4 ms; 7.5, 6.7 ms; 76, 63 ms |
-| Keystroke on the Word page to the page, the same documents, medians | 0.7 ms; 1.5 ms; 6.7 ms; 62 ms |
+| Keystroke to the EPUB / DOCX preview, typed in the editor, `tester.md`, median / p99 (2026-12-28) | **0.6 / 1.1 ms**, **0.7 / 1.1 ms** |
+| The same, 8 copies; 70 copies (364 KB, 281 Word pages); 700 copies (2,801 pages), medians | 1.3, 1.2 ms; 6.8, 6.4 ms; 68, 56 ms |
+| Keystroke on the Word page to the page, the same documents, medians | 0.7 ms; 1.4 ms; 6.4 ms; 55 ms |
 | One keystroke in a 1 MiB document, editor and drawing, median / p99 | 0.15 / 0.20 ms (1.3.4: 0.17 / 0.20) |
 | A frame while the preview / the editor scrolls, 1788×1097 window, 40 pages, median / p99 | 3.1 / 4.0 ms, 3.1 / 3.8 ms (1.3.4: 3.0 / 3.8, 3.1 / 3.7) |
 | The same while an EPUB / a Word document scrolls (2026-12-21) | 2.3 / 3.1 ms, 2.2 / 2.8 ms (the PDF in that run: 2.1 / 3.1) |
