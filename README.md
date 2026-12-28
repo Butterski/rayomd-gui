@@ -9,7 +9,7 @@
 **Markdown on the left; the PDF, the EPUB or the Word pages on the right, updated as you type.**<br>
 A native desktop app for Omarchy, Wayland desktops and Windows. No browser. No Qt. No Electron.
 
-<a href="https://github.com/Butterski/rayomd-gui/releases/latest"><img alt="Version: 2.0.0" src="https://img.shields.io/badge/version-2.0.0-informational?style=for-the-badge"></a>
+<a href="https://github.com/Butterski/rayomd-gui/releases/latest"><img alt="Version: 2.1.0" src="https://img.shields.io/badge/version-2.1.0-informational?style=for-the-badge"></a>
 <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=for-the-badge"></a>
 <a href="https://omarchy.org"><img alt="Made for Omarchy" src="https://img.shields.io/badge/made%20for-Omarchy-7aa2f7?style=for-the-badge"></a>
 
@@ -29,10 +29,13 @@ A native desktop app for Omarchy, Wayland desktops and Windows. No browser. No Q
 
 </div>
 
-> [!NOTE]
-> The repository is private while the app is prepared for its first public release. Each version
-> is built for Linux, Arch Linux and Windows and published as a
-> [release](https://github.com/Butterski/rayomd-gui/releases/latest).
+> [!TIP]
+> **New in 2.1:** figures, tables and equations have names and [references](#editor-and-preview) that the
+> editor completes and checks. Pages of PDF files stand in a document as pictures, and the preview draws
+> them whatever program made them. Photos stand upright and can be [reduced](#export-options), a PDF can be
+> PDF/UA-2, and emoji are in colour where you switch them on. The
+> [Word page](#writing-on-the-word-page) leaves alone what stands around an edit. 2.0 brought the EPUB and
+> Word views, writing on the Word page, and opening Word and EPUB files.
 
 RayoMD GUI is the desktop app of [RayoMD](https://github.com/Butterski/rayomd): write Markdown and
 see the PDF, the EPUB e-book or the Word document it becomes as you type, then export it. The Word
@@ -74,7 +77,7 @@ apps. 23 Omarchy themes are built in for other desktops.
 <td valign="top">
 
 ### Small
-A **2.1 MB** Linux download and a 2.7 MB Windows download, with the three viewers. No browser engine,
+A **3.0 MB** Linux download and a 3.7 MB Windows download, with the three viewers. No browser engine,
 toolkit or runtime to install.
 
 </td>
@@ -97,16 +100,15 @@ with the platforms' exploit mitigations.
 
 ## Quick start
 
-While the repository is private, download the assets with a logged-in
-[GitHub CLI](https://cli.github.com) (`gh auth login`) or from the
-[release page](https://github.com/Butterski/rayomd-gui/releases/latest).
+Each version is built for Arch Linux, other Linux and Windows and published as a
+[release](https://github.com/Butterski/rayomd-gui/releases/latest).
 
 <details open>
 <summary><b>Omarchy and Arch Linux</b>: the package</summary>
 
 ```sh
-gh release download v2.0.0 --repo Butterski/rayomd-gui --pattern '*.pkg.tar.zst'
-sudo pacman -U rayomd-gui-2.0.0-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/Butterski/rayomd-gui/releases/download/v2.1.0/rayomd-gui-2.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U rayomd-gui-2.1.0-1-x86_64.pkg.tar.zst
 rayomd-gui notes.md
 ```
 
@@ -118,16 +120,16 @@ It installs the program, its menu entry and its icons.
 <summary><b>Other Linux</b>: glibc 2.34 or newer and a Wayland desktop</summary>
 
 ```sh
-gh release download v2.0.0 --repo Butterski/rayomd-gui --pattern '*-linux-x64.tar.gz'
-tar -xzf rayomd-gui-2.0.0-linux-x64.tar.gz
-./rayomd-gui-2.0.0-linux-x64/rayomd-gui notes.md
+curl -LO https://github.com/Butterski/rayomd-gui/releases/download/v2.1.0/rayomd-gui-2.1.0-linux-x64.tar.gz
+tar -xzf rayomd-gui-2.1.0-linux-x64.tar.gz
+./rayomd-gui-2.1.0-linux-x64/rayomd-gui notes.md
 ```
 
 For the application menu, put the program on your `PATH` and copy its menu entry and icons:
 
 ```sh
-install -Dm755 rayomd-gui-2.0.0-linux-x64/rayomd-gui ~/.local/bin/rayomd-gui
-cp -r rayomd-gui-2.0.0-linux-x64/share/. ~/.local/share/
+install -Dm755 rayomd-gui-2.1.0-linux-x64/rayomd-gui ~/.local/bin/rayomd-gui
+cp -r rayomd-gui-2.1.0-linux-x64/share/. ~/.local/share/
 ```
 
 </details>
@@ -135,7 +137,7 @@ cp -r rayomd-gui-2.0.0-linux-x64/share/. ~/.local/share/
 <details>
 <summary><b>Windows</b>: <code>rayomd-gui.exe</code></summary>
 
-Download `rayomd-gui-2.0.0-windows-x64.zip` from the
+Download `rayomd-gui-2.1.0-windows-x64.zip` from the
 [release page](https://github.com/Butterski/rayomd-gui/releases/latest), unpack it and
 start `rayomd-gui.exe`, or drop a Markdown file on it.
 
@@ -156,11 +158,11 @@ Windows and the tests: [Building](#building).
 
 </details>
 
-| Package | Size, 2.0.0 | For |
+| Package | Size, 2.1.0 | For |
 |---|---:|---|
-| `rayomd-gui-<version>-1-x86_64.pkg.tar.zst` | 2,202 KB | Omarchy and Arch Linux: `pacman -U` |
-| `rayomd-gui-<version>-linux-x64.tar.gz` | 2,140 KB | Linux with glibc 2.34 or newer: the program, its menu entry and icons |
-| `rayomd-gui-<version>-windows-x64.zip` | 2,663 KB | Windows x64: one `rayomd-gui.exe` |
+| `rayomd-gui-<version>-1-x86_64.pkg.tar.zst` | 3,103 KB | Omarchy and Arch Linux: `pacman -U` |
+| `rayomd-gui-<version>-linux-x64.tar.gz` | 3,040 KB | Linux with glibc 2.34 or newer: the program, its menu entry and icons |
+| `rayomd-gui-<version>-windows-x64.zip` | 3,682 KB | Windows x64: one `rayomd-gui.exe` |
 
 <p align="right"><a href="#readme-top">back to top ↑</a></p>
 
