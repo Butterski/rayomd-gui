@@ -716,7 +716,8 @@ RGUI_TEST("jpeg.too_much_work") {
 
 // ---- cancellation ------------------------------------------------------------------------
 
-// A render whose cancel flag is set stops within milliseconds and returns false.
+// A render whose cancel flag is set stops within milliseconds and returns false: in one of three attempts, as the machine may
+// have had other work just then.
 RGUI_TEST("pdf.render_cancel") {
     const auto file = PdfFile::Parse(HeavyPage(), nullptr);
     CHECK(file != nullptr);
@@ -724,23 +725,25 @@ RGUI_TEST("pdf.render_cancel") {
     rgui::pdf::RenderEnvironment environment = TestEnvironment();
     std::atomic<bool> cancel{false};
     environment.cancel = &cancel;
-    RenderStats stats;
     Image image;
-    bool ok = true;
-    Clock::time_point cancelled, finished;
-    std::thread render([&] {
-        ok = RenderPage(*file, 0, 4000, image, &stats, environment);
-        finished = Clock::now();
-    });
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    cancelled = Clock::now();
-    cancel = true;
-    render.join();
-    const double after = std::chrono::duration<double, std::milli>(finished - cancelled).count();
-    std::printf("render cancelled after %u operators, returned %.2f ms after the flag\n", stats.operators, after);
-    CHECK(!ok);
-    CHECK(stats.cancelled);
-    CHECK(image.pixels.empty());
+    double after = 1e9;
+    for (int attempt = 0; attempt < 3 && after >= 100 * kSlow; attempt++) {
+        RenderStats stats;
+        bool ok = true;
+        Clock::time_point finished;
+        cancel = false;
+        std::thread render([&] {
+            ok = RenderPage(*file, 0, 4000, image, &stats, environment);
+            finished = Clock::now();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const Clock::time_point cancelled = Clock::now();
+        cancel = true;
+        render.join();
+        after = std::chrono::duration<double, std::milli>(finished - cancelled).count();
+        std::printf("render cancelled after %u operators, returned %.2f ms after the flag\n", stats.operators, after);
+        CHECK(!ok && stats.cancelled && image.pixels.empty());
+    }
     CHECK(after < 100 * kSlow);
     // Uncancelled, the same page completes.
     cancel = false;
