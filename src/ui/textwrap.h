@@ -49,8 +49,9 @@ struct CellCursor {
 };
 
 // Wraps one line (without its '\n') at `wrapCells` (>= 1): the byte offsets where its second
-// and later rows start go to `breaks` (cleared first). Returns the line's cells unwrapped.
-uint32_t WrapLine(std::string_view line, int wrapCells, std::vector<uint32_t>& breaks);
+// and later rows start go to `breaks` (cleared first). Returns the line's cells unwrapped. With
+// `emoji` an emoji (text::EmojiLength) takes text::kEmojiCells and is never cut.
+uint32_t WrapLine(std::string_view line, int wrapCells, std::vector<uint32_t>& breaks, bool emoji = false);
 
 class WrapLayout {
 public:
@@ -71,6 +72,9 @@ public:
     // the narrower of the two widths.
     void SetWrapCells(const TextBuffer& buffer, int wrapCells);
     int WrapCells() const { return wrapCells_; }
+    // Emoji as WrapLine has them with `emoji`: off at first. A change wraps every line again.
+    void SetEmoji(const TextBuffer& buffer, bool on);
+    bool Emoji() const { return emoji_; }
 
     // After `edit` of `buffer`: rewraps the lines it touched, from the row before the edited
     // one until the rows line up with the old ones again, or, for an edit inside one line, up
@@ -131,6 +135,7 @@ private:
     void Add(size_t line, long delta);
 
     int wrapCells_ = 0;
+    bool emoji_ = false;
     // Per line: its cells (no break), or kWrapped | the index of its span in arena_.
     std::vector<uint32_t> info_;
     // Spans of the lines that wrap: capacity, count, then `capacity` slots for the breaks.

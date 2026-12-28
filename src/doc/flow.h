@@ -38,13 +38,14 @@ struct CharStyle {
     bool strike = false;
     bool code = false;         // inline code
     bool mark = false;         // highlighted text
+    bool keep = false;         // no line ends in it, as long as it fits one
     float size = 11;           // points, a script's before it is made smaller
     Color color = kBlack;
     Color fill = 0;            // behind the text
 
     bool operator==(const CharStyle& o) const {
         return family == o.family && script == o.script && bold == o.bold && italic == o.italic &&
-               underline == o.underline && strike == o.strike && code == o.code && mark == o.mark && size == o.size &&
+               underline == o.underline && strike == o.strike && code == o.code && mark == o.mark && keep == o.keep && size == o.size &&
                color == o.color && fill == o.fill;
     }
 };
@@ -78,6 +79,7 @@ struct ParagraphStyle {
     bool widowControl = true;
     bool breakBefore = false;  // starts a page
     bool contextual = false;   // no `before` and `after` against a neighbour of the same `name`
+    bool fromRight = false;    // runs from the right: its first line's indent, marker and lines start there
     bool preserve = false;     // white space as written, no wrapping at the end of a line's spaces (<pre>)
     float line = 1;
     float left = 0;            // indents within the container
@@ -92,7 +94,7 @@ struct ParagraphStyle {
     bool operator==(const ParagraphStyle& o) const {
         return role == o.role && level == o.level && align == o.align && rule == o.rule && keepNext == o.keepNext &&
                keepLines == o.keepLines && widowControl == o.widowControl && breakBefore == o.breakBefore &&
-               contextual == o.contextual && name == o.name && preserve == o.preserve && line == o.line && left == o.left && right == o.right && first == o.first &&
+               contextual == o.contextual && name == o.name && fromRight == o.fromRight && preserve == o.preserve && line == o.line && left == o.left && right == o.right && first == o.first &&
                before == o.before && after == o.after && tabs == o.tabs && mark == o.mark;
     }
 };
@@ -116,7 +118,7 @@ enum class ObjectKind : uint8_t {
     NoteNumber, // the note's own number, at its start
     Page,       // the page's number and the number of pages (a header's or footer's fields)
     Pages,
-    Label,      // a list item's box "☐" or "☑", which is not text of the document: `text`
+    Label,      // text in a box of its own `width`, as an EPUB's "☐" and "☑" of a task: `text`
 };
 
 struct Object {
@@ -128,7 +130,7 @@ struct Object {
     uint32_t id = 0;           // a note's
     float width = 0;           // 0: from the picture (its pixels at 96 to the inch), with `height`'s if that is given
     float height = 0;
-    float percent = 0;         // over 0: the width is this share of the container's instead
+    float percent = 0;         // over 0: the width is so many hundredths of the container's instead
     float drop = 0;            // how far below the baseline its bottom is
     float left = 0;            // room on its sides in a line; below 0 it reaches over what is beside it
     float right = 0;
@@ -168,7 +170,7 @@ struct Paragraph {
     uint32_t list = kNone;
     uint8_t listLevel = 0;
     bool item = false;
-    bool task = false;         // a task item (its box is a Label object)
+    bool task = false;         // a task item: its box is its first text, or a Label object
     bool sourced = false;      // source and sourceEnd are its content's place in the Markdown
     uint32_t source = 0;
     uint32_t sourceEnd = 0;
@@ -213,6 +215,11 @@ struct Cell {
     Borders borders;
     Sides padding;
     uint8_t valign = 0;        // 0 top, 1 middle, 2 bottom
+    // Of an automatic table: the least and the most its text's width may count for, 0 for as it is, and whether
+    // words may be cut wherever the column ends.
+    float least = 0;
+    float most = 0;
+    bool cuts = false;
 };
 struct Row {
     bool header = false;       // repeated on every page the table reaches
@@ -221,9 +228,10 @@ struct Row {
 };
 struct Table {
     std::vector<float> columns;   // their widths; for `automatic`, only their number counts
-    float indent = 0;
+    float indent = 0;          // from the left, or where it runs from the right from there
     float before = 0;
     float after = 0;
+    bool fromRight = false;    // its first column is at the right
     bool automatic = false;    // widths from the content (CSS), at most the container's
     Align align = Align::Left;
 };
@@ -326,7 +334,10 @@ struct Media {
     std::string name;
     std::shared_ptr<const std::string> bytes;
     std::shared_ptr<const std::string> svg;   // the vector picture `bytes` stands in for, when there is one
-    uint64_t key = 0;                          // of its bytes: equal for equal pictures
+    uint64_t key = 0;                          // of its bytes and `turn`: equal for equal pictures
+    // The EXIF orientation it is shown by, 1 to 8 (doc::PictureTurn): an EPUB's photos, as browsers and readers show
+    // them. 1 in a DOCX, whose pictures Word shows as their files are.
+    uint8_t turn = 1;
 };
 
 // A font an EPUB brings (@font-face), TrueType or OpenType.

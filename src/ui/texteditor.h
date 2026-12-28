@@ -8,18 +8,21 @@
 // margin, `# Start writing` as the placeholder.
 #pragma once
 
+#include "text/emoji.h"
 #include "text/textlayout.h"
 #include "ui/markdownhighlight.h"
 #include "ui/textbuffer.h"
 #include "ui/textwrap.h"
 #include "ui/ui.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rgui::ui {
@@ -71,8 +74,15 @@ public:
     // On by default. Off, the highlighter holds nothing and rows draw as they did without it.
     void SetSyntaxColors(bool on);
     bool SyntaxColors() const { return syntaxColors_; }
+    // Emoji as pictures (Context::SetEmoji draws them): each takes two cells (text::kEmojiCells), and the caret, the
+    // pointer and deleting go over all of its characters at once. Off by default.
+    void SetEmoji(bool on);
     // Wiki links and embeds coloured (Obsidian's dialect).
     void SetWikiLinks(bool on) { highlight_.SetWikiLinks(on); }
+    // Names marked as faults (MarkdownHighlighter::SetFaults).
+    void SetFaults(std::vector<std::string> unknown, std::vector<std::string> repeated) {
+        highlight_.SetFaults(std::move(unknown), std::move(repeated));
+    }
     const MarkdownHighlighter& Highlighter() const { return highlight_; }
     // The work units Frame gives the highlighter's scan, and the line bytes its view may
     // tokenize, per frame (MarkdownHighlighter::kFrameBudget, kViewBudget; tests set small ones).
@@ -89,6 +99,8 @@ public:
     std::string_view Text() { return buffer_.View(); }
     std::string CopyText() const { return buffer_.CopyText(); }
     const TextBuffer& Buffer() const { return buffer_; }
+    // The place before `pos`, to which Backspace takes: a character back, or an emoji shown as a picture.
+    size_t StepBack(size_t pos) const { return OutOfEmoji(buffer_.Prev(pos), false); }
     // Counts every change of the text (edits, undo, redo; not SetText).
     uint64_t Revision() const { return revision_; }
     // Called after every change of the text.
@@ -231,6 +243,24 @@ private:
     void EnsureCaretVisible();
     void ClampScroll();
 
+    // text::EmojiLength at `pos`.
+    size_t EmojiAt(size_t pos) const;
+    // The cells at `cell` of what is at `pos`, a character or an emoji, and its bytes: the next place of the caret is behind it.
+    int StepAt(size_t pos, const CellCursor& cell, size_t& len) const {
+        const uint32_t cp = buffer_.Decode(pos, len);
+        if (const size_t emoji = wrap_.Emoji() ? EmojiAt(pos) : 0) {
+            len = emoji;
+            return text::kEmojiCells;
+        }
+        return cell.Width(cp);
+    }
+    // `pos`, or where that is inside an emoji shown as a picture, the emoji's end (`after`) or start.
+    size_t OutOfEmoji(size_t pos, bool after) const;
+    size_t StepOn(size_t pos) const { return OutOfEmoji(buffer_.Next(pos), true); }
+
+    // Has the row being drawn show an emoji at `col`.
+    void NoteEmoji(std::string_view emoji, int col, int slot);
+
     // The cells of [rowStart, pos) on one row.
     int ColumnOf(size_t rowStart, size_t pos) const;
     // The position on visual row `row` nearest column `col` (cells, fractional).
@@ -265,6 +295,7 @@ private:
 
     std::string preedit_;
     int preeditCursor_ = -1;
+    int preeditCaret_ = 0;      // the cells before it, as DrawRow has drawn them
 
     bool dragging_ = false;
     int dragGranularity_ = 1;   // 1 characters, 2 words, 3 lines
@@ -292,6 +323,14 @@ private:
     // The glyphs of a row being drawn, by colour: kSyntaxRoleCount roles, then the selected ones.
     static constexpr int kSelectedSlot = kSyntaxRoleCount;
     std::vector<GlyphInstance> glyphs_[kSyntaxRoleCount + 1];
+    // Its emoji, their bytes one after the other in emojiText_.
+    struct RowEmoji {
+        uint32_t end = 0;     // in emojiText_
+        int col = 0;
+        int slot = 0;         // of glyphs_
+    };
+    std::vector<RowEmoji> emoji_;
+    std::string emojiText_;
 
     MarkdownHighlighter highlight_;
     bool syntaxColors_ = true;

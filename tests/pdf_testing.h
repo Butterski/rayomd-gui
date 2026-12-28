@@ -6,6 +6,7 @@
 #include "runner.h"
 
 #include "common/file_io.h"
+#include "core/flate.h"
 #include "pdf/renderer.h"
 #include "rayomd/tiny_pdf.h"
 #include "text/fontindex.h"
@@ -59,6 +60,14 @@ inline std::string LongMarkdown(int copies) {
     return out;
 }
 
+// `data` as a zlib stream (FlateDecode).
+inline std::string Compress(const std::string& data) {
+    std::vector<uint8_t> out(RayoMd::Flate::ZlibBound(data.size()));
+    RayoMd::Flate::Scratch scratch;
+    const size_t n = RayoMd::Flate::ZlibCompress(data, out.data(), scratch);
+    return std::string(reinterpret_cast<const char*>(out.data()), n);
+}
+
 // A stream object's body.
 inline std::string Stream(const std::string& data, const std::string& extra = "") {
     return "<< /Length " + std::to_string(data.size()) + extra + " >>\nstream\n" + data + "\nendstream";
@@ -98,6 +107,22 @@ inline std::string PagePdf(const std::string& content, const std::string& resour
         Stream(content)};
     bodies.insert(bodies.end(), extra.begin(), extra.end());
     return MakePdf(bodies);
+}
+
+// Whether the system has no face for Helvetica; says that `test` is skipped then.
+inline bool NoHelvetica(const char* test) {
+    const auto file = pdf::PdfFile::Parse(
+        PagePdf("BT /F1 10 Tf (H) Tj ET",
+                "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"), nullptr);
+    gfx::Image image;
+    pdf::RenderStats stats;
+    if (file) pdf::RenderPage(*file, 0, 20, image, &stats, TestEnvironment());
+    for (const std::string& what : stats.unknown) {
+        if (what != "font:no-substitute:Helvetica") continue;
+        std::printf("skip %s: no face for Helvetica (Liberation Sans, Arimo, ...)\n", test);
+        return true;
+    }
+    return false;
 }
 
 } // namespace rgui::pdftest

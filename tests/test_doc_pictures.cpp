@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doc/pictures.h"
+#include "doc_testing.h"
 #include "runner.h"
 
 #include "common/crc32.h"
@@ -257,8 +258,8 @@ struct Gif {
         return out + '\x3B';
     }
 
-    std::vector<uint32_t> Pixels() const {
-        std::vector<uint32_t> out(screenWidth * screenHeight, 0);
+    rgui::gfx::PixelVector Pixels() const {
+        rgui::gfx::PixelVector out(screenWidth * screenHeight, 0);
         for (size_t y = 0; y < height; y++) {
             for (size_t x = 0; x < width; x++) {
                 if (left + x >= screenWidth || top + y >= screenHeight) continue;
@@ -326,7 +327,7 @@ RGUI_TEST("doc.pictures.png") {
     Image image;
     for (const bool interlaced : {false, true}) {
         CHECK(DecodePicture(png.Write(interlaced), 0, 0, image));
-        CHECK(image.pixels == std::vector<uint32_t>({rgui::gfx::Premultiply(200, 100, 50, 128), PackArgb(255, 1, 2, 3)}));
+        CHECK(image.pixels == rgui::gfx::PixelVector({rgui::gfx::Premultiply(200, 100, 50, 128), PackArgb(255, 1, 2, 3)}));
         CHECK(!image.opaque);
     }
     png.color = 0;
@@ -334,7 +335,7 @@ RGUI_TEST("doc.pictures.png") {
     png.samples = {1, 3};
     for (const bool interlaced : {false, true}) {
         CHECK(DecodePicture(png.Write(interlaced), 0, 0, image));
-        CHECK(image.pixels == std::vector<uint32_t>({PackArgb(255, 85, 85, 85), PackArgb(255, 255, 255, 255)}));
+        CHECK(image.pixels == rgui::gfx::PixelVector({PackArgb(255, 85, 85, 85), PackArgb(255, 255, 255, 255)}));
         CHECK(image.opaque);
     }
 
@@ -455,6 +456,47 @@ RGUI_TEST("doc.pictures.reduced") {
     CHECK(!DecodePicture(Jpeg("arithmetic.jpg"), 0, 0, image));
 }
 
+// A photo turned as each orientation says, whole and reduced: every pixel where the unturned picture has it.
+RGUI_TEST("doc.pictures.turned") {
+    std::string jpeg;
+    CHECK(RayoMd::File::ReadAll(std::filesystem::path(rgui::test::SourceDir()) / "tests" / "data" / "jpeg" / "444.jpg", 1u << 24, jpeg));
+    int w = 0, h = 0;
+    CHECK(PictureSize(jpeg, w, h));
+    CHECK(w != h);
+    CHECK_EQ(int(rgui::doc::PictureTurn(jpeg)), 1);
+    CHECK_EQ(int(rgui::doc::PictureTurn("GIF89a")), 1);
+    CHECK_EQ(int(rgui::doc::PictureTurn(rgui::test::WithOrientation(jpeg, 9))), 1);
+    for (int turn = 1; turn <= 8; turn++) {
+        const std::string turned = rgui::test::WithOrientation(jpeg, turn);
+        CHECK_EQ(int(rgui::doc::PictureTurn(turned)), turn);
+        const uint8_t how = static_cast<uint8_t>(turn);
+        int across = 0, down = 0;
+        CHECK(PictureSize(turned, across, down, how));
+        CHECK_EQ(across, turn >= 5 ? h : w);
+        CHECK_EQ(down, turn >= 5 ? w : h);
+        for (const int part : {1, 2}) {
+            Image flat, image;
+            CHECK(DecodePicture(jpeg, (w + part - 1) / part, (h + part - 1) / part, flat));
+            CHECK(DecodePicture(turned, (across + part - 1) / part, (down + part - 1) / part, image, how));
+            CHECK_EQ(image.width, turn >= 5 ? flat.height : flat.width);
+            CHECK_EQ(image.height, turn >= 5 ? flat.width : flat.height);
+            CHECK(image.opaque);
+            bool same = true;
+            for (int y = 0; y < image.height && same; y++) {
+                for (int x = 0; x < image.width && same; x++) {
+                    // Where the pixel is in the file: EXIF names the sides that its first row and column are on.
+                    const int right = flat.width - 1, bottom = flat.height - 1;
+                    const std::pair<int, int> from[9] = {{}, {x, y}, {right - x, y}, {right - x, bottom - y}, {x, bottom - y},
+                                                         {y, x}, {y, bottom - x}, {right - y, bottom - x}, {right - y, x}};
+                    same = image.pixels[static_cast<size_t>(y * image.width + x)] ==
+                           flat.pixels[static_cast<size_t>(from[turn].second * flat.width + from[turn].first)];
+                }
+            }
+            CHECK(same);
+        }
+    }
+}
+
 RGUI_TEST("doc.pictures.gif") {
     for (unsigned bits = 1; bits <= 8; bits++) {
         for (const auto& [width, height] : {std::pair<size_t, size_t>{1, 1}, {3, 2}, {17, 9}, {200, 150}}) {
@@ -496,7 +538,7 @@ RGUI_TEST("doc.pictures.gif_damaged") {
         Gif gif = MakeGif(23, 19, 4, 2);
         gif.interlaced = interlaced;
         const std::string bytes = gif.Write();
-        const std::vector<uint32_t> pixels = gif.Pixels();
+        const rgui::gfx::PixelVector pixels = gif.Pixels();
         const std::vector<size_t> order = gif.RowOrder();
         size_t before = 0;
         for (size_t size = 0; size <= bytes.size(); size++) {
@@ -505,7 +547,7 @@ RGUI_TEST("doc.pictures.gif_damaged") {
             if (DecodeGif(std::string_view(bytes).substr(0, size), image)) {
                 CHECK_EQ(image.pixels.size(), pixels.size());
                 // The rows that came are right, the others transparent.
-                const auto row = [&](const std::vector<uint32_t>& from, size_t index) {
+                const auto row = [&](const rgui::gfx::PixelVector& from, size_t index) {
                     const auto begin = from.begin() + static_cast<std::ptrdiff_t>(order[index] * gif.width);
                     return std::vector<uint32_t>(begin, begin + static_cast<std::ptrdiff_t>(gif.width));
                 };
@@ -524,11 +566,11 @@ RGUI_TEST("doc.pictures.gif_damaged") {
     Image image;
     CHECK(!DecodeGif(header + std::string("\x02\x3C\x00\x00", 4), image));            // clear, 7
     CHECK(DecodeGif(header + std::string("\x02\x04\xF0\x00", 4), image));             // clear, 0, 0, 0, 15
-    CHECK(image.pixels == std::vector<uint32_t>({0xFF010203, 0xFF010203, 0, 0}));
+    CHECK(image.pixels == rgui::gfx::PixelVector({0xFF010203, 0xFF010203, 0, 0}));
     CHECK(!image.opaque);
     // An index past the colour table is transparent.
     CHECK(DecodeGif(header + std::string("\x02\x4C\x0A\x00", 4), image));             // clear, 1, 1, 5 (end)
-    CHECK(image.pixels == std::vector<uint32_t>({0xFF040506, 0xFF040506, 0, 0}));
+    CHECK(image.pixels == rgui::gfx::PixelVector({0xFF040506, 0xFF040506, 0, 0}));
     // No colours, no such code size, no frame, a screen of nothing or of too much.
     const auto with = [&](size_t at, std::string_view value) {
         std::string changed = header + std::string("\x02\x04\xF0\x00", 4);

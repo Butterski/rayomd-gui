@@ -4,8 +4,10 @@
 #pragma once
 
 #include "gfx/geometry.h"
+#include "gfx/kernels_blend.h"
 #include "gfx/path.h"
 #include "gfx/raster.h"
+#include "gfx/shader.h"
 #include "gfx/stroke.h"
 #include "gfx/surface.h"
 
@@ -15,33 +17,14 @@
 
 namespace rgui::gfx {
 
-struct GradientStop {
-    float offset = 0;  // 0..1, ascending
-    uint8_t r = 0;
-    uint8_t g = 0;
-    uint8_t b = 0;
-};
-
-// An axial gradient in the space of the path it fills (before the path's matrix): a pixel takes
-// t = ((p - p0) . (p1 - p0)) / |p1 - p0|^2, p its centre mapped back through the inverse matrix.
-// Below 0 or above 1, t is clamped where extendStart / extendEnd is set and the pixel is left
-// unpainted where it is not. The colour is interpolated in RGB, then premultiplied with alpha.
-struct LinearGradient {
-    PointF p0;
-    PointF p1;
-    std::vector<GradientStop> stops;
-    bool extendStart = true;
-    bool extendEnd = true;
-    uint8_t alpha = 255;
-};
-
-// A solid premultiplied colour, or a gradient when `gradient` is set.
+// What an area is painted with: a premultiplied colour, or, where `shader` is set, its colours times `alpha`.
 struct Paint {
     uint32_t color = 0xFF000000u;
-    std::shared_ptr<const LinearGradient> gradient;
+    const Shader* shader = nullptr;
+    uint8_t alpha = 255;
 
-    static Paint Solid(uint32_t premultiplied) { return Paint{premultiplied, nullptr}; }
-    static Paint Gradient(std::shared_ptr<const LinearGradient> g) { return Paint{0, std::move(g)}; }
+    static Paint Solid(uint32_t premultiplied) { return Paint{premultiplied, nullptr, 255}; }
+    static Paint Shaded(const Shader& shader, uint8_t alpha) { return Paint{0, &shader, alpha}; }
 };
 
 // An image resampled for one placement on a surface: the device rectangle the image covers
@@ -50,6 +33,14 @@ struct ImageSamples {
     RectI rect;
     std::vector<uint32_t> pixels;  // rect.Width() per row
     bool opaque = true;
+};
+
+// How much of what a layer holds comes through at each pixel: `alpha` within `bounds`, a row
+// bounds.Width() long, `outside` anywhere else.
+struct MaskPlane {
+    RectI bounds;
+    uint8_t outside = 0;
+    std::vector<uint8_t> alpha;
 };
 
 class Canvas {
@@ -70,14 +61,16 @@ public:
 
     // An opaque colour is stored; otherwise blended with full coverage.
     void FillRect(RectI rect, uint32_t color);
+    // All the clip lets through.
+    void FillClip(const Paint& paint);
     void FillPath(const Path& path, const Matrix& m, FillRule rule, const Paint& paint);
     void StrokePath(const Path& path, const Matrix& m, const StrokeStyle& style, const Paint& paint);
 
     // The image fills the unit square mapped by `unitSquareToDevice`: the square's point (u, v)
     // is image pixel position (u * width, v * height), v = 0 at the image's first row. Each
     // covered pixel samples the image at its centre mapped back (bilinear with edge clamping when
-    // `smooth`, else nearest), times `opacity`. An opaque image at an integer translation and
-    // scale 1, with no clip mask, is copied row by row.
+    // `smooth`, else nearest), times `opacity`. At an integer translation and scale 1 the image's
+    // rows are blended as they are, an opaque one with no clip mask copied.
     void DrawImage(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth);
     // Where DrawImage copies `image` row by row when the clip has no mask: an opaque, complete
     // image at full opacity, scale 1 and an integer translation, its device rectangle in
@@ -92,13 +85,21 @@ public:
     // Draws `samples` taken by SampleImage with this matrix, under the clip, times `opacity`.
     void DrawSamples(const ImageSamples& samples, const Matrix& unitSquareToDevice, uint8_t opacity);
 
+    // `paint` through the alpha of `image`, placed and sampled as DrawImage does.
+    void DrawStencil(const Image& image, const Matrix& unitSquareToDevice, const Paint& paint, bool smooth);
+
     // An 8-bit coverage mask (glyphs, icons) in `color`: alpha row r starts at alpha + r * stride
     // and covers dst.y0 + r; dst's size is the mask's.
     void DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t color);
+    void DrawMask(const uint8_t* alpha, int stride, RectI dst, const Paint& paint);
+
+    // Premultiplied pixels over what is there, times `opacity`: dst's row r starts at pixels + r * stride.
+    void DrawPixels(const uint32_t* pixels, int stride, RectI dst, uint8_t opacity);
 
     // Clips: a rectangle intersects the current clip; a path is rasterized into an 8-bit mask
-    // over its bounds within the current clip, times any mask already there. PopClip restores
-    // what was before the matching push.
+    // over its bounds within the current clip, times any mask already there. A path that is an
+    // upright rectangle gives the same coverage without a mask, wherever its edges lie. PopClip
+    // restores what was before the matching push.
     void PushClipRect(RectI rect);
     void PushClipPath(const Path& path, const Matrix& m, FillRule rule);
     void PopClip();
@@ -111,6 +112,29 @@ public:
     // Clip entries pushed (the surface's own not counted), and bytes of masks in use.
     size_t ClipDepth() const;
     size_t MaskBytes() const;
+
+    // Layers: what is drawn between BeginLayer and its end goes into pixels of its own, over `bounds` within
+    // the clip, under that rectangle as the only clip. An Isolated layer starts with nothing, OnBackdrop
+    // with what is under it; a Mask one does not care for the clip, only for the surface's columns.
+    // False, nothing begun, where there is nothing to cover, past kMaxLayers or 4 times the surface's
+    // pixels and 4 M held by all, and without budget: a layer costs the pixels it covers and
+    // something a row, its end twice the pixels, from BlendMode::Hue on eight times.
+    enum class Layer : uint8_t { Isolated, OnBackdrop, Mask, Tile };
+    static constexpr size_t kMaxLayers = 16;
+    bool BeginLayer(const RectI& bounds, Layer kind);
+    // Draws the layer on what it lies on, under the clip there, times `opacity` and `mask` (nullptr:
+    // none): an Isolated one in `mode`, one OnBackdrop in the place of its backdrop.
+    void EndLayer(BlendMode mode, uint8_t opacity, const MaskPlane* mask);
+    // Makes the layer a mask instead: the luminosity of its pixels over the opaque `ground`, or their
+    // alpha; through `transfer`, 256 bytes, when given. mask.outside stays.
+    void EndLayerAsMask(bool luminosity, uint32_t ground, const uint8_t* transfer, MaskPlane& mask);
+    // A layer that lies on nothing: a surface of its own, of any size, which begins clear and is the one
+    // SurfaceBounds tells of. EndTile gives its pixels, premultiplied, a row `width` long. Limits and costs
+    // are those of layers.
+    bool BeginTile(int width, int height);
+    void EndTile(PixelVector& pixels);
+    // The surface's rectangle, whatever layer is drawn into; within a tile the tile's.
+    const RectI& SurfaceBounds() const;
 
     // The budget every later drawing call spends (gfx/budget.h; nullptr: unlimited): fills and
     // strokes through the rasterizer and stroker, rectangles, masks and copied images one pixel

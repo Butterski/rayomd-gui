@@ -49,7 +49,10 @@ FlowView::FlowView(Platform& platform, doc::FontLibrary& fonts, ui::TextEditor& 
 
 void FlowView::SetLayout(std::shared_ptr<const doc::Layout> layout, std::shared_ptr<const doc::PageMap> map, uint64_t revision) {
     // Headers and footers are the same chunks from build to build unless they changed.
-    if (!layout_ || !layout || layout_->flow->bands != layout->flow->bands || layout_->flow->styles != layout->flow->styles) bands_.clear();
+    if (!layout_ || !layout || layout_->flow->bands != layout->flow->bands || layout_->flow->styles != layout->flow->styles ||
+        layout_->emoji != layout->emoji) {
+        bands_.clear();
+    }
     layout_ = std::move(layout);
     page_.SetMap(map, revision);
     map_ = std::move(map);
@@ -213,7 +216,7 @@ const doc::Layout& FlowView::Band(uint32_t band, float width, int page, int page
     const auto found = bands_.find(key);
     if (found != bands_.end()) return *found->second;
     if (bands_.size() >= kMaxBands) bands_.clear();
-    return *bands_.emplace(key, bandLayouter_.LayOutBand(layout_->flow, band, width, page, pages)).first->second;
+    return *bands_.emplace(key, bandLayouter_.LayOutBand(*layout_, band, width, page, pages)).first->second;
 }
 
 void FlowView::DrawPage(ui::Context& ctx, int index, ui::RectF rect) {
@@ -221,7 +224,7 @@ void FlowView::DrawPage(ui::Context& ctx, int index, ui::RectF rect) {
     const gfx::RectI device = ctx.ToDevice(rect);
     const float scale = static_cast<float>(device.Width()) / page.width;
     const float x = static_cast<float>(device.x0), y = static_cast<float>(device.y0);
-    app::FlowPainter painter(ctx.List(), *layout_, pictures_, scale);
+    app::FlowPainter painter(ctx.List(), *layout_, pictures_, ctx.Emoji(), scale);
     doc::TextPosition begin, end;
     const bool mine = page_.Map() && &page_.Map()->Of() == layout_.get();
     const ui::DerivedColors& colors = ctx.GetTokens().colors;
@@ -264,7 +267,7 @@ void FlowView::DrawPage(ui::Context& ctx, int index, ui::RectF rect) {
         if (band == doc::kNone) return;
         const doc::Layout& laid = Band(band, width, page.number, pages);
         const float top = foot ? page.height - section.footerAt - HeightOf(*laid.parts[0]) : section.headerAt;
-        app::FlowPainter(ctx.List(), laid, pictures_, scale).Band(x + page.left * scale, y + top * scale);
+        app::FlowPainter(ctx.List(), laid, pictures_, ctx.Emoji(), scale).Band(x + page.left * scale, y + top * scale);
     };
     draw(header, false);
     draw(footer, true);

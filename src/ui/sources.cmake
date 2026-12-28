@@ -2,9 +2,11 @@
 list(APPEND RGUI_CORE_SOURCES
     ui/compositor.cpp
     ui/displaylist.cpp
+    ui/emojipictures.cpp
     ui/icons.cpp
     ui/markdownedit.cpp
     ui/markdownhighlight.cpp
+    ui/markdownnames.cpp
     ui/settingsfile.cpp
     ui/texteditor.cpp
     ui/textbuffer.cpp

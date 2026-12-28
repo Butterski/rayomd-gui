@@ -4,19 +4,21 @@
 // previews (FlowBuilder). Requests come from the
 // UI thread; results go back to it through Platform::PostToUi. Besides the build, the worker does
 // the request's other O(n) and I/O work the UI thread must not: the text's word and line counts,
-// and reading and parsing the PDF theme file, and, when asked, the document's headings for the
-// editor's `[[` completion. It watches the notes a preview embeds (EmbedWatch) and the open
-// document's own file (WatchDocument), and says when one changed on disk; and it builds the book
+// and reading and parsing the PDF theme file, the document's names for the editor's `@` completion
+// and, when asked, its headings for the `[[` one. It watches the notes, pictures and PDF files a preview
+// shows (ShownFiles) and the open document's own file (WatchDocument), and says when one changed on disk; and it builds the book
 // of a note and the notes it links to for an export with linked notes.
 #pragma once
 
 #include "app/document.h"
 #include "app/flowbuild.h"
-#include "app/notes.h"
+#include "app/pdfpictures.h"
+#include "app/shownfiles.h"
 #include "app/sourcemap.h"
 #include "common/file_io.h"
 #include "pdf/reader.h"
 #include "rayomd/tiny_pdf.h"
+#include "ui/markdownnames.h"
 
 #include <atomic>
 #include <chrono>
@@ -29,6 +31,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -45,14 +48,13 @@ struct PreviewReady {
     // An EPUB's or DOCX's layout; nullptr when it could not be made, and for a PDF.
     std::shared_ptr<const doc::Layout> layout;
     std::shared_ptr<const doc::PageMap> map;   // a DOCX's places in the Markdown
-    // Only laid out in another width (RequestLayout): the text's stats, headings and errors are not set.
+    // Only laid out in another width (RequestLayout): the text's stats, headings, names and errors are not set.
     bool layoutOnly = false;
     // Keys of its pages computed on the worker (BuildWorker::SetPrefetch), for
     // PreviewPages::SetDocument.
     std::vector<pdf::PdfPageKey> pageKeys;
     uint32_t pages = 0;
-    uint32_t missingCharacters = 0;
-    uint32_t failedImages = 0;
+    std::string warnings;   // BuildWarnings
     // Cancelled: the build was abandoned (BuildWorker::CancelPreview); nothing else is set.
     TinyPdf::BuildError buildError = TinyPdf::BuildError::None;
     // Empty on success; else BuildErrorText of buildError, or why the PDF could not be read.
@@ -64,6 +66,10 @@ struct PreviewReady {
     SourceMap sourceMap;     // of the text built; empty when the build failed
     // The text's ATX headings (ui::markdown::DocumentHeadings) when the request asked for them.
     std::vector<std::string> headings;
+    // The names it gives to figures, tables, equations, listings and sections (ui::markdown::DocumentNames), and
+    // those it refers to without giving them or gives twice (a few: the engine's).
+    std::vector<ui::markdown::DocumentName> names;
+    TinyPdf::ReferenceFaults faults;
     // The text built, handed back so that the window copies the next one into its storage (a
     // long document's text is MBs the system would otherwise map afresh for every build).
     std::string text;
@@ -72,12 +78,10 @@ struct PreviewReady {
 struct ExportFinished {
     bool ok = false;
     // `Exported <file> (<pages> pages, <ms> ms)` (an EPUB: chapters; a DOCX: no count, as Word
-    // decides its pages) or `Export failed: <why>`.
+    // decides its pages) and BuildWarnings, or `Export failed: <why>`.
     std::string message;
     std::string path;  // the output path (UTF-8) as requested
     uint32_t pages = 0;  // an EPUB's: its chapters; a DOCX's: 0
-    uint32_t missingCharacters = 0;
-    uint32_t failedImages = 0;
     double ms = 0;  // build and write
     std::string themeFile;   // the request's theme file
     std::string themeError;  // why it could not be used (ExportSettings::themeError)
@@ -102,13 +106,19 @@ struct DocumentChange {
 const char* BuildErrorText(TinyPdf::BuildError error);
 // `<n> ms`, with one decimal below 10 ms.
 std::string FormatMs(double ms);
+// `1 page`, `3 pages`.
+std::string Count(size_t n, const char* word);
+// What of the document `result`'s file does not show as asked, for the status line: `; 1 image failed: offer.pdf is
+// encrypted; 2 characters missing`; empty for a file that has it all. `pictureFault`: why an image failed, when it is
+// known; `saved`: the document has a place its relative images are found from.
+std::string BuildWarnings(const TinyPdf::BuildResult& result, std::string_view pictureFault, bool saved);
 
 class BuildWorker {
 public:
     using PreviewCallback = std::function<void(PreviewReady)>;
     using ExportCallback = std::function<void(ExportFinished)>;
-    // How often the embedded notes are checked while the window has the focus.
-    static constexpr int kEmbedCheckMs = 2000;
+    // How often the files a preview shows are checked while the window has the focus.
+    static constexpr int kFileCheckMs = 2000;
     // How often the open document's file is checked, focused or not (an agent or another editor
     // rewrites it while the user reads the preview, often with the focus in that other window):
     // a change shows within a second. A check is one stat (RayoMd::File::StampOf; 4.4 µs in
@@ -162,9 +172,9 @@ public:
     // comes with BuildError::Cancelled (unless the build finished first). Exports go on.
     void CancelPreview();
 
-    // `onChanged` runs on the UI thread when a note the last preview embeds changed on disk
-    // (EmbedWatch), once until the next preview; set it before the first request.
-    void SetOnEmbedsChanged(std::function<void()> onChanged);
+    // `onChanged` runs on the UI thread when a note, picture or PDF file the last preview shows changed on disk
+    // (ShownFiles), once a change; set it before the first request.
+    void SetOnFilesChanged(std::function<void()> onChanged);
     // Runs on the worker's thread as soon as a preview's PDF is parsed, before the rest of its
     // PreviewReady is made and handed over: the preview starts rendering the pages it wants
     // (PreviewPages::Prefetch). The page keys it returns go into PreviewReady::pageKeys. Set it
@@ -172,12 +182,12 @@ public:
     using PrefetchFunction =
         std::function<std::vector<pdf::PdfPageKey>(const std::shared_ptr<const pdf::PdfFile>&, int generation)>;
     void SetPrefetch(PrefetchFunction prefetch);
-    // The window's focus. Gaining it checks the embedded notes and the document's file at once;
-    // while it lasts the notes are checked every kEmbedCheckMs (a stat each), on the worker's
+    // The window's focus. Gaining it checks the files shown and the document's file at once;
+    // while it lasts the files are checked every kFileCheckMs (a stat each), on the worker's
     // thread.
     void SetFocused(bool focused);
-    // Checks the embedded notes now (on the worker's thread).
-    void CheckEmbeds();
+    // Checks the files shown now (on the worker's thread).
+    void CheckFiles();
 
     // `onChanged` runs on the UI thread when the watched document's file changed on disk; set it
     // before the first WatchDocument.
@@ -210,7 +220,7 @@ private:
         bool alive = true;  // UI thread only
         PreviewCallback onPreview;
         ExportCallback onExport;
-        std::function<void()> onEmbedsChanged;
+        std::function<void()> onFilesChanged;
         std::function<void(DocumentChange)> onDocumentChanged;
     };
     // The open document's file (WatchDocument).
@@ -235,10 +245,14 @@ private:
     TinyPdf::BuildResult BuildPreviewPdf(Job& job, PreviewReady& ready, std::string& bytes);
     TinyPdf::BuildResult BuildPreviewFlow(Job& job, PreviewReady& ready);
     void RunExport(Job& job);
+    // Why the image `source` (PdfOptions::failedImage) of `job` is not shown, when it is of a PDF file; else empty. `files`:
+    // those its text shows. PreviewFault keeps the last preview's answer: it takes as long as the file is large.
+    static std::string PictureFault(const std::string& source, const Job& job, const ShownFiles& files);
+    std::string_view PreviewFault(const std::string& source, const Job& job);
     // Sets job.options.theme from job.themeFile (when it has one); the theme's error.
     std::string ApplyTheme(Job& job);
-    // Stats the watched notes; tells the UI thread when one changed.
-    void CheckWatched();
+    // Stats the files shown; tells the UI thread when one changed.
+    void CheckShownFiles();
     // Stats the open document's file; tells the UI thread when it changed.
     void CheckDocument();
 
@@ -263,16 +277,32 @@ private:
     // The cancel flag of the job being built (PdfOptions::cancel); reset when a job starts.
     std::atomic<bool> cancel_{false};
     bool focused_ = true;         // guarded by mutex_
-    bool checkEmbeds_ = false;    // guarded by mutex_: CheckEmbeds asked
+    bool checkFiles_ = false;     // guarded by mutex_: CheckFiles asked
     bool checkDocument_ = false;  // guarded by mutex_: focus-in asked
     std::optional<WatchedDocument> nextDocument_;   // guarded by mutex_: WatchDocument's, not taken yet
     bool documentWatched_ = false;  // guarded by mutex_: the last WatchDocument had a path
     WatchedDocument document_;    // worker thread only
     // When the next periodic check is due (worker thread only).
-    std::chrono::steady_clock::time_point embedsDue_, documentDue_;
+    std::chrono::steady_clock::time_point filesDue_, documentDue_;
     ThemeCache themeCache_;
-    EmbedWatch embeds_;           // worker thread only: the last preview's embedded notes
-    bool embedsReported_ = false; // worker thread only: their change was told
+    ShownFiles files_;            // worker thread only: the last preview's
+    // Worker thread only: PreviewFault's answer and what it depends on, and ShownFiles::Version when the file was looked for.
+    struct FaultAsked {
+        std::string source;
+        RayoMd::File::Path file;
+        RayoMd::File::Stamp stamp;
+        ExportFormat format = ExportFormat::Pdf;
+        TinyPdf::Internal::PdfPageRule rule = TinyPdf::Internal::PdfPageRule::Any;
+        bool slides = false;
+        bool saved = false;   // the document has a place: without one no file is missed
+        bool operator!=(const FaultAsked& o) const {
+            return source != o.source || file != o.file || stamp != o.stamp || format != o.format || rule != o.rule ||
+                   slides != o.slides || saved != o.saved;
+        }
+    };
+    FaultAsked faultAsked_;
+    uint32_t faultVersion_ = 0;
+    std::string fault_;
     // Worker thread only: the last preview's PDF (most often the one the window shows), whose
     // stream hashes (PdfFile::InheritHashes) and page tree (PdfFile::Parse) the next preview takes
     // over where unchanged.

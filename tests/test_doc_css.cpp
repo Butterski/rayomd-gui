@@ -80,7 +80,7 @@ RGUI_TEST("doc.css.selectors") {
     CHECK_EQ(styled("m n k o").color, kBlack);
 
     // What is not known matches nothing, and costs no other rule.
-    const Styled unknown("p:first-child, p::before, p + p, p ~ p, p[lang], p[class^=a], p:not(.x), {color:red} p{color:blue}");
+    const Styled unknown("p:first-line, p::before, p:first-child(2), p ~ p, p + , + p, p + > p, p[lang], p[class^=a], p:not(.x), {color:red} p{color:blue}");
     CHECK_EQ(unknown("p").color, kBlue);
     CHECK_EQ(Styled("p:hover{color:red}")("p").color, kBlack);
     CHECK_EQ(Styled("p, p:hover{color:red}")("p").color, kRed);
@@ -289,4 +289,141 @@ RGUI_TEST("doc.css.hostile") {
     CHECK_EQ(Styled(chain + "{color:red} p{color:blue}")("p p").color, kBlue);
     std::string nested(200000, '(');
     CHECK_EQ(Styled("p{color:red} b{" + nested)("p").color, kRed);
+}
+
+RGUI_TEST("doc.css.siblings") {
+    // An element after another, `before` null for the first of its parent; both in `parent`.
+    struct Element {
+        const char* name;
+        const char* classes = "";
+    };
+    const auto color = [](const StyleSheet& sheet, const Element* before, const Element& own, const Element& parent) {
+        CssElement above, first, element;
+        above.name = parent.name;
+        above.classes = parent.classes;
+        first.name = before ? before->name : "";
+        first.classes = before ? before->classes : "";
+        first.parent = element.parent = &above;
+        element.name = own.name;
+        element.classes = own.classes;
+        if (before) element.after = sheet.Following(first);
+        return sheet.Resolve(element, {}, {}, 12, 480).color;
+    };
+    StyleSheet sheet;
+    sheet.Add("li + li{color:red} .a > .t + *{color:green} hr+h1.x , hr + h2{color:blue} div > :first-child{color:lime}"
+              ".u:last-child + b{color:red} b:last-child i{color:red} i{color:teal}");
+    const Element li{"li"}, ul{"ul"}, t{"p", "t"}, p{"p"}, a{"div", "s a"}, hr{"hr"}, h1{"h1"}, h1x{"h1", "x"}, h2{"h2"}, div{"div"}, b{"b"}, u{"u", "u"};
+    CHECK_EQ(color(sheet, nullptr, li, ul), kBlack);
+    CHECK_EQ(color(sheet, &li, li, ul), kRed);
+    CHECK_EQ(color(sheet, &p, li, ul), kBlack);
+    CHECK_EQ(color(sheet, &t, p, a), kGreen);
+    CHECK_EQ(color(sheet, &t, p, ul), kBlack);
+    CHECK_EQ(color(sheet, &p, p, a), kBlack);
+    CHECK_EQ(color(sheet, &hr, h1, ul), kBlack);
+    CHECK_EQ(color(sheet, &hr, h1x, ul), kBlue);
+    CHECK_EQ(color(sheet, &hr, h2, ul), kBlue);
+    CHECK_EQ(color(sheet, nullptr, p, div), 0xFF00FF00u);
+    CHECK_EQ(color(sheet, &u, b, ul), kBlack);
+    // Three in a row.
+    StyleSheet chain;
+    chain.Add("a + b + i{color:red}");
+    CssElement one, two, three;
+    one.name = "a";
+    two.name = "b";
+    three.name = "i";
+    three.after = chain.Following(two);
+    CHECK_EQ(chain.Resolve(three, {}, {}, 12, 480).color, kBlack);
+    two.after = chain.Following(one);
+    three.after = chain.Following(two);
+    CHECK_EQ(chain.Resolve(three, {}, {}, 12, 480).color, kRed);
+    CHECK_EQ(StyleSheet().AskedOfSiblings(), 0u);
+    // More than there are bits for: the rest match nothing, and what matched before does.
+    std::string many;
+    for (int i = 0; i < 100; i++) many += ".c" + std::to_string(i) + " + p{color:red}";
+    StyleSheet wide;
+    wide.Add(many);
+    CHECK_EQ(color(wide, &t, p, ul), kBlack);
+    const Element first{"p", "c0"}, last{"p", "c99"};
+    CHECK_EQ(color(wide, &first, p, ul), kRed);
+    CHECK_EQ(color(wide, &last, p, ul), kBlack);
+
+    // Of the last child's rules its margin below.
+    const Styled below("p{margin:1em 0 2em} div > p:last-child{margin-bottom:0;color:red} .k{margin-bottom:3pt!important}");
+    CHECK_NEAR(below("div p").margin.bottom, 24, 1e-4);
+    CHECK_NEAR(below("div p").lastBelow, 0, 1e-4);
+    CHECK_EQ(below("div p").color, kBlack);
+    CHECK_NEAR(below("ul p").lastBelow, 24, 1e-4);
+    CHECK_NEAR(below("div p.k").lastBelow, 3, 1e-4);
+}
+
+RGUI_TEST("doc.css.formulas") {
+    const Styled styled(".w{--page: min(88vw, 40rem);--pad:1.5} .n{--page:10em}"
+                        ".w table{font-size:max(0.5em, min(0.9em, calc(var(--page) / var(--t))))}"
+                        ".w th{min-width:min(calc(1em * var(--w)), calc(var(--page) * (var(--w) + var(--pad)) / 100 - 1em * var(--pad)))}"
+                        ".a{width:calc(100% - 2em);padding-left:calc(-3px);margin-left:calc( -3pt + 1pt );line-height:calc(1 + .5);gap:1em 2em}"
+                        ".f{display:flex;gap:1em 2em} .r{aspect-ratio:3 / 2;width:var(--none, 7pt);height:var(--none)}"
+                        ".b{width:calc(1em * 1em);height:calc(1em + 1);max-width:calc(1em / 0);min-width:calc(1em +)}"
+                        ".c{width:clamp(1pt, 5pt, 3pt);height:min(3pt, 2pt, 4pt)} .l{width:var(--l);--l:calc(var(--l) + var(--l))}"
+                        ".x{overflow-wrap:anywhere}");
+    const auto table = [&](const char* path, const char* t) {
+        CssElement div, element;
+        div.name = "div";
+        div.classes = path;
+        element.name = "table";
+        element.parent = &div;
+        const CssStyle above = styled.sheet.Resolve(div, {}, t, 12, 480);
+        return styled.sheet.Resolve(element, above, {}, 12, 480).size;
+    };
+    CHECK_NEAR(table("w", "--t:10"), 0.9 * 12, 1e-4);
+    CHECK_NEAR(table("w", "--t:48"), 480 / 48.0, 1e-4);
+    CHECK_NEAR(table("w", "--t:500"), 6, 1e-4);
+    CHECK_NEAR(table("w n", "--t:12"), 12.0 * 10 / 12, 1e-4);   // an em is the element's that uses it
+    CHECK_NEAR(table("w", ""), 12, 1e-4);                       // no --t: as if nothing were said
+    CHECK_NEAR(styled("div.w table th", "--w:8").minWidth.value, 480 * 9.5 / 100 - 18, 1e-3);
+    CHECK_NEAR(styled("div.w table th", "--w:2").minWidth.value, 0, 1e-6);   // below 0
+    CHECK_NEAR(styled("i.a").width.value, 456, 1e-3);
+    CHECK_NEAR(styled("i.a").padding.left, 0, 1e-6);
+    CHECK_NEAR(styled("i.a").margin.left, -2, 1e-6);
+    CHECK_NEAR(styled("i.a").lineHeight, 1.5, 1e-6);
+    CHECK_NEAR(styled("i.a").gap, 0, 1e-6);
+    CHECK_NEAR(styled("i.f").gap, 24, 1e-6);
+    CHECK(styled("i.f").display == Display::Block);
+    CHECK_NEAR(styled("i.r").ratio, 1.5, 1e-6);
+    CHECK_NEAR(styled("i.r").width.value, 7, 1e-6);
+    CHECK(styled("i.r").height.unit == Length::Unit::None);
+    CHECK(styled("i.b").width.unit == Length::Unit::None && styled("i.b").height.unit == Length::Unit::None);
+    CHECK(styled("i.b").maxWidth.unit == Length::Unit::None && styled("i.b").minWidth.unit == Length::Unit::None);
+    CHECK_NEAR(styled("i.c").width.value, 3, 1e-6);
+    CHECK_NEAR(styled("i.c").height.value, 2, 1e-6);
+    CHECK(styled("i.l").width.unit == Length::Unit::None);      // and in no time
+    CHECK(styled("p.x b").anywhere && !styled("p b").anywhere);
+    // Variables pass on; a sheet's own over the parent's.
+    const Styled passed("a{--c:3pt} b{--c:5pt} i{width:var(--c)}");
+    CHECK_NEAR(passed("a u i").width.value, 3, 1e-6);
+    CHECK_NEAR(passed("a b u i").width.value, 5, 1e-6);
+    std::string many = "a{";
+    for (int i = 0; i < 100; i++) many += "--v" + std::to_string(i) + ":" + std::string(i, '1') + ";";
+    CHECK(Styled(many + "}")("a").variables->size() <= 16);
+    CHECK(!Styled("a{color:red}")("a").variables);
+}
+
+RGUI_TEST("doc.css.direction") {
+    const Styled styled("ul{margin-inline-start:3pt} .p{padding-left:1pt;padding-inline-start:5pt} .q{padding-inline-start:5pt;padding-left:1pt}"
+                        ".b{border:0 solid red;border-inline-start-width:2pt} .r{direction:rtl} .e{text-align:end} .l{text-align:left}");
+    // Browsers' indent of a list is where its lines start.
+    CHECK_NEAR(styled("ul").padding.left, 30, 1e-6);
+    CHECK_NEAR(styled("ul.r").padding.right, 30, 1e-6);
+    CHECK_NEAR(styled("ul.r").padding.left, 0, 1e-6);
+    CHECK_NEAR(styled("ul.r").margin.right, 3, 1e-6);
+    CHECK_NEAR(styled("i.r i.p").padding.right, 5, 1e-6);
+    CHECK_NEAR(styled("i.r i.p").padding.left, 1, 1e-6);
+    // Of one place said twice the later counts.
+    CHECK_NEAR(styled("i.p").padding.left, 5, 1e-6);
+    CHECK_NEAR(styled("i.q").padding.left, 1, 1e-6);
+    CHECK_NEAR(styled("i.r i.b").borders.right.width, 2, 1e-6);
+    CHECK_NEAR(styled("i.r i.b").borders.left.width, 0, 1e-6);
+    CHECK(styled("p").align == Align::Left && styled("p.r").align == Align::Right && styled("p.r p").align == Align::Right);
+    CHECK(styled("p.e").align == Align::Right && styled("p.r p.e").align == Align::Left);
+    CHECK(styled("p.r p.l").align == Align::Left && styled("p.r p.l p").align == Align::Left);
+    CHECK(styled("p", {}, "direction:rtl").fromRight && styled("p.r p", "direction:ltr").align == Align::Left);
 }

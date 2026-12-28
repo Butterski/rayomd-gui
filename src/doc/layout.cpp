@@ -4,6 +4,7 @@
 #include "common/text_utils.h"
 #include "doc/compose.h"
 #include "doc/hash.h"
+#include "text/emoji.h"
 
 #include <algorithm>
 #include <charconv>
@@ -33,6 +34,10 @@ std::string_view ChunkLayout::TextOf(uint32_t object) const {
     return found != texts.end() && found->object == object ? std::string_view(found->text) : std::string_view();
 }
 
+const PlacedEmoji* ChunkLayout::EmojiFrom(uint32_t at) const {
+    return std::upper_bound(emoji.data(), emoji.data() + emoji.size(), at, [](uint32_t a, const PlacedEmoji& b) { return a < b.end; });
+}
+
 struct Layouter::Impl {
     // A chunk's layout with what it depends on, and what numbering needs of the chunk.
     struct Kept {
@@ -41,6 +46,7 @@ struct Layouter::Impl {
         float maxHeight = 0;
         std::vector<uint32_t> listItems;    // its paragraphs with a marker
         std::vector<uint32_t> noteMarks;    // ids of the notes it refers to, in order
+        std::vector<uint32_t> ownSized;     // Flow::media of its pictures whose files give a side: another file, another room
     };
 
     explicit Impl(FontLibrary& library) : fonts(library), formulas(library), styles(library), composer(styles, formulas) {}
@@ -52,6 +58,10 @@ struct Layouter::Impl {
     std::vector<Kept> kept;                 // the last flow's chunks
     std::unordered_map<const Chunk*, Kept> keptNotes;
 
+    bool emoji = false;                     // Layout::emoji of the last
+
+    void SetEmoji(bool on);
+    void MeasureBands(const Flow& flow);
     void TakeStyles(const Flow& flow, Layout& layout);
     static Kept Facts(const std::shared_ptr<const Chunk>& chunk);
     void Number(const Flow& flow, const std::vector<Kept>& parts, size_t chunks, Layout& layout, std::vector<std::vector<float>>& pushes);
@@ -157,6 +167,7 @@ void Paginator::StartPage() {
     stacker_.Drop();
     for (Stacker::Open& open : stacker_.boxes) {
         open.top = stacker_.y;
+        open.rects = l_.rects.size();
         stacker_.y += TopEdge(BoxOf(open));
     }
     // Footnotes that go on from the page before take their room first.
@@ -181,7 +192,7 @@ void Paginator::EndPage() {
         const Stacker::Open& open = stacker_.boxes[i];
         const Box& box = BoxOf(open);
         edge += BottomEdge(box);
-        AppendBox(l_.rects, box, Part(open.part).boxes[open.box], top_ + open.top, top_ + edge);
+        AddBox(l_.rects, open.rects, box, Part(open.part).boxes[open.box], top_ + open.top, top_ + edge);
     }
     page_.footBegin = std::min(page_.footBegin != 0 ? page_.footBegin : 0xFFFFFFFFu, static_cast<uint32_t>(l_.placed.size()));
     PlaceNotes();
@@ -485,7 +496,7 @@ void Paginator::PlaceItem(uint32_t part, const std::vector<Item>& items, size_t 
         const Box& box = BoxOf(stacker_.boxes.back());
         stacker_.Leave(box);
         const Stacker::Open open = stacker_.boxes.back();
-        AppendBox(l_.rects, box, layout.boxes[open.box], top_ + open.top, top_ + stacker_.y);
+        AddBox(l_.rects, open.rects, box, layout.boxes[open.box], top_ + open.top, top_ + stacker_.y);
         stacker_.Pop();
         edges_ -= BottomEdge(box);
         return;
@@ -515,7 +526,7 @@ void Paginator::PlaceItem(uint32_t part, const std::vector<Item>& items, size_t 
             }
         }
         if (pageEmpty_ && !keepBefore_ && l_.flow->paged) before = -stacker_.Gap(0);
-        stacker_.Enter(box, {part, item.index, 0}, before);
+        stacker_.Enter(box, {part, item.index, 0, l_.rects.size()}, before);
         edges_ += BottomEdge(box);
         return;
     }
@@ -625,6 +636,28 @@ void Paginator::Sheets(const LayoutParams& params) {
 
 } // namespace
 
+// ---- emoji ------------------------------------------------------------------------------------------------
+
+// What was composed the other way is forgotten.
+void Layouter::Impl::SetEmoji(bool on) {
+    if (on == emoji) return;
+    emoji = on;
+    kept.clear();
+    keptNotes.clear();
+    composer.SetEmoji(on ? &fonts : nullptr);
+}
+
+// The emoji of headers and footers, so that the UI thread, which lays those out, has their advances at hand.
+void Layouter::Impl::MeasureBands(const Flow& flow) {
+    for (const std::shared_ptr<const Chunk>& band : flow.bands) {
+        for (size_t at = 0; at < band->text.size();) {
+            const size_t length = text::EmojiLength(band->text, at);
+            if (length != 0) fonts.EmojiAdvance(std::string_view(band->text).substr(at, length));
+            at += std::max<size_t>(length, 1);
+        }
+    }
+}
+
 // ---- numbers ----------------------------------------------------------------------------------------------
 
 void Layouter::Impl::TakeStyles(const Flow& flow, Layout& layout) {
@@ -641,7 +674,12 @@ Layouter::Impl::Kept Layouter::Impl::Facts(const std::shared_ptr<const Chunk>& c
         if (chunk->paragraphs[i].item) kept.listItems.push_back(i);
     }
     for (const Run& run : chunk->runs) {
-        if (run.object != kNone && chunk->objects[run.object].kind == ObjectKind::NoteMark) kept.noteMarks.push_back(chunk->objects[run.object].id);
+        if (run.object == kNone) continue;
+        const Object& object = chunk->objects[run.object];
+        if (object.kind == ObjectKind::NoteMark) kept.noteMarks.push_back(object.id);
+        if (object.kind == ObjectKind::Picture && object.media != kNone && (object.width <= 0 || object.height <= 0)) {
+            kept.ownSized.push_back(object.media);
+        }
     }
     return kept;
 }
@@ -709,15 +747,7 @@ float Layouter::Impl::MarkerPush(const Flow& flow, const Chunk& chunk, const Par
     // Two digits and a stop fit in the usual quarter inch.
     if (layout.labels[label].value < 100 && paragraph.listLevel == 0 && room >= 1.5f * font.size) return 0;
     const std::string text = MarkerText(layout, chunk, paragraph, label);
-    float width = 0;
-    for (size_t i = 0; i < text.size();) {
-        uint32_t cp = static_cast<unsigned char>(text[i]);
-        size_t length = 1;
-        if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, i, cp, length)) cp = 0xFFFD;
-        width += font.face->Find(cp).advance;
-        i += length;
-    }
-    width = width * font.size + 0.25f * font.size;
+    const float width = (font.face->Width(text) + 0.25f) * font.size;
     return width > room ? width - room : 0;
 }
 
@@ -786,6 +816,9 @@ std::shared_ptr<const Layout> Layouter::LayOut(const std::shared_ptr<const Flow>
     std::shared_ptr<Layout> layout = std::make_shared<Layout>();
     layout->flow = flow;
     layout->chunks = static_cast<uint32_t>(flow->chunks.size());
+    r.SetEmoji(r.fonts.Emoji());
+    layout->emoji = r.emoji;
+    if (r.emoji) r.MeasureBands(*flow);
     r.TakeStyles(*flow, *layout);
 
     // The chunks of the flow, with what is kept of them from the last one: the same ones at its start, then
@@ -851,6 +884,7 @@ std::shared_ptr<const Layout> Layouter::LayOut(const std::shared_ptr<const Flow>
             const auto number = layout->noteNumbers.find(id);
             key = key * 0x9E3779B97F4A7C15ull + (number != layout->noteNumbers.end() ? number->second : 0) + 1;
         }
+        for (const uint32_t media : parts[i].ownSized) key = key * 0x9E3779B97F4A7C15ull + flow->media[media].key;
         if (!numbers.pushes.empty()) {
             key ^= HashBytes(std::string_view(reinterpret_cast<const char*>(numbers.pushes.data()), numbers.pushes.size() * sizeof(float)));
         }
@@ -880,9 +914,12 @@ std::shared_ptr<const Layout> Layouter::LayOut(const std::shared_ptr<const Flow>
     return layout;
 }
 
-std::shared_ptr<const Layout> Layouter::LayOutBand(const std::shared_ptr<const Flow>& flow, uint32_t band, float width, int page, int pages) {
+std::shared_ptr<const Layout> Layouter::LayOutBand(const Layout& body, uint32_t band, float width, int page, int pages) {
+    const std::shared_ptr<const Flow>& flow = body.flow;
     std::shared_ptr<Layout> layout = std::make_shared<Layout>();
     layout->flow = flow;
+    layout->emoji = body.emoji;
+    impl_->SetEmoji(body.emoji);
     impl_->TakeStyles(*flow, *layout);
     ChunkNumbers numbers;
     numbers.page = page;
@@ -902,25 +939,32 @@ std::string_view TextOf(const ChunkLayout& part, const Span& span) {
 
 namespace {
 
-// Walks the characters of a text span: `each` gets a character's start, length and advance, and says
-// whether to go on.
-template <class Each>
-void Walk(const Layout& layout, const ChunkLayout& part, const Span& span, Each&& each) {
-    const std::string_view text = part.chunk->text;
-    const Typeface& face = layout.FaceOf(span);
-    for (uint32_t i = span.begin; i < span.end;) {
-        uint32_t cp = static_cast<unsigned char>(text[i]);
-        size_t length = 1;
-        if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, i, cp, length)) cp = 0xFFFD;
-        const float advance = face.Find(cp).advance * span.size + (cp == ' ' ? span.space : 0);
-        if (!each(i, static_cast<uint32_t>(length), advance)) return;
-        i += static_cast<uint32_t>(length);
-    }
+// Where the text position `at` in or at the end of a span is.
+float XIn(const Layout& layout, const ChunkLayout& part, const Span& span, uint32_t at) {
+    if (at >= span.end) return span.fromRight ? span.x : span.x + span.width;
+    float x = span.fromRight ? span.x + span.width : span.x;
+    if (span.object != kNone || part.chunk->text[span.begin] == '\t') return x;
+    Walk(part, span, layout.FaceOf(span), [&](uint32_t begin, uint32_t length, uint32_t, float advance) {
+        if (begin + length > at) return false;
+        x += span.fromRight ? -advance : advance;
+        return true;
+    });
+    return x;
 }
 
 } // namespace
 
 float XOf(const Layout& layout, const ChunkLayout& part, const Line& line, uint32_t at) {
+    if (line.mixed) {
+        // In the span that has it, else behind the one that ends last before it.
+        const Span* before = nullptr;
+        for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
+            const Span& span = part.spans[i];
+            if (at >= span.begin && at < span.end) return XIn(layout, part, span, at);
+            if (span.end <= at && (!before || span.end > before->end)) before = &span;
+        }
+        return before ? XIn(layout, part, *before, at) : line.x;
+    }
     float x = line.spanBegin < line.spanEnd ? part.spans[line.spanBegin].x : line.x;
     for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
         const Span& span = part.spans[i];
@@ -929,16 +973,26 @@ float XOf(const Layout& layout, const ChunkLayout& part, const Line& line, uint3
             x = span.x + span.width;
             continue;
         }
-        x = span.x;
-        if (span.object != kNone || part.chunk->text[span.begin] == '\t') return x;
-        Walk(layout, part, span, [&](uint32_t begin, uint32_t length, float advance) {
-            if (begin + length > at) return false;
-            x += advance;
-            return true;
-        });
-        return x;
+        return XIn(layout, part, span, at);
     }
     return x;
+}
+
+void Stretches(const Layout& layout, const ChunkLayout& part, const Line& line, uint32_t begin, uint32_t end,
+               std::vector<std::pair<float, float>>& stretches) {
+    stretches.clear();
+    if (!line.mixed) {
+        stretches.emplace_back(XOf(layout, part, line, begin), XOf(layout, part, line, end));
+        return;
+    }
+    for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
+        const Span& span = part.spans[i];
+        const uint32_t from = std::max(begin, span.begin), to = std::min(end, span.end);
+        if (from >= to) continue;
+        const float a = XIn(layout, part, span, from), b = XIn(layout, part, span, to);
+        if (!stretches.empty() && std::min(a, b) - stretches.back().second < 0.01f) stretches.back().second = std::max(a, b);
+        else stretches.emplace_back(std::min(a, b), std::max(a, b));
+    }
 }
 
 uint32_t PositionAt(const Layout& layout, const ChunkLayout& part, const Line& line, float x) {
@@ -946,14 +1000,16 @@ uint32_t PositionAt(const Layout& layout, const ChunkLayout& part, const Line& l
     uint32_t at = part.spans[line.spanBegin].begin;
     for (uint32_t i = line.spanBegin; i < line.spanEnd; i++) {
         const Span& span = part.spans[i];
-        if (x < span.x) return at;
-        at = span.end;
+        if (x < span.x) return line.mixed && i == line.spanBegin && span.fromRight ? span.end : at;
+        at = span.fromRight ? span.begin : span.end;
         if (x >= span.x + span.width) continue;
         if (span.object != kNone || part.chunk->text[span.begin] == '\t') return x < span.x + span.width / 2 ? span.begin : span.end;
+        // From the right the same, seen in a mirror.
+        const float to = span.fromRight ? 2 * span.x + span.width - x : x;
         float pen = span.x;
         uint32_t found = span.end;
-        Walk(layout, part, span, [&](uint32_t begin, uint32_t length, float advance) {
-            if (x < pen + advance / 2) {
+        Walk(part, span, layout.FaceOf(span), [&](uint32_t begin, uint32_t length, uint32_t, float advance) {
+            if (to < pen + advance / 2) {
                 found = begin;
                 return false;
             }

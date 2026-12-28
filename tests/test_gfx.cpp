@@ -9,9 +9,11 @@
 #include "gfx/canvas.h"
 #include "gfx/crc32.h"
 #include "gfx/kernels.h"
+#include "gfx/mesh.h"
 #include "gfx/path.h"
 #include "gfx/png_write.h"
 #include "gfx/raster.h"
+#include "gfx/shader.h"
 #include "gfx/stroke.h"
 #include "gfx/svgpath.h"
 
@@ -32,6 +34,18 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr float kKappa = 0.5522847498f;
+
+// A rectangle that a canvas does not know for one, a corner more on its top side: as a clip it is a mask.
+Path MaskRect(float x, float y, float w, float h) {
+    Path p;
+    p.MoveTo(x, y);
+    p.LineTo(x + w / 2, y);
+    p.LineTo(x + w, y);
+    p.LineTo(x + w, y + h);
+    p.LineTo(x, y + h);
+    p.Close();
+    return p;
+}
 
 // Collects the rasterizer's rows into a grid over its clip.
 struct Grid final : SpanSink {
@@ -474,51 +488,145 @@ RGUI_TEST("gfx.canvas_rect_and_mask") {
     CHECK(canvas.ClipBounds() == (RectI{0, 0, 16, 8}));
 }
 
-RGUI_TEST("gfx.canvas_gradient") {
-    Pixels px(128, 2, 0xFF102030u);
-    Canvas canvas(px.surface);
-    auto g = std::make_shared<LinearGradient>();
-    g->p0 = {10, 0};
-    g->p1 = {110, 0};
-    g->stops = {{0, 0, 0, 0}, {1, 255, 255, 255}};
-    g->extendStart = false;
-    g->extendEnd = false;
-    Path rect;
-    rect.AddRect(0, 0, 128, 1);
-    canvas.FillPath(rect, {}, FillRule::NonZero, Paint::Gradient(g));
-    CHECK_EQ(px.At(9, 0), 0xFF102030u);    // t < 0, not extended: unpainted
-    CHECK_EQ(px.At(10, 0), 0xFF010101u);   // t = 0.005
-    CHECK_EQ(px.At(59, 0), 0xFF7E7E7Eu);   // t = 0.495 -> 126
-    CHECK_EQ(px.At(109, 0), 0xFFFEFEFEu);  // t = 0.995
-    CHECK_EQ(px.At(110, 0), 0xFF102030u);  // t > 1, not extended
-    // Extended, three stops, half alpha, in a scaled space: x' = 2x.
-    g->extendStart = g->extendEnd = true;
-    g->stops = {{0, 255, 0, 0}, {0.5f, 0, 255, 0}, {1, 0, 0, 255}};
-    g->p0 = {5, 0};
-    g->p1 = {55, 0};  // device 10 .. 110
-    g->alpha = 128;
-    Path row1;
-    row1.AddRect(0, 1, 64, 1);
-    canvas.FillPath(row1, Matrix::Scale(2, 1), FillRule::NonZero, Paint::Gradient(g));
-    // x = 0: t clamped to 0, red at alpha 128 over 0xFF102030.
-    const uint32_t keep = 127;
-    auto over = [&](uint32_t r, uint32_t gg, uint32_t b) {
-        return PackArgb(255, static_cast<uint8_t>(Mul255(r, 128) + Mul255(0x10, keep)),
-                        static_cast<uint8_t>(Mul255(gg, 128) + Mul255(0x20, keep)),
-                        static_cast<uint8_t>(Mul255(b, 128) + Mul255(0x30, keep)));
-    };
-    CHECK_EQ(px.At(0, 1), over(255, 0, 0));
-    CHECK_EQ(px.At(120, 1), over(0, 0, 255));
-    // Device 60.5 / 2 = 30.25 user: t = 0.505 -> index 129 of 255: (0, 252, 3) between green and blue.
-    CHECK_EQ(px.At(60, 1), over(0, 252, 3));
-    // A gradient of no length paints nothing.
-    g->p1 = g->p0;
-    Pixels px2(4, 4, 0xFF000000u);
-    Canvas c2(px2.surface);
-    Path all;
-    all.AddRect(0, 0, 4, 4);
-    c2.FillPath(all, {}, FillRule::NonZero, Paint::Gradient(g));
-    CHECK_EQ(px2.At(1, 1), 0xFF000000u);
+// One colour everywhere, or the pixel's place in blue and green.
+class TestShader final : public rgui::gfx::Shader {
+public:
+    explicit TestShader(uint32_t color, bool places = false) : color_(color), places_(places) {}
+    void Row(int y, int x0, int n, uint32_t* out) const override {
+        for (int i = 0; i < n; i++) out[i] = places_ ? 0xFF000000u | static_cast<uint32_t>(y << 8 | (x0 + i)) : color_;
+    }
+    bool Opaque() const override { return places_ || color_ >> 24 == 255; }
+
+private:
+    uint32_t color_;
+    bool places_;
+};
+
+// A shader of one colour draws what the colour does, every way there is and under every clip.
+RGUI_TEST("gfx.canvas_shader") {
+    std::vector<uint8_t> glyph(12 * 10);
+    for (size_t i = 0; i < glyph.size(); ++i) glyph[i] = static_cast<uint8_t>(i * 29);
+    Image stencil;
+    stencil.width = 9;
+    stencil.height = 7;
+    for (uint32_t i = 0; i < 63; ++i) stencil.pixels.push_back((i * 37 & 255) << 24);
+    Path shape, round;
+    shape.AddRect(3.5f, 2.25f, 60, 21);
+    round.AddRoundRect(4.5f, 3, 70, 24, 6);
+    for (const uint32_t color : {0xFF90A0B0u, 0x60504030u, 0u}) {
+        const TestShader shader(color);
+        for (int clip = 0; clip < 4; ++clip) {
+            Pixels one(80, 30, 0xFF405060u), other(80, 30, 0xFF405060u);
+            for (int round2 = 0; round2 < 2; ++round2) {
+                Canvas canvas(round2 ? other.surface : one.surface);
+                const Paint paint = round2 ? Paint::Shaded(shader, 255) : Paint::Solid(color);
+                Path box;
+                box.AddRect(1.3f, 1.6f, 70, 26.2f);
+                if (clip & 1) canvas.PushClipPath(box, {}, FillRule::NonZero);
+                if (clip & 2) canvas.PushClipPath(round, {}, FillRule::NonZero);
+                canvas.FillPath(shape, {}, FillRule::NonZero, paint);
+                canvas.StrokePath(round, {}, {}, paint);
+                canvas.DrawMask(glyph.data(), 12, {60, 15, 72, 25}, paint);
+                canvas.DrawStencil(stencil, {30.5, 0, 0, 12.25, 3.5, 14.75}, paint, true);
+                canvas.PushClipRect({5, 4, 50, 9});
+                canvas.FillClip(paint);
+            }
+            CHECK(one.data == other.data);
+        }
+    }
+    // Its rows are asked for by the device's coordinates, in a band too; its alpha is coverage.
+    Pixels band(40, 10, 0xFFFFFFFFu);
+    Canvas canvas;
+    canvas.SetTarget(band.surface, 100);
+    const TestShader places(0, true);
+    canvas.PushClipRect({7, 95, 30, 105});
+    canvas.FillClip(Paint::Shaded(places, 255));
+    CHECK_EQ(band.At(7, 0), 0xFF006407u);
+    CHECK_EQ(band.At(29, 4), 0xFF00681Du);
+    CHECK_EQ(band.At(30, 4), 0xFFFFFFFFu);
+    CHECK_EQ(band.At(7, 5), 0xFFFFFFFFu);
+    canvas.PopClip();
+    const TestShader black(0xFF000000u);
+    canvas.FillClip(Paint::Shaded(black, 51));
+    CHECK_EQ(band.At(35, 9), 0xFFCCCCCCu);
+}
+
+// Triangles that share a side leave no pixel between them and draw none twice.
+RGUI_TEST("gfx.mesh") {
+    using rgui::gfx::MeshPainter;
+    using rgui::gfx::MeshPoint;
+    uint32_t state = 7;
+    const auto next = [&state] { return (state = state * 1103515245 + 12345) >> 8 & 0xFFFF; };
+    constexpr int kSide = 60, kCells = 6;
+    for (int round = 0; round < 200; ++round) {
+        MeshPoint at[kCells + 1][kCells + 1];
+        for (int j = 0; j <= kCells; ++j) {
+            for (int i = 0; i <= kCells; ++i) {
+                const bool edge = i == 0 || j == 0 || i == kCells || j == kCells;
+                at[j][i].x = 10.0 * i + (edge ? 0 : next() / 65536.0 * 4.8 - 2.4);
+                at[j][i].y = 10.0 * j + (edge ? 0 : next() / 65536.0 * 4.8 - 2.4);
+                at[j][i].c[0] = at[j][i].c[1] = at[j][i].c[2] = 1;
+            }
+        }
+        rgui::gfx::WorkBudget budget;
+        budget.pixels = 1000000;
+        std::vector<int> times(kSide * kSide, 0);
+        for (int j = 0; j < kCells; ++j) {
+            for (int i = 0; i < kCells; ++i) {
+                for (const bool lower : {false, true}) {
+                    std::vector<uint32_t> own(kSide * kSide, 0);
+                    MeshPainter(own.data(), {0, 0, kSide, kSide}, nullptr, 0, budget)
+                        .Triangle(lower ? at[j + 1][i + 1] : at[j][i], at[j][i + 1], at[j + 1][i]);
+                    for (size_t k = 0; k < own.size(); ++k) times[k] += own[k] != 0;
+                }
+            }
+        }
+        CHECK(std::all_of(times.begin(), times.end(), [](int n) { return n == 1; }));
+    }
+    // A pixel is the same whatever area is drawn of a triangle: in colours, inks and steps.
+    std::vector<uint32_t> ramp(256);
+    for (uint32_t i = 0; i < 256; ++i) ramp[i] = 0xFF000000u | i * 0x010203u;
+    for (int kind = 0; kind < 3; ++kind) {
+        const bool inks = kind == 1;
+        const uint32_t* const look = kind == 2 ? ramp.data() : nullptr;
+        for (int round = 0; round < 200; ++round) {
+            MeshPoint corners[3];
+            for (MeshPoint& corner : corners) {
+                corner.x = next() / 65536.0 * 90 - 15;
+                corner.y = next() / 65536.0 * 90 - 15;
+                for (float& level : corner.c) level = static_cast<float>(next() & 255);
+            }
+            rgui::gfx::WorkBudget budget;
+            const rgui::gfx::RectI part{static_cast<int>(next() % 30), static_cast<int>(next() % 30), 45, 50};
+            std::vector<uint32_t> all(kSide * kSide, 0);
+            std::vector<uint32_t> some(static_cast<size_t>(part.Width()) * static_cast<size_t>(part.Height()), 0);
+            MeshPainter whole(all.data(), {0, 0, kSide, kSide}, look, 255, budget, inks);
+            MeshPainter cut(some.data(), part, look, 255, budget, inks);
+            whole.Triangle(corners[0], corners[1], corners[2]);
+            cut.Triangle(corners[0], corners[1], corners[2]);
+            bool same = true;
+            for (int y = part.y0; y < part.y1; ++y) {
+                const auto row = some.begin() + static_cast<std::ptrdiff_t>(y - part.y0) * part.Width();
+                same = same && std::equal(row, row + part.Width(), all.begin() + y * kSide + part.x0);
+            }
+            CHECK(same);
+        }
+    }
+    // Colours from corner to corner, and places among steps.
+    std::vector<uint32_t> pixels(100, 0);
+    rgui::gfx::WorkBudget budget;
+    const MeshPoint a{0, 0, {0, 0, 0}}, b{10, 0, {100, 200, 0}}, c{0, 10, {0, 0, 250}};
+    MeshPainter(pixels.data(), {0, 0, 10, 10}, nullptr, 0, budget).Triangle(a, b, c);
+    CHECK_EQ(pixels[0], 0xFF0D0A05u);
+    CHECK_EQ(pixels[8], 0xFF0DAA55u);
+    CHECK_EQ(pixels[99], 0u);
+    const uint32_t steps[3] = {1, 2, 3};
+    const MeshPoint d{0, 0, {0, 0, 0}}, e{10, 0, {3, 0, 0}}, f{0, 10, {0, 0, 0}};
+    MeshPainter(pixels.data(), {0, 0, 10, 10}, steps, 2, budget).Triangle(d, e, f);
+    CHECK(pixels[0] == 1 && pixels[4] == 2 && pixels[8] == 3);
+    const MeshPoint nowhere{std::numeric_limits<double>::infinity(), 5, {}};
+    MeshPainter(pixels.data(), {0, 0, 10, 10}, steps, 2, budget).Triangle(d, nowhere, f);
+    CHECK_EQ(pixels[99], 0u);
 }
 
 RGUI_TEST("gfx.canvas_clip_path") {
@@ -561,6 +669,97 @@ RGUI_TEST("gfx.canvas_clip_path") {
     CHECK(canvas.ClipBounds() == (RectI{0, 0, 32, 16}));
 }
 
+// Rectangle clips, which make no masks, against the masks they stand for: every way of drawing under up
+// to three of them, a path among them or not, pushed or set in place, turned by quarters, mirrored.
+RGUI_TEST("gfx.canvas_clip_box") {
+    uint32_t state = 0x9E3779B9u;
+    const auto below = [&state](uint32_t n) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state % n;
+    };
+    // A coordinate in 256ths, on a pixel now and then.
+    const auto place = [&](uint32_t n) {
+        const float whole = static_cast<float>(below(n));
+        return whole + (below(4) ? static_cast<float>(below(256)) / 256 : 0);
+    };
+    Image picture;
+    picture.width = 9;
+    picture.height = 7;
+    for (uint32_t i = 0; i < 63; ++i) picture.pixels.push_back(0xFF000000u | i * 0x030507u);
+    Image stencil = picture;
+    for (uint32_t i = 0; i < 63; ++i) stencil.pixels[i] = (i * 37 & 255) << 24;
+    std::vector<uint8_t> glyph(12 * 10);
+    for (size_t i = 0; i < glyph.size(); ++i) glyph[i] = static_cast<uint8_t>(i * 29);
+    int worst = 0;
+    size_t exact = 0;
+    for (int round = 0; round < 6000; ++round) {
+        Pixels boxes(40, 30, 0xFF405060u), masks(40, 30, 0xFF405060u);
+        Canvas a(boxes.surface), b(masks.surface);
+        const uint32_t clips = 1 + below(3), rounded = below(3) ? 3 : below(clips);
+        const Matrix turns[] = {{}, {0, 1, 1, 0, 0, 0}, {-1, 0, 0, 1, 40, 0}, {0, -1, 1, 0, 0, 30}};
+        const Matrix m = turns[below(4)];
+        bool plain = true;
+        for (uint32_t i = 0; i < clips; ++i) {
+            const float x = place(20) - 2, y = place(15) - 2;
+            const float w = below(9) ? place(34) : place(2), h = below(9) ? place(28) : place(2);
+            Path box;
+            box.AddRect(x, y, w, h);
+            Path mask = MaskRect(x, y, w, h);
+            if (i == rounded) {
+                box = Path();
+                box.AddRoundRect(x, y, w + 4, h + 4, 3);
+                mask = box;
+                plain = false;
+            }
+            if (i > 0 && below(3) == 0) {
+                a.IntersectClipPath(box, m, FillRule::NonZero);
+                b.IntersectClipPath(mask, m, FillRule::NonZero);
+            } else {
+                a.PushClipPath(box, m, FillRule::NonZero);
+                b.PushClipPath(mask, m, FillRule::NonZero);
+            }
+            if (below(5) == 0) {
+                a.PushClipRect({3, 2, 30, 25});
+                b.PushClipRect({3, 2, 30, 25});
+            }
+        }
+        Path shape;
+        if (below(2)) {
+            shape.AddRect(place(20), place(15), place(30), place(20));
+        } else {
+            shape.AddRoundRect(place(20), place(15), 9 + place(20), 9 + place(10), 4);
+        }
+        const uint32_t color = below(2) ? 0xFF90A0B0u : 0x60504030u, kind = below(5);
+        const uint8_t opacity = below(2) ? 128 : 255;
+        const int left = static_cast<int>(below(30)), top = static_cast<int>(below(20));
+        const Matrix whole{9, 0, 0, 7, static_cast<double>(left), static_cast<double>(top)};
+        const Matrix at = below(2) ? whole : Matrix{17.5, 0, 0, 12.25, 3.5, 4.75};
+        for (Canvas* canvas : {&a, &b}) {
+            if (kind == 0) canvas->FillPath(shape, {}, FillRule::NonZero, Paint::Solid(color));
+            if (kind == 1) canvas->FillRect({left, top, left + 20, top + 9}, color);
+            if (kind == 2) canvas->DrawMask(glyph.data(), 12, {left, top, left + 12, top + 10}, color);
+            if (kind == 3) canvas->DrawImage(picture, at, opacity, true);
+            if (kind == 4) canvas->DrawStencil(stencil, at, Paint::Solid(color), true);
+        }
+        int most = 0;
+        for (size_t i = 0; i < boxes.data.size(); ++i) {
+            for (int shift = 0; shift < 32; shift += 8) {
+                const int one = static_cast<int>(boxes.data[i] >> shift & 255), two = static_cast<int>(masks.data[i] >> shift & 255);
+                most = std::max(most, std::abs(one - two));
+            }
+        }
+        if (plain) CHECK_EQ(a.MaskBytes(), size_t(0));
+        if (plain) CHECK_EQ(most, 0);
+        exact += most == 0;
+        worst = std::max(worst, most);
+    }
+    // A rounded clip under two box edges at one pixel: three factors, rounded in another order.
+    CHECK(worst <= 1);
+    CHECK(exact > 5900);
+}
+
 RGUI_TEST("gfx.canvas_image") {
     Image image;
     image.width = 13;
@@ -575,9 +774,7 @@ RGUI_TEST("gfx.canvas_image") {
         Pixels fast(32, 16, 0xFF203040u), general(32, 16, 0xFF203040u);
         Canvas a(fast.surface), b(general.surface);
         a.DrawImage(image, at, 255, smooth);
-        Path everything;
-        everything.AddRect(0, 0, 32, 16);
-        b.PushClipPath(everything, {}, FillRule::NonZero);  // a mask: the general path
+        b.PushClipPath(MaskRect(0, 0, 32, 16), {}, FillRule::NonZero);  // a mask: blended, not copied
         b.DrawImage(image, at, 255, smooth);
         CHECK(fast.data == general.data);
         CHECK_EQ(fast.At(5, 3), image.pixels[0]);
@@ -734,6 +931,45 @@ RGUI_TEST("gfx.canvas_image_upright") {
         }
         CHECK(same);
         if (!same) break;
+    }
+}
+
+// An image at scale 1 on whole pixels is blended without being sampled: as its samples are, whatever its alpha, the opacity,
+// the clip and its mask.
+RGUI_TEST("gfx.canvas_image_whole_pixels") {
+    uint32_t state = 2463534242u;
+    const auto next = [&](int below) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return static_cast<int>(state % static_cast<uint32_t>(below));
+    };
+    for (int round = 0; round < 300; ++round) {
+        Image image;
+        image.width = 1 + next(40);
+        image.height = 1 + next(12);
+        image.opaque = next(3) == 0;
+        for (int i = 0; i < image.width * image.height; ++i) {
+            const uint8_t alpha = image.opaque ? 255 : static_cast<uint8_t>(next(3) == 0 ? next(256) : next(2) * 255);
+            image.pixels.push_back(Premultiply(static_cast<uint8_t>(next(256)), static_cast<uint8_t>(next(256)), static_cast<uint8_t>(next(256)), alpha));
+        }
+        const Matrix at{static_cast<double>(image.width), 0, 0, static_cast<double>(image.height), static_cast<double>(next(40) - 8), static_cast<double>(next(24) - 6)};
+        const uint8_t opacity = static_cast<uint8_t>(next(2) == 0 ? 255 : 1 + next(255));
+        const RectI clip{next(20), next(10), 20 + next(28), 10 + next(14)};
+        const int mask = next(3);  // of a shape, of a rectangle between pixels, none
+        Path circle, between;
+        circle.AddRoundRect(4, 1, 38, 21, 10);
+        between.AddRect(4.25f, 1.5f, 33.5f, 19.25f);
+        Pixels direct(48, 24, 0xFF405060u), sampled(48, 24, 0xFF405060u);
+        for (Pixels* const pixels : {&direct, &sampled}) {
+            Canvas canvas(pixels->surface);
+            canvas.PushClipRect(clip);
+            if (mask < 2) canvas.PushClipPath(mask == 0 ? circle : between, {}, FillRule::NonZero);
+            ImageSamples samples;
+            if (pixels == &direct) canvas.DrawImage(image, at, opacity, true);
+            else if (canvas.SampleImage(image, at, true, samples)) canvas.DrawSamples(samples, at, opacity);
+        }
+        CHECK(direct.data == sampled.data);
     }
 }
 
@@ -1242,12 +1478,85 @@ RGUI_TEST("gfx.stroke_cull") {
     CHECK(WorkBudget::kUnlimited - budget.geometry < 20000);
 }
 
+// A path clip set again as it was costs nothing and gives the same; under another clip it is made anew.
+RGUI_TEST("gfx.canvas_clip_again") {
+    rgui::gfx::WorkBudget budget;
+    budget.pixels = 1u << 20;
+    Pixels px(60, 40, 0xFFFFFFFFu);
+    Canvas canvas(px.surface);
+    canvas.SetBudget(&budget);
+    Path round, box, other;
+    round.AddRoundRect(5.5f, 4.25f, 40, 30, 8);
+    box.AddRect(10.5f, 0, 30, 40);
+    other.AddRoundRect(5.5f, 4.25f, 40, 30, 7);
+    // The pixels it takes to clip by `clips` and fill, and what that draws.
+    const auto draw = [&](const std::vector<const Path*>& clips, std::vector<uint32_t>& drawn) {
+        std::fill(px.data.begin(), px.data.end(), 0xFFFFFFFFu);
+        const uint64_t before = budget.pixels;
+        for (const Path* clip : clips) canvas.PushClipPath(*clip, {}, FillRule::NonZero);
+        const uint64_t spent = before - budget.pixels;
+        canvas.FillRect({0, 0, 60, 40}, 0xFF000000u);
+        for (size_t i = 0; i < clips.size(); i++) canvas.PopClip();
+        drawn = px.data;
+        return spent;
+    };
+    std::vector<uint32_t> first, again, boxed, boxedAgain;
+    CHECK(draw({&round}, first) > 0);
+    CHECK_EQ(draw({&round}, again), uint64_t(0));
+    CHECK(first == again);
+    CHECK(draw({&box, &round}, boxed) > 0);
+    CHECK(boxed != first);
+    CHECK_EQ(draw({&box, &round}, boxedAgain), uint64_t(0));
+    CHECK(boxed == boxedAgain);
+    CHECK(draw({&other, &round}, boxed) > 0);
+    CHECK_EQ(draw({&round}, again), uint64_t(0));  // others between them do not matter
+    CHECK(first == again);
+    // Another matrix, rule, clip rectangle, box or mask around it makes another mask; the boxes and the masks
+    // here have the same bounds.
+    Path crossed = round, wider;
+    wider.AddRect(10.25f, 0, 30.5f, 40);
+    crossed.AddRoundRect(12, 9, 20, 15, 4);
+    const auto under = [&](int kind) {
+        std::fill(px.data.begin(), px.data.end(), 0xFFFFFFFFu);
+        const uint64_t before = budget.pixels;
+        if (kind == 3) canvas.PushClipRect({0, 0, 60, 20});
+        const Path* const paths[] = {&box, &wider, &round, &other};
+        if (kind > 3) canvas.PushClipPath(*paths[kind - 4], {}, FillRule::NonZero);
+        const uint64_t around = before - budget.pixels;
+        canvas.PushClipPath(crossed, kind == 1 ? Matrix::Translate(3, 2) : Matrix(),
+                            kind == 2 ? FillRule::EvenOdd : FillRule::NonZero);
+        const bool made = before - budget.pixels > around;
+        canvas.FillRect({0, 0, 60, 40}, 0xFF000000u);
+        canvas.PopClip();
+        if (kind > 2) canvas.PopClip();
+        return std::make_pair(made, px.data);
+    };
+    const auto plain = under(0);
+    CHECK(plain.first && !under(0).first);
+    for (int kind = 1; kind <= 7; ++kind) {
+        const auto changed = under(kind);
+        CHECK(changed.first && changed.second != plain.second);
+        CHECK(under(0).second == plain.second);
+    }
+    // One that the budget cut off is not kept.
+    budget.pixels = 1500;
+    other.AddRect(1, 1, 3, 3);
+    draw({&other}, again);
+    CHECK(budget.Stopped());
+    budget = {};
+    budget.pixels = 1u << 20;
+    CHECK(draw({&other}, again) > 0);
+    // A point that begins nothing leaves a rectangle one.
+    box.MoveTo(3, 3);
+    canvas.PushClipPath(box, {}, FillRule::NonZero);
+    CHECK_EQ(canvas.MaskBytes(), size_t(0));
+}
+
 // A clip set again in place multiplies into the top clip's own mask; the result is the
 // pushed one's.
 RGUI_TEST("gfx.canvas_clip_in_place") {
-    Path a, b, square;
-    a.AddRect(4.5f, 2.25f, 20, 20);
-    b.AddRect(10.25f, 6.5f, 18, 20);
+    const Path a = MaskRect(4.5f, 2.25f, 20, 20), b = MaskRect(10.25f, 6.5f, 18, 20);
+    Path square;
     square.AddRect(0, 0, 32, 32);
     Pixels pushed(32, 32, 0xFF000000u), merged(32, 32, 0xFF000000u);
     {
@@ -1278,6 +1587,165 @@ RGUI_TEST("gfx.canvas_clip_in_place") {
             CHECK_EQ(pushed.At(x, y), merged.At(x, y));
         }
     }
+}
+
+// Layers: clips at their end, what they leave behind, and what refuses one.
+RGUI_TEST("gfx.canvas_layers") {
+    using rgui::gfx::BlendMode;
+    using rgui::gfx::MaskPlane;
+    using Layer = Canvas::Layer;
+    constexpr uint32_t kBlue = 0xFF0000FFu, kWhite = 0xFFFFFFFFu;
+    Pixels px(48, 40, kBlue);
+    Canvas canvas(px.surface);
+    // Half of a white square, through a soft clip and a mask that is smaller than it.
+    MaskPlane mask;
+    mask.bounds = {8, 8, 20, 30};
+    mask.outside = 51;
+    mask.alpha.assign(12 * 22, 255);
+    canvas.PushClipPath(MaskRect(4.5f, 4, 30, 30), {}, FillRule::NonZero);
+    CHECK(canvas.BeginLayer({2, 6, 30, 40}, Layer::Isolated));
+    CHECK(canvas.ClipBounds() == (RectI{4, 6, 30, 34}));
+    CHECK_EQ(canvas.ClipDepth(), size_t(2));
+    canvas.FillRect({0, 0, 48, 40}, kWhite);
+    canvas.PushClipRect({10, 10, 12, 12});  // left in it: gone with it
+    canvas.EndLayer(BlendMode::Normal, 128, &mask);
+    CHECK_EQ(canvas.ClipDepth(), size_t(1));
+    CHECK_EQ(px.At(10, 10), 0xFF8080FFu);   // 255 * 128
+    CHECK_EQ(px.At(25, 10), 0xFF1A1AFFu);   // * 51 outside the mask
+    CHECK_EQ(px.At(4, 10), 0xFF0D0DFFu);    // and half of the clip's edge
+    CHECK(px.At(3, 10) == kBlue && px.At(10, 5) == kBlue && px.At(31, 10) == kBlue && px.At(10, 34) == kBlue);
+    canvas.PopClip();
+    // On the backdrop: what is not drawn stays to the bit, at any opacity.
+    for (size_t i = 0; i < px.data.size(); ++i) px.data[i] = static_cast<uint32_t>(i) * 2654435761u | 0xFF000000u;
+    const std::vector<uint32_t> before = px.data;
+    for (const int opacity : {255, 254, 128, 1, 0}) {
+        CHECK(canvas.BeginLayer({0, 0, 48, 40}, Layer::OnBackdrop));
+        canvas.EndLayer(BlendMode::Normal, static_cast<uint8_t>(opacity), nullptr);
+        CHECK(px.data == before);
+    }
+    CHECK(canvas.BeginLayer({0, 0, 48, 40}, Layer::OnBackdrop));
+    canvas.FillRect({0, 0, 10, 10}, kWhite);
+    canvas.EndLayer(BlendMode::Normal, 255, nullptr);
+    CHECK(px.At(9, 9) == kWhite && px.At(10, 9) == before[9 * 48 + 10]);
+    // A mask of a layer: beyond the clip, but not the surface's columns.
+    canvas.PushClipRect({0, 0, 4, 4});
+    CHECK(canvas.BeginLayer({-5, 30, 60, 50}, Layer::Mask));
+    CHECK(canvas.ClipBounds() == (RectI{0, 30, 48, 50}));
+    canvas.FillRect({0, 30, 24, 50}, 0x80800000u);
+    uint8_t turned[256];
+    for (int i = 0; i < 256; ++i) turned[i] = static_cast<uint8_t>(255 - i);
+    canvas.EndLayerAsMask(true, 0xFFFFFFFFu, turned, mask);
+    CHECK(mask.bounds == (RectI{0, 30, 48, 50}));
+    CHECK(mask.alpha.size() == 48 * 20 && mask.alpha[0] == 89 && mask.alpha[47] == 0 && mask.outside == 51);
+    CHECK(canvas.BeginLayer({0, 0, 8, 8}, Layer::Mask));
+    canvas.FillRect({0, 0, 4, 8}, 0x80800000u);
+    canvas.EndLayerAsMask(false, 0, nullptr, mask);
+    CHECK(mask.alpha.size() == 64 && mask.alpha[3] == 128 && mask.alpha[4] == 0);
+    canvas.PopClip();
+    CHECK(px.At(9, 9) == kWhite);
+    // Nothing to cover, too many, no budget; the canvas goes on where it was.
+    CHECK(!canvas.BeginLayer({50, 0, 60, 10}, Layer::Isolated));
+    for (size_t i = 0; i < Canvas::kMaxLayers; ++i) CHECK(canvas.BeginLayer({0, 0, 48, 40}, Layer::Isolated));
+    CHECK(!canvas.BeginLayer({0, 0, 48, 40}, Layer::Isolated));
+    canvas.FillRect({0, 0, 1, 1}, kBlue);
+    for (size_t i = 0; i < Canvas::kMaxLayers; ++i) canvas.EndLayer(BlendMode::Normal, 255, nullptr);
+    CHECK(px.At(0, 0) == kBlue && px.At(9, 9) == kWhite && canvas.ClipDepth() == 0);
+    canvas.EndLayer(BlendMode::Normal, 255, nullptr);  // none
+    WorkBudget budget;
+    budget.pixels = 100;
+    canvas.SetBudget(&budget);
+    CHECK(!canvas.BeginLayer({0, 0, 48, 40}, Layer::Isolated));
+    CHECK(budget.Stopped());
+    canvas.SetBudget(nullptr);
+    // More pixels than all may hold: 4 of the surface and 4 M.
+    Pixels large(1024, 2048, kBlue);
+    canvas.SetTarget(large.surface);
+    int held = 0;
+    while (canvas.BeginLayer({0, 0, 1024, 2048}, Layer::Isolated)) ++held;
+    CHECK_EQ(held, 6);
+    for (; held > 0; --held) canvas.EndLayer(BlendMode::Normal, 255, nullptr);
+    CHECK_EQ(large.At(500, 500), kBlue);
+}
+
+// A tile is a surface of its own; its pixels go on others, and on its shaders.
+RGUI_TEST("gfx.canvas_tiles") {
+    constexpr uint32_t kRed = 0xFFFF0000u, kWhite = 0xFFFFFFFFu;
+    Pixels px(20, 20, kWhite);
+    Canvas canvas(px.surface);
+    canvas.PushClipPath(MaskRect(2.5f, 2, 9, 9), {}, FillRule::NonZero);
+    CHECK(canvas.BeginTile(30, 25));  // larger than the page, and past its clip
+    CHECK(canvas.SurfaceBounds() == (RectI{0, 0, 30, 25}) && canvas.ClipBounds() == canvas.SurfaceBounds());
+    canvas.FillRect({28, 20, 40, 40}, kRed);
+    CHECK(canvas.BeginLayer({0, 0, 40, 40}, Canvas::Layer::Isolated));
+    canvas.FillRect({0, 0, 1, 1}, 0x80800000u);
+    canvas.EndLayer(BlendMode::Normal, 255, nullptr);
+    PixelVector tile;
+    canvas.EndTile(tile);
+    CHECK(tile.size() == 30 * 25 && tile[0] == 0x80800000u && tile[1] == 0);
+    CHECK(tile[20 * 30 + 28] == kRed && tile[20 * 30 + 27] == 0);
+    CHECK(canvas.SurfaceBounds() == (RectI{0, 0, 20, 20}) && canvas.ClipBounds() == (RectI{2, 2, 12, 11}));
+    CHECK(std::count(px.data.begin(), px.data.end(), kWhite) == 400);
+    // Drawn within the clip, half of it at its edge, and at half.
+    const std::vector<uint32_t> square(6 * 6, kRed);
+    canvas.DrawPixels(square.data(), 6, {0, 0, 6, 5}, 255);
+    CHECK(px.At(3, 2) == kRed && px.At(5, 4) == kRed);
+    CHECK(px.At(1, 3) == kWhite && px.At(6, 3) == kWhite && px.At(4, 5) == kWhite);
+    CHECK_EQ(px.At(2, 3), 0xFFFF7F7Fu);
+    canvas.DrawPixels(square.data(), 6, {6, 6, 12, 12}, 128);
+    CHECK_EQ(px.At(7, 7), 0xFFFF7F7Fu);
+    CHECK(px.At(7, 11) == kWhite);
+    WorkBudget budget;
+    budget.pixels = 100;
+    canvas.SetBudget(&budget);
+    CHECK(!canvas.BeginTile(30, 25) && budget.Stopped());
+}
+
+// Copies of a tile begin at the pixels nearest to where they lie, for every row and column alike.
+RGUI_TEST("gfx.tile_shaders") {
+    for (const double step : {1.0, 1.5, 2.25, 7.4, 12.0}) {
+        for (const double first : {0.0, 0.3, -5.6, 100.5, 1e30, -1e300}) {
+            const int width = -static_cast<int>(RayoMd::ExactMath::Floor(-step)) + 1;
+            PixelVector tile(static_cast<size_t>(width * width));
+            for (int i = 0; i < width * width; ++i) tile[static_cast<size_t>(i)] = static_cast<uint32_t>(i);
+            const TileSteps steps(first, step);
+            const TileShader shader(std::move(tile), width, steps, steps);
+            const auto within = [&](int at) {  // the last copy that begins at or before `at`
+                int start = -1000;
+                for (int k = -200; k < 200; ++k) {
+                    const int next = static_cast<int>(RayoMd::ExactMath::Floor(steps.origin + k * step + 0.5));
+                    if (next <= at) start = std::max(start, next);
+                }
+                return at - start;
+            };
+            bool ok = true;
+            for (const int y : {-7, 0, 1, 30}) {
+                uint32_t row[60], parts[60];
+                shader.Row(y, -9, 60, row);
+                for (int at = 0; at < 60; at += 7) shader.Row(y, at - 9, std::min(7, 60 - at), parts + at);
+                for (int i = 0; i < 60; ++i) {
+                    ok = ok && row[i] == static_cast<uint32_t>(within(y) * width + within(i - 9)) && parts[i] == row[i];
+                }
+            }
+            CHECK(ok);
+        }
+    }
+    // Turned: the same, mixed between centres and around its sides.
+    WorkBudget budget;
+    PixelVector dots{0xFFFFFFFFu, 0, 0, 0, 0, 0, 0, 0};
+    const TurnedTileShader turned(std::move(dots), 4, 2, {0, 1, 1, 0, 0.5, 0}, budget);
+    uint32_t row[4];
+    turned.Row(-4, 0, 4, row);  // u = y + 1/2 + 1/2, v = x + 1/2
+    CHECK(row[0] == 0x7F7F7F7Fu && row[1] == 0 && row[2] == 0x7F7F7F7Fu && row[3] == 0);
+    budget.pixels = 1;
+    turned.Row(-4, 0, 4, row);
+    CHECK(row[0] == 0 && budget.Stopped());
+    // A picture, and nothing around it.
+    PixelVector four{1, 2, 3, 4};
+    const PictureShader picture({5, 5, 7, 7}, std::move(four), 9);
+    picture.Row(6, 4, 4, row);
+    CHECK(row[0] == 9 && row[1] == 3 && row[2] == 4 && row[3] == 9);
+    picture.Row(7, 4, 4, row);
+    CHECK(row[1] == 9 && row[2] == 9);
 }
 
 // Once the budget is spent the canvas draws nothing more.

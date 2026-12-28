@@ -74,6 +74,7 @@ int FuzzHighlight(const uint8_t* data, size_t size) {
     buffer.SetText(std::string(text));
     MarkdownHighlighter h;
     h.SetWikiLinks(wiki);
+    h.SetFaults({"fig:a"}, {"fig:b"});
     h.Reset(buffer);
     for (size_t edits = 0; script.size() >= 5 && edits < kMaxEdits; edits++) {
         const auto byte = [&](size_t i) { return static_cast<uint8_t>(script[i]); };
@@ -95,6 +96,7 @@ int FuzzHighlight(const uint8_t* data, size_t size) {
 
     MarkdownHighlighter fresh;
     fresh.SetWikiLinks(wiki);
+    fresh.SetFaults({"fig:a"}, {"fig:b"});
     fresh.Reset(buffer);
     Settle(fresh, buffer);
     std::vector<SyntaxRun> a, b;

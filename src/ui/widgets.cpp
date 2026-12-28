@@ -3,6 +3,7 @@
 
 #include "common/exact_math.h"
 #include "common/text_utils.h"
+#include "text/emoji.h"
 #include "text/unicode.h"
 
 #include <algorithm>
@@ -93,6 +94,13 @@ size_t WordLeft(std::string_view s, size_t at) {
     return at;
 }
 
+// `at`, or where that is inside an emoji shown as a picture, the emoji's end (`after`) or start.
+size_t OutOfEmoji(const Context& ctx, std::string_view s, size_t at, bool after) {
+    size_t begin = 0, end = 0;
+    if (!ctx.Emoji() || !text::EmojiAround(s, at, begin, end)) return at;
+    return after ? end : begin;
+}
+
 // ---- One-line editing, shared by TextField and NumberField ----
 
 using CharFilter = bool (*)(uint32_t cp, std::string_view text);
@@ -147,6 +155,7 @@ public:
         ClampEdit(e_, text_);
         std::string pasted;
         if (ctx_.TakeClipboard(id_, pasted) && !readOnly_) Insert(pasted, false);
+        LeaveEmoji();
         const auto& events = ctx_.Events();
         for (size_t i = 0; i < events.size(); i++) {
             if (ctx_.IsConsumed(i)) continue;
@@ -161,11 +170,18 @@ public:
             } else if (ev.type == InputEvent::Type::KeyDown) {
                 if (other(ev) || Key(ev)) ctx_.ConsumeEvent(i);
             }
+            LeaveEmoji();
         }
         return changed_;
     }
 
 private:
+    // What was typed or taken out may have joined the characters around it.
+    void LeaveEmoji() {
+        e_.caret = OutOfEmoji(ctx_, text_, e_.caret, true);
+        e_.anchor = OutOfEmoji(ctx_, text_, e_.anchor, true);
+    }
+
     void Snapshot(bool typing) {
         if (!(typing && e_.lastTyping)) {
             e_.undo = text_;
@@ -208,6 +224,14 @@ private:
         return t;
     }
 
+    // Where the caret goes to the left and to the right, a word far or a character.
+    size_t Back(bool word) const {
+        return OutOfEmoji(ctx_, text_, word ? WordLeft(text_, e_.caret) : PrevCp(text_, e_.caret), false);
+    }
+    size_t On(bool word) const {
+        return OutOfEmoji(ctx_, text_, word ? WordRight(text_, e_.caret) : NextCp(text_, e_.caret), true);
+    }
+
     void Move(size_t to, bool extend) {
         e_.caret = to;
         if (!extend) e_.anchor = to;
@@ -222,11 +246,11 @@ private:
         switch (ev.key) {
         case Key::Left:
             if (!shift && !ctrl && HasSelection(e_)) Move(SelStart(e_), false);
-            else Move(ctrl ? WordLeft(text_, e_.caret) : PrevCp(text_, e_.caret), shift);
+            else Move(Back(ctrl), shift);
             return true;
         case Key::Right:
             if (!shift && !ctrl && HasSelection(e_)) Move(SelEnd(e_), false);
-            else Move(ctrl ? WordRight(text_, e_.caret) : NextCp(text_, e_.caret), shift);
+            else Move(On(ctrl), shift);
             return true;
         case Key::Home:
             Move(0, shift);
@@ -243,8 +267,8 @@ private:
                 return true;
             }
             size_t from = e_.caret, to = e_.caret;
-            if (ev.key == Key::Backspace) from = ctrl ? WordLeft(text_, e_.caret) : PrevCp(text_, e_.caret);
-            else to = ctrl ? WordRight(text_, e_.caret) : NextCp(text_, e_.caret);
+            if (ev.key == Key::Backspace) from = Back(ctrl);
+            else to = On(ctrl);
             if (from == to) return true;
             Snapshot(!ctrl);
             Erase(from, to);
@@ -316,8 +340,8 @@ void FieldMouse(Context& ctx, const Interaction& in, LineEdit& e, const std::str
             const bool word = at < text.size() && IsWordCp(CpAt(text, at));
             while (a > 0 && IsWordCp(CpAt(text, PrevCp(text, a))) == word) a = PrevCp(text, a);
             while (b < text.size() && IsWordCp(CpAt(text, b)) == word) b = NextCp(text, b);
-            e.anchor = a;
-            e.caret = b;
+            e.anchor = OutOfEmoji(ctx, text, a, false);
+            e.caret = OutOfEmoji(ctx, text, b, true);
         } else {
             e.caret = at;
             if (!(ctx.Mods() & kModShift)) e.anchor = at;
@@ -495,8 +519,12 @@ void Tooltip(Context& ctx, Id owner, RectF anchor, std::string_view textValue) {
     const float size = ctx.FontSize(t.font.bodySmall);
     const FontMetrics fm = ctx.Metrics(size);
     const float padX = static_cast<float>(t.spacing.md), padY = static_cast<float>(t.spacing.sm);
-    const float w = ctx.SnapToDevice(ctx.TextWidth(textValue, size) + 2 * padX + 2);
-    const float h = ctx.SnapToDevice(static_cast<float>(Ceil(fm.lineHeight)) + 2 * padY + 2);
+    const std::vector<std::string_view> lines = WrapText(ctx, textValue, size, std::max(0.0f, ctx.Width() - 2 * padX - 2));
+    float textWidth = 0;
+    for (const std::string_view line : lines) textWidth = std::max(textWidth, ctx.TextWidth(line, size));
+    const float count = static_cast<float>(lines.size());
+    const float w = ctx.SnapToDevice(textWidth + 2 * padX + 2);
+    const float h = ctx.SnapToDevice(count * static_cast<float>(Ceil(fm.lineHeight)) + 2 * padY + 2);
     const float gap = static_cast<float>(t.spacing.sm);
     float x = anchor.x + (anchor.w - w) / 2;
     x = Clampf(x, 0, std::max(0.0f, ctx.Width() - w));
@@ -507,7 +535,9 @@ void Tooltip(Context& ctx, Id owner, RectF anchor, std::string_view textValue) {
     const float radius = static_cast<float>(t.controlRadius);
     ctx.FillRoundRect(box, radius, t.tooltip.background);
     ctx.StrokeRoundRect(box, radius, static_cast<float>(std::max(1, t.tooltip.borderWidth)), t.tooltip.border);
-    ctx.DrawTextInRect(textValue, Inset(box, padX + 1, padY + 1), size, t.tooltip.text, Align::Center);
+    RectF rows = Inset(box, padX + 1, padY + 1);
+    const float rowHeight = rows.h / count;
+    for (const std::string_view line : lines) ctx.DrawTextInRect(line, CutTop(rows, rowHeight), size, t.tooltip.text, Align::Center);
     ctx.PopLayer();
 }
 
@@ -1048,18 +1078,20 @@ std::vector<std::string_view> WrapText(Context& ctx, std::string_view textValue,
                 lines.push_back(rest);
                 break;
             }
-            // The last space whose text before it fits, else the last code point that fits.
+            // The last space whose text before it fits, else the last glyph that fits.
             size_t cut = 0, lastSpace = std::string_view::npos;
-            for (const text::PositionedGlyph& g : run.glyphs) {
+            const auto after = [&](size_t glyph) { return glyph + 1 < run.glyphs.size() ? run.glyphs[glyph + 1].byteOffset : rest.size(); };
+            for (size_t i = 0; i < run.glyphs.size(); i++) {
+                const text::PositionedGlyph& g = run.glyphs[i];
                 if (g.x + g.advance > width) break;
-                cut = NextCp(rest, g.byteOffset);
+                cut = after(i);
                 if (rest[g.byteOffset] == ' ') lastSpace = g.byteOffset;
             }
             if (lastSpace != std::string_view::npos && lastSpace > 0) {
                 lines.push_back(rest.substr(0, lastSpace));
                 rest = rest.substr(lastSpace + 1);
             } else {
-                if (cut == 0) cut = NextCp(rest, 0);
+                if (cut == 0) cut = after(0);
                 lines.push_back(rest.substr(0, cut));
                 rest = rest.substr(cut);
             }

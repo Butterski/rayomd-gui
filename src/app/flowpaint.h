@@ -11,7 +11,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
+
+namespace rgui::ui {
+class EmojiPictures;
+}
 
 namespace rgui::app {
 
@@ -28,9 +33,10 @@ protected:
 
 class FlowPainter {
 public:
-    // `layout` and `pictures` must outlive the painter's frame. `scale`: device pixels a point.
-    FlowPainter(ui::DisplayList& list, const doc::Layout& layout, PictureSource& pictures, float scale)
-        : list_(list), layout_(layout), pictures_(pictures), scale_(scale) {}
+    // `layout`, `pictures` and `emoji` must outlive the painter's frame. `emoji`: of the emoji the layout has as pictures,
+    // which are text without it. `scale`: device pixels a point.
+    FlowPainter(ui::DisplayList& list, const doc::Layout& layout, PictureSource& pictures, ui::EmojiPictures* emoji, float scale)
+        : list_(list), layout_(layout), pictures_(pictures), emoji_(emoji), scale_(scale) {}
 
     // The text [begin, end) is drawn on `color` (premultiplied).
     void SetSelection(const doc::TextPosition& begin, const doc::TextPosition& end, uint32_t color) {
@@ -49,19 +55,28 @@ private:
     void DrawLine(const doc::ChunkLayout& part, uint32_t partIndex, const doc::Line& line, float x, float y);
     void Marker(const doc::ChunkLayout& part, uint32_t partIndex, const doc::Line& line, float x, float baseline);
     void DrawObject(const doc::ChunkLayout& part, const doc::Span& span, float x, float baseline);
-    void Text(const doc::Typeface& face, std::string_view text, float size, float space, float x, float baseline, uint32_t color);
+    void FromRight(const doc::ChunkLayout& part, const doc::Span& span, float x, float baseline, uint32_t color);
+    void FromLeft(const doc::ChunkLayout& part, const doc::Span& span, float x, float baseline, uint32_t color);
+    // Returns where the pen is behind it.
+    float Text(const doc::Typeface& face, std::string_view text, float size, float space, float x, float baseline, uint32_t color);
+    // An emoji of the text, `pixels` to the em.
+    void Emoji(const doc::ChunkLayout& part, const doc::Typeface& face, const doc::PlacedEmoji& emoji, float pixels, float x, float baseline, uint32_t color);
+    // The glyphs to come have this size and colour.
+    void Take(float pixels, uint32_t color);
     void Flush();
     gfx::RectI Snap(float x, float y, float w, float h) const;
 
     ui::DisplayList& list_;
     const doc::Layout& layout_;
     PictureSource& pictures_;
+    ui::EmojiPictures* const emoji_;
     const float scale_;
     std::vector<ui::GlyphInstance> glyphs_;   // of one size and colour, not drawn yet
     float size_ = 0;
     uint32_t color_ = 0;
     doc::TextPosition selectionBegin_, selectionEnd_;
     uint32_t selection_ = 0;                  // 0: nothing is selected
+    std::vector<std::pair<float, float>> stretches_;
 };
 
 } // namespace rgui::app

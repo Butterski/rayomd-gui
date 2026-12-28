@@ -2,10 +2,10 @@
 // The preview renderer on hand-written content streams and on the engine's PDFs.
 #include "runner.h"
 
+#include "font_testing.h"
 #include "pdf_testing.h"
 
 #include "common/file_io.h"
-#include "core/flate.h"
 #include "pdf/fonts.h"
 #include "pdf/images.h"
 #include "pdf/jpeg.h"
@@ -27,6 +27,8 @@ using rgui::pdf::PdfFile;
 using rgui::pdf::RenderPage;
 using rgui::pdf::RenderStats;
 using rgui::pdftest::MakePdf;
+using rgui::pdftest::Compress;
+using rgui::pdftest::NoHelvetica;
 using rgui::pdftest::PagePdf;
 using rgui::pdftest::Stream;
 using rgui::pdftest::TestEnvironment;
@@ -69,26 +71,8 @@ size_t DarkPixels(const Image& image) {
     return n;
 }
 
-std::string Compress(const std::string& data) {
-    std::vector<uint8_t> out(RayoMd::Flate::ZlibBound(data.size()));
-    RayoMd::Flate::Scratch scratch;
-    const size_t n = RayoMd::Flate::ZlibCompress(data, out.data(), scratch);
-    return std::string(reinterpret_cast<const char*>(out.data()), n);
-}
-
 const char kHelvetica[] = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
                           "/Encoding /WinAnsiEncoding >> >> >>";
-
-// True (with a skip line) when the test environment has no face for Helvetica.
-bool NoHelvetica(const char* test) {
-    RenderStats stats;
-    Render(PagePdf("BT /F1 10 Tf (H) Tj ET", kHelvetica), 20, &stats);
-    if (Has(stats, "font:no-substitute:Helvetica")) {
-        std::printf("skip %s: no face for Helvetica (Liberation Sans, Arimo, ...)\n", test);
-        return true;
-    }
-    return false;
-}
 
 } // namespace
 
@@ -159,6 +143,11 @@ RGUI_TEST("pdf.render_fill_clip") {
 }
 
 RGUI_TEST("pdf.render_strokes") {
+    // A line thinner than a pixel is a pixel wide, whatever the scale it is thin by.
+    const Image hair = Render(PagePdf("0 0 0 RG 0.05 w 0 50.5 m 100 50.5 l S q 0.1 0 0 0.1 0 0 cm 2 w 0 205 m 1000 205 l S Q"), 100);
+    CHECK(Near(At(hair, 50, 49), {0, 0, 0}, 3));
+    CHECK(Near(At(hair, 50, 48), {255, 255, 255}));
+    CHECK(Near(At(hair, 50, 79), {0, 0, 0}, 3));
     // A 4-unit line along y = 10 dashed 10 on, 10 off.
     const Image dashed = Render(PagePdf("0 0 0 RG 4 w [10 10] 0 d 0 10 m 100 10 l S", "<< >>", 100, 20), 100);
     CHECK(Near(At(dashed, 5, 10), {0, 0, 0}));
@@ -192,10 +181,33 @@ RGUI_TEST("pdf.render_colors_alpha") {
     CHECK(Near(At(image, 25, 50), {128, 128, 128}));   // fill at ca 0.5
     CHECK(Near(At(image, 75, 50), {191, 191, 191}));   // stroke at CA 0.25
     CHECK(Near(At(image, 60, 5), {128, 128, 128}));    // q gs Q: the alpha stays 0.5
-    CHECK(Near(At(image, 5, 95), {128, 255, 255}));    // cyan at 0.5 over white
-    CHECK(Near(At(image, 35, 95), {255, 255, 128}));   // yellow at 0.5
+    CHECK(Near(At(image, 5, 95), {127, 214, 247}));    // cyan at 0.5 over white
+    CHECK(Near(At(image, 35, 95), {255, 248, 127}));   // yellow at 0.5
     CHECK(Near(At(image, 57, 55), {191, 191, 191}));   // 50 % gray at 0.5
     CHECK(Near(At(image, 85, 60), {191, 255, 191}));   // green stroke at 0.25
+}
+
+// A square in each space, filled or stroked, by the operators that name spaces and those that do not.
+RGUI_TEST("pdf.render_color_spaces") {
+    const std::string tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 1 0] /N 1 >>";
+    const std::string resources =
+        "<< /ColorSpace << /Spot [/Separation /Red /DeviceCMYK " + tint + "] /None [/Separation /None /DeviceCMYK " + tint + "] "
+        "/Two [/DeviceN [/None /Blue] /DeviceRGB 5 0 R] /Table [/Indexed /Spot 1 <00FF>] "
+        "/Lab [/Lab << /WhitePoint [0.95 1 1.09] /Range [-128 127 -128 127] >>] /Icc [/ICCBased 6 0 R] >> >>";
+    const std::string content =
+        "0 0 0 1 k 0 0 10 10 re f  /Spot cs 1 sc 10 0 10 10 re f  /None cs 1 sc 20 0 10 10 re f  /Two cs 1 1 sc 30 0 10 10 re f  "
+        "/Table cs 1 sc 40 0 10 10 re f  /Lab cs 53.24 80.09 67.2 sc 50 0 10 10 re f  /Icc cs 1 0 0 0 sc 60 0 10 10 re f  "
+        "/Spot cs 70 0 10 10 re f  /Lab cs 80 0 10 10 re f  10 w /Two CS 0.5 0 SC 95 0 m 95 10 l S  /None CS 1 SC 105 0 m 105 10 l S";
+    RenderStats stats;
+    const Image image = Render(PagePdf(content, resources, 110, 10,
+                                       {Stream("{ exch pop 1 exch sub dup 1 }",
+                                               " /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]"),
+                                        Stream("", " /N 4")}),
+                               110, &stats);
+    CHECK(stats.unknown.empty());
+    const Rgb red{237, 28, 36}, white{255, 255, 255};
+    const Rgb expect[] = {{35, 31, 32}, red, white, {0, 0, 255}, red, {255, 0, 0}, {0, 174, 239}, red, {0, 0, 0}, white, white};
+    for (int i = 0; i < 11; i++) CHECK(Near(At(image, 10 * i + 5, 5), expect[i], 2));
 }
 
 RGUI_TEST("pdf.render_shading") {
@@ -223,10 +235,8 @@ RGUI_TEST("pdf.render_shading") {
     CHECK(Near(At(image, 50, 15), {0, 255, 0}, 6));
     CHECK(Near(At(image, 10, 25), {255, 255, 255}));
     CHECK(Near(At(image, 90, 25), {0, 0, 0}));
-    // N 2 is drawn as N 1 and reported.
-    CHECK(Near(At(image, 50, 25), {128, 128, 128}, 4));
-    CHECK(Has(stats, "shading-exponent"));
-    CHECK_EQ(stats.unknown.size(), size_t(1));
+    CHECK(Near(At(image, 50, 25), {189, 189, 189}, 4));  // 1 - 0.508^2
+    CHECK(stats.unknown.empty());
 }
 
 RGUI_TEST("pdf.render_images") {
@@ -286,11 +296,13 @@ RGUI_TEST("pdf.render_images") {
     if (!file) return;
     rgui::pdf::ImageCache cache;
     const PdfValue& entry = *file->Get(file->PageResources(0), "XObject").Find("P");
-    const auto first = cache.Load(*file, entry, &reason);
+    const rgui::pdf::ImageSource source{&entry, nullptr, {}, false};
+    rgui::pdf::PageWork work;
+    const auto first = cache.Load(*file, source, &reason, 0, work);
     CHECK(first != nullptr);
     if (!first) return;
     CHECK(first->pixels == decoded.pixels);
-    CHECK(cache.Load(*file, entry, &reason) == first);   // decoded once
+    CHECK(cache.Load(*file, source, &reason, 0, work) == first);   // decoded once
     CHECK_EQ(cache.Count(), size_t(1));
     CHECK(cache.Bytes() >= first->pixels.size() * 4);
     // Rendered at the image's own size, each device pixel is one image pixel.
@@ -327,6 +339,10 @@ RGUI_TEST("pdf.render_text") {
     CHECK_EQ(rotated.second.glyphOutlines, uint32_t(1));
     const size_t turned = DarkPixels(rotated.first);
     CHECK(turned * 100 > filled * 85 && turned * 100 < filled * 115);
+    // Scales a little apart, as a page placed by rounded numbers has them, stay in the glyph cache.
+    const auto uneven = text("1.0002 0 0 0.9999 10 30 Tm (H) Tj");
+    CHECK_EQ(uneven.second.glyphOutlines, uint32_t(0));
+    CHECK_EQ(text("1.01 0 0 1 10 30 Tm (H) Tj").second.glyphOutlines, uint32_t(1));
     // Advances: Helvetica's H is 722/1000 em, plus Tc, plus Tw after a space only, times Tz.
     CHECK(text("(HH) Tj").first.pixels == text("(H) Tj 28.88 0 Td (H) Tj").first.pixels);
     CHECK(text("5 Tc (HH) Tj").first.pixels == text("(H) Tj 33.88 0 Td (H) Tj").first.pixels);
@@ -338,7 +354,8 @@ RGUI_TEST("pdf.render_text") {
 RGUI_TEST("pdf.render_font_widths") {
     // A Type0 font over DejaVu Sans with a CIDToGIDMap stream, /W in both forms and /DW.
     std::string dejavu;
-    if (!RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8("/usr/share/fonts/TTF/DejaVuSans.ttf"), 1u << 24, dejavu)) {
+    const rgui::text::FontEntry* const face = rgui::pdftest::TestFontIndex().Find("DejaVu Sans", 400, false);
+    if (!face || !RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(face->path), 1u << 24, dejavu)) {
         std::printf("skip pdf.render_font_widths: DejaVu Sans not found\n");
         return;
     }
@@ -353,7 +370,8 @@ RGUI_TEST("pdf.render_font_widths") {
     const auto file = PdfFile::Parse(pdf, nullptr);
     CHECK(file != nullptr);
     if (!file) return;
-    const auto font = rgui::pdf::LoadFont(*file, file->Object(5), nullptr);
+    rgui::pdf::PageWork work;
+    const auto font = rgui::pdf::LoadFont(*file, file->Object(5), nullptr, work);
     CHECK(font->Unsupported().empty());
     CHECK(font->Source() != nullptr);
     RenderStats stats;
@@ -376,17 +394,77 @@ RGUI_TEST("pdf.render_font_widths") {
     CHECK(!glyphs[0].wordSpace);
     // Fonts the renderer does not read say what they are.
     const std::string others = PagePdf("", "<< >>", 100, 100,
-                                       {"<< /Type /Font /Subtype /Type3 >>",
+                                       {"<< /Type /Font /Subtype /Type9 >>",
                                         "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>",
-                                        "<< /Type /Font /Subtype /Type0 /Encoding /UniJIS-UCS2-H /DescendantFonts [] >>",
+                                        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [] >>",
                                         "<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>"});
     const auto other = PdfFile::Parse(others, nullptr);
     CHECK(other != nullptr);
     if (!other) return;
-    CHECK(rgui::pdf::LoadFont(*other, other->Object(5), nullptr)->Unsupported() == "font:Type3");
-    CHECK(rgui::pdf::LoadFont(*other, other->Object(6), nullptr)->Unsupported() == "font:standard:Symbol");
-    CHECK(rgui::pdf::LoadFont(*other, other->Object(7), nullptr)->Unsupported() == "font:Type0-encoding");
-    CHECK(rgui::pdf::LoadFont(*other, other->Object(8), nullptr)->Unsupported() == "font:TrueType");
+    CHECK(rgui::pdf::LoadFont(*other, other->Object(5), nullptr, work)->Unsupported() == "font:Type9");
+    CHECK(rgui::pdf::LoadFont(*other, other->Object(6), nullptr, work)->Unsupported() == "font:no-substitute:Symbol");
+    CHECK(rgui::pdf::LoadFont(*other, other->Object(7), nullptr, work)->Unsupported() == "font:Type0");
+    CHECK(rgui::pdf::LoadFont(*other, other->Object(8), nullptr, work)->Unsupported() == "font:no-substitute:Arial");
+}
+
+// On the pages the engine writes letters stand on rows of pixels; in a form, which another program's page is,
+// where they are, to the nearest quarter of one: also when the page is moved, and a superscript beside its line.
+RGUI_TEST("pdf.render_text_between_rows") {
+    if (NoHelvetica("pdf.render_text_between_rows")) return;
+    const std::string font = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+    // How much of row `row` from below the darkest of the columns [from, to) covers, in 255ths.
+    const auto cover = [](const Image& image, int row, int from, int to) {
+        uint32_t least = 255;
+        for (int x = from; x < to; x++) {
+            least = std::min(least, image.pixels[static_cast<size_t>(99 - row) * 100 + static_cast<size_t>(x)] & 255);
+        }
+        return 255 - static_cast<int>(least);
+    };
+    const std::string text = "BT /F1 40 Tf 10 30.1 Td (H) Tj 14.5 Ts (H) Tj ET";
+    for (int quarters = -4; quarters <= 4; quarters++) {
+        const std::string moved = std::to_string(quarters / 4.0);
+        const std::string form = Stream(text, " /Subtype /Form /BBox [-9 -9 109 109] /Matrix [1 0 0 1 0 " + moved +
+                                                  "] /Resources << " + font + " >>");
+        const Image placed = Render(PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 100, 100, {form}), 100);
+        // The feet of the letter and of the one half a pixel and 14 rows above it.
+        const auto stands = [&](int feet, int from) {  // `feet`: in quarters
+            const int row = feet >> 2, part = feet & 3;
+            return std::abs(cover(placed, row, from, from + 28) - 255 * (4 - part) / 4) <= 1 &&
+                   cover(placed, row + 1, from, from + 28) == 255 && cover(placed, row - 1, from, from + 28) == 0;
+        };
+        const bool ok = stands(120 + quarters, 10) && stands(178 + quarters, 39);
+        if (!ok) std::printf("  moved by %s\n", moved.c_str());
+        CHECK(ok);
+        // Written by the engine both stand on rows.
+        const Image page = Render(PagePdf("1 0 0 1 0 " + moved + " cm " + text, "<< " + font + " >>"), 100);
+        for (int row = 24; row < 34; row++) CHECK(cover(page, row, 10, 38) % 255 == 0);
+    }
+    // Just short of where the next quarter is nearer the pixel and the quarter are those of one number.
+    const auto at = [&](const char* place) {
+        const std::string form = Stream("BT /F1 40 Tf " + std::string(place) + " Td (H) Tj ET",
+                                        " /Subtype /Form /BBox [0 0 100 100] /Resources << " + font + " >>");
+        return Render(PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 100, 100, {form}), 100);
+    };
+    CHECK(at("19.8749999 30").pixels == at("19.8 30").pixels);
+    CHECK(at("20 29.8749999").pixels == at("20 29.8").pixels);
+    CHECK(at("19.9 29.9").pixels == at("20 30").pixels);  // the nearest, both ways
+    const auto row = [&](const char* place) {
+        return Render(PagePdf("BT /F1 40 Tf " + std::string(place) + " Td (H) Tj ET", "<< " + font + " >>", 100, 100), 100);
+    };
+    CHECK(row("19.9999999 30").pixels == row("19.9 30").pixels);
+}
+
+RGUI_TEST("pdf.render_text_downwards") {
+    // Glyph 5 is a box 500 wide and 700 high, its origin 500 left of the pen and 880 below it; each glyph
+    // goes an em down, and a number of TJ another half of one.
+    const std::string fonts = "<< /Font << /F1 5 0 R >> >>";
+    const std::vector<std::string> objects = {
+        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-V /DescendantFonts [6 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor << /FontFile2 7 0 R >> >>", Stream(rgui::fonttest::TrueType(8, {}))};
+    const Image image = Render(PagePdf("BT /F1 20 Tf 50 90 Td [<0005> 500 <0005>] TJ ET", fonts, 100, 100, objects), 100);
+    for (const int y : {15, 26, 45, 56}) CHECK(Near(At(image, 41, y), {0, 0, 0}) && Near(At(image, 48, y), {0, 0, 0}));
+    for (const int y : {12, 29, 35, 42, 59}) CHECK(Near(At(image, 45, y), {255, 255, 255}));
+    CHECK(Near(At(image, 38, 20), {255, 255, 255}) && Near(At(image, 52, 20), {255, 255, 255}));
 }
 
 RGUI_TEST("pdf.render_forms") {
@@ -429,10 +507,8 @@ RGUI_TEST("pdf.render_malformed") {
     CHECK(Near(At(image, 80, 20), {255, 255, 255}));  // a pattern colour paints nothing
     CHECK(Has(stats, "font:missing"));
     CHECK(Has(stats, "op:xyz"));
-    CHECK(Has(stats, "op:d0"));
-    CHECK(Has(stats, "pattern"));
-    CHECK(Has(stats, "colorspace:Pattern") || Has(stats, "colorspace:?"));
-    CHECK_EQ(std::count(stats.unknown.begin(), stats.unknown.end(), std::string("op:d0")), 1);
+    CHECK(Has(stats, "pattern:missing"));
+    CHECK_EQ(std::count(stats.unknown.begin(), stats.unknown.end(), std::string("op:xyz")), 1);
     // Unreadable content is a white page with the reason.
     RenderStats filtered;
     const Image blank = Render(MakePdf({"<< /Type /Catalog /Pages 2 0 R >>",
@@ -446,13 +522,13 @@ RGUI_TEST("pdf.render_malformed") {
     RenderStats images;
     Render(PagePdf("/A Do /B Do /C Do /A Do", "<< /XObject << /A 5 0 R /B 6 0 R /C 7 0 R >> >>", 100, 100,
                    {Stream("x", " /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 "
-                                "/Filter /LZWDecode"),
+                                "/Filter /Nothing"),
                     Stream("xyz", " /Subtype /Image /Width 9 /Height 9 /ColorSpace /DeviceRGB /BitsPerComponent 8 "
                                   "/Filter /FlateDecode"),
                     Stream("xyz", " /Subtype /Image /Width 1 /Height 1 /ColorSpace /Indexed /BitsPerComponent 8")}),
            100, &images);
-    CHECK(Has(images, "image:filter:LZWDecode"));
-    CHECK(Has(images, "image:flate"));
+    CHECK(Has(images, "image:filter:Nothing"));
+    CHECK(Has(images, "image:damaged"));
     CHECK(Has(images, "image:colorspace:Indexed"));
     CHECK_EQ(images.unknown.size(), size_t(3));
     CHECK_EQ(images.images, uint32_t(0));
@@ -666,7 +742,7 @@ RGUI_TEST("pdf.render_strips_images") {
     RenderStats stats;
     CHECK(RenderPageRows(*file, 0, 100, 0, 2048, band, &stats, env));
     CHECK_EQ(stats.images, uint32_t(0));
-    CHECK_EQ(stats.imageBytes, uint64_t(0));
+    CHECK_EQ(stats.decoded, uint64_t(0));
     CHECK_EQ(images.Count(), size_t(0));
     CHECK(!HasInk(band));
     CHECK(RenderPageRows(*file, 0, 100, 3900, 100, band, &stats, env));
@@ -769,7 +845,7 @@ RGUI_TEST("pdf.render_hardening") {
     const rgui::pdf::RenderEnvironment environment{&rgui::pdftest::TestFontIndex(), &images, &fonts};
     double slowest = 0;
     int rendered = 0;
-    constexpr int kMutations = 10000;
+    constexpr int kMutations = static_cast<int>(10000 / rgui::test::kSlow);
     for (int i = 0; i < kMutations; i++) {
         size_t at = 0;
         switch (i % 4) {

@@ -126,13 +126,6 @@ void PdfArena::Reset() {
 namespace syntax {
 namespace {
 
-int HexDigit(unsigned char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
 // 10^n for n >= 0, exact up to 10^22; larger powers multiply up and saturate to infinity.
 double PowerOfTen(size_t n) {
     static const double kExact[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,

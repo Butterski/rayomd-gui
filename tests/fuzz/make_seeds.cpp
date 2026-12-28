@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // rgui-fuzz-seeds <source dir> <out dir>: the starting corpus of every harness, in
-// <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few
-// export variants), the font programs embedded in them plus two system fonts, the JPEG test
-// data and the JPEGs inside the PDFs, the bundled Omarchy themes and the theme fixtures,
-// an EPUB and a DOCX the engine builds, EPUB chapters and style sheets, pictures of every type,
-// fontconfig files, a settings file, Markdown for the editor's helpers, DOCX bodies, the XKB keymaps and
-// Compose fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder, and Wayland
-// event streams for every event of every object FuzzWlWire makes.
+// <out dir>/<harness>/. PDFs the engine builds from the test corpus (preview options, and a few export
+// variants), the font programs embedded in them plus two system fonts, emoji fonts made here, the JPEG test data and the JPEGs inside
+// the PDFs, functions, colour spaces, shadings, transparency groups, tiles and images, fonts of PDF files, the bundled
+// Omarchy themes and the theme fixtures, an EPUB and a DOCX the engine builds, EPUB chapters and style sheets,
+// pictures of every type, fontconfig files, a settings file, Markdown for the editor's helpers, DOCX bodies, the
+// XKB keymaps and Compose fixture, formulas as Office Math and MathML, D-Bus messages built with our encoder,
+// and Wayland event streams for every event of every object FuzzWlWire makes.
 #include "harness.h"
+
+#include "../ccitt_encoder.h"
+#include "../doc_testing.h"
+#include "../emoji_font.h"
+#include "../font_testing.h"
+#include "../jbig2_encoder.h"
+#include "../jpx_encoder.h"
 
 #include "common/crc32.h"
 #include "common/file_io.h"
@@ -128,6 +135,295 @@ void Pdfs(const fs::path& source) {
             Write("pdf", "sourcesans.pdf", bytes);
             Extract("sourcesans", bytes);
         }
+    }
+}
+
+// A function of each type, and colour spaces over them.
+void Colors() {
+    const auto stream = [](const std::string& entries, const std::string& data) {
+        return "<< " + entries + " /Length " + std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream";
+    };
+    const std::string linear = "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0 0.5 1] /N 1.7 >>";
+    const std::string sampled = stream("/FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Size [2 2] /BitsPerSample 8", "abcdefghijkl");
+    const std::string calculator = stream("/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]",
+                                          "{ 2 copy gt { exch } if dup 360 mul sin abs 3 1 roll 2 exp 0.5 add 3 -1 roll }");
+    Write("color", "exponential", linear);
+    Write("color", "sampled", sampled);
+    Write("color", "stitched", "<< /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 1 0] /Functions [2 0 R 2 0 R] >>\nendobj" + linear);
+    Write("color", "calculator", calculator);
+    Write("color", "separation", "[/Separation /Spot [/ICCBased 3 0 R] 2 0 R]\nendobj" + linear + "\nendobj" + stream("/N 3 /Alternate /DeviceRGB", ""));
+    Write("color", "device-n", "[/DeviceN [/A /B] [/Lab << /Range [-90 90 -90 90] >>] 2 0 R]\nendobj" + calculator);
+    Write("color", "indexed", "[/Indexed /DeviceCMYK 1 2 0 R]\nendobj" + stream("/Filter /ASCIIHexDecode", "00FF00FF FF00FF00>"));
+    Write("color", "filters", stream("/Filter [/A85 /LZW /RL] /DecodeParms [null << /EarlyChange 0 /Predictor 2 /Colors 3 >>]", "J..)6T`?p&~>"));
+}
+
+// Simple fonts over small programs of each kind, and fonts not embedded.
+void PdfFonts() {
+    using namespace rgui::fonttest;
+    const auto stream = [](const std::string& entries, const std::string& bytes) {
+        return "<< " + entries + " /Length " + std::to_string(bytes.size()) + " >>\nstream\n" + bytes + "\nendstream";
+    };
+    const auto embedded = [](const std::string& entries, const std::string& key, const std::string& program) {
+        return "<< /Type /Font " + entries + " /Widths [500 600] /FirstChar 65 /FontDescriptor << /Flags 4 /" + key +
+               " 2 0 R >> >>\nendobj<< /Length " + std::to_string(program.size()) + " >>\nstream\n" + program + "\nendstream";
+    };
+    const std::string differences = "/Encoding << /BaseEncoding /MacRomanEncoding /Differences [65 /foo /uni0042] >>";
+    const std::string trueType = TrueType(4, {{1, 0, 0, {{65, 1}}}, {3, 0, 4, {{0xF041, 2}}}, {3, 1, 12, {{66, 3}}}}, {"foo", "B"});
+    Write("pdf_font", "truetype", embedded("/Subtype /TrueType " + differences, "FontFile2", trueType));
+    Write("pdf_font", "truetype-codes", embedded("/Subtype /TrueType", "FontFile2", trueType));
+    Write("pdf_font", "type1c", embedded("/Subtype /Type1 " + differences, "FontFile3", Type1C()));
+    const auto call = [](int subroutine, char op) { return Number(subroutine - 107) + op; };
+    Write("pdf_font", "subroutines", embedded("/Subtype /Type1", "FontFile3",
+          CffOfSubroutines({"\x0E", call(0, '\x1D'), call(0, '\x0A') + "\x0E"}, {Box(100, 700)}, {Number(9) + "\x07\x0B"})));
+    Write("pdf_font", "opentype", embedded("/Subtype /Type1", "FontFile3", Sfnt("OTTO", {{"CFF ", Type1C()}})));
+    Write("pdf_font", "type0", "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [3 0 R] >>\nendobj<< /Length " +
+          std::to_string(trueType.size()) + " >>\nstream\n" + trueType + "\nendstream\nendobj<< /Type /Font /Subtype /CIDFontType2 " +
+          "/FontDescriptor << /FontFile2 2 0 R >> /W [1 [500 600] 200 300 7] /DW 250 >>");
+    Write("pdf_font", "gid-map", "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [3 0 R] >>\nendobj" +
+          stream("", trueType) + "\nendobj<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor << /FontFile2 2 0 R >> " +
+          "/CIDToGIDMap 4 0 R /W [1 2] >>\nendobj" + stream("", std::string("\0\1\0", 3)));
+    Write("pdf_font", "type1", embedded("/Subtype /Type1 " + differences, "FontFile", Type1()));
+    std::string masters = Type1Of({10, 700, 1013, 0, 0, 1021, 30, 40, 8, 20, 4, 15, 1216, 1217, 1217, 1005, 1009, 1014}, {}, 4);
+    Write("pdf_font", "type1-masters", embedded("/Subtype /MMType1", "FontFile",
+                                                masters.insert(3, "/WeightVector [0.25 0.75] def\n")));
+    Write("pdf_font", "type1-hex", embedded("/Subtype /Type1", "FontFile", Type1(Type1Form::Hex)));
+    Write("pdf_font", "type1-pfb", embedded("/Subtype /MMType1", "FontFile", Type1(Type1Form::Pfb)));
+    const auto composite = [&stream](const std::string& entries, const std::string& cidFont, const std::string& bytes) {
+        return "<< /Type /Font /Subtype /Type0 /DescendantFonts [3 0 R] " + entries + " >>\nendobj" + stream("", bytes) +
+               "\nendobj<< /Type /Font /BaseFont /Arial " + cidFont + " >>";
+    };
+    const std::string cmap = "/WMode 1 def /Identity-V usecmap 2 begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange "
+                             "1 begincidchar <41> 7 endcidchar 1 begincidrange <8140> <8142> 100 endcidrange "
+                             "1 beginbfrange <20> <21> [<0041> <D83DDE00>] endbfrange";
+    Write("pdf_font", "cmap", composite("/Encoding 2 0 R", "/Subtype /CIDFontType2 /DW2 [800 -900] /W2 [2 [-500 1 2] 3 9 -7 8 9]", cmap));
+    Write("pdf_font", "tounicode", composite("/Encoding /Identity-H /ToUnicode 2 0 R", "/Subtype /CIDFontType2 /W [32 [200]]", cmap));
+    Write("pdf_font", "utf16", composite("/Encoding /UniJIS-UTF16-V", "/Subtype /CIDFontType0 /W [1 95 500]", ""));
+    Write("pdf_font", "shift-jis", composite("/Encoding /90ms-RKSJ-H", "/Subtype /CIDFontType0 /W [231 389 500]", ""));
+    Write("pdf_font", "japan1", composite("/Encoding /Identity-H", "/Subtype /CIDFontType0 /CIDSystemInfo << /Ordering (Japan1) >>", ""));
+    Write("pdf_font", "type3", "<< /Type /Font /Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 65 /Widths [50 60] /Encoding "
+          "<< /Differences [65 /a /b] >> /CharProcs << /b 2 0 R /a 2 0 R >> >>\nendobj" + stream("", "0 0 9 9 re f"));
+    Write("pdf_font", "helvetica", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>");
+    Write("pdf_font", "symbol", "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Symbol,Bold >>");
+}
+
+// Pictures of runs in every mode of CCITT, with the bytes the harness takes its parameters from.
+void Ccitt() {
+    namespace coder = rgui::ccitttest;
+    using coder::Align;
+    const coder::Image picture = coder::MakeImage(200, 60);
+    const auto write = [&](const char* name, int flags, const coder::Mode& mode) {
+        const char head[5] = {static_cast<char>(flags), static_cast<char>(mode.k), 0, static_cast<char>(199), 2};
+        Write("ccitt", name, std::string(head, sizeof head) + coder::Encode(picture, mode));
+    };
+    write("group-4", 4, {-1, false, Align::None, true});
+    write("group-4-bytes", 2 | 8, {-1, false, Align::Rows, false});
+    write("group-3", 1 | 4, {0, true, Align::FillThenEol, true});
+    write("group-3-bare", 4 | 16, {0, false, Align::None, false});
+    write("group-3-mixed", 1 | 2 | 4, {4, true, Align::EolAtByte, true});
+    const std::string data = coder::Encode(picture, {});
+    Write("image", "ccitt",
+          "<< /Subtype /Image /Width 200 /Height 60 /ImageMask true /Filter /CCF /DecodeParms << /K -1 /Columns 200 >> "
+          "/Length " +
+              std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream");
+}
+
+// The pages of T.88 annex H, which have most kinds of segments, and generic regions of each template.
+void Jbig2() {
+    namespace coder = rgui::jbig2test;
+    const auto write = [](const char* name, const std::string& globals, const std::string& data) {
+        const char head[2] = {static_cast<char>(globals.size() >> 8), static_cast<char>(globals.size())};
+        Write("jbig2", name, std::string(head, sizeof head) + globals + data);
+    };
+    const std::string file = coder::Hex(coder::kAnnexH), globals = file.substr(0x0D, 0x30 - 0x0D);
+    write("huffman-mmr", globals, file.substr(0x30, 0x190 - 0x30));
+    write("arithmetic", globals, file.substr(0x190, 0x2AA - 0x190));
+    write("refinement", "", file.substr(0x2AA, 0x351 - 0x2AA));
+    const int at[4][8] = {{3, -1, -3, -1, 2, -2, -2, -2}, {3, -1}, {-7, -1}, {2, -1}};
+    for (int templ = 0; templ < 4; templ++) {
+        std::string data;
+        coder::Segment(data, 0, 48, {}, coder::PageInfo(90, 60, 0));
+        coder::Segment(
+            data, 1, 39, {},
+            coder::GenericData(coder::RandomImage(80, 50, templ * 10), 3, 2, 0, templ, templ % 2 == 1, at[templ]));
+        write(("generic-" + std::to_string(templ)).c_str(), "", data);
+    }
+}
+
+// Codestreams of each feature, used in turn in every way the first byte says; one of them as a PDF's image.
+void Jpx(const fs::path& source) {
+    std::error_code ec;
+    int number = 0;
+    for (const fs::directory_entry& entry : fs::directory_iterator(source / "tests/data/jpx", ec)) {
+        const std::string data = Read(entry.path());
+        Write("jpx", entry.path().filename().string(), static_cast<char>(37 * number++) + data);
+        if (entry.path().stem() != "rev_rgb") continue;
+        Write("image", "jpx",
+              "<< /Subtype /Image /Width 19 /Height 15 /ColorSpace /DeviceGray /SMaskInData 1 /Filter /JPXDecode "
+              "/Length " +
+                  std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream");
+    }
+    for (uint32_t seed = 0; seed < 40; seed++) {
+        rgui::jbig2test::g_seed = seed * 7919 + 1;
+        const auto coded = rgui::jpxtest::Encode(rgui::jpxtest::RandomOptions(), [](int x, int y, int) {
+            return (x ^ y) & 1;
+        });
+        Write("jpx", "made-" + std::to_string(seed), static_cast<char>(37 * number++) + coded.data);
+    }
+}
+
+// Images of each kind of data, colour and mask, every one with its masks and tables behind it.
+void Images(const fs::path& source) {
+    const auto image = [](const std::string& size, const std::string& entries, const std::string& data) {
+        return "<< /Subtype /Image " + size + " " + entries + " /Length " + std::to_string(data.size()) +
+               " >>\nstream\n" + data + "\nendstream";
+    };
+    const auto flate = [](const std::string& data) {
+        std::vector<uint8_t> out(RayoMd::Flate::ZlibBound(data.size()));
+        RayoMd::Flate::Scratch scratch;
+        const size_t size = RayoMd::Flate::ZlibCompress(data, out.data(), scratch);
+        return std::string(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(size));
+    };
+    std::string noise;
+    for (int i = 0; i < 4096; i++) noise += static_cast<char>(i * i >> 3);
+    const std::string end = "\nendobj", small = "/Width 20 /Height 9",
+                      gray = "/ColorSpace /DeviceGray /BitsPerComponent 8";
+    Write("image", "gray16", image(small, "/ColorSpace /DeviceGray /BitsPerComponent 16", noise));
+    Write("image", "inks",
+          image(small, "/ColorSpace /DeviceCMYK /BitsPerComponent 4 /Decode [1 0 1 0 1 0 1 0]", noise));
+    Write("image", "indexed",
+          image(small, "/ColorSpace [/Indexed /DeviceRGB 3 <FF000000FF000000FFFFFF00>] /BitsPerComponent 2 /Filter /Fl",
+                flate(noise.substr(0, 45))));
+    Write("image", "device-n",
+          image(small, "/ColorSpace [/DeviceN [/A /B] /DeviceRGB 2 0 R] /BitsPerComponent 8 /Filter /RunLengthDecode",
+                "\x81\x20\x81\x90\x80") +
+              end +
+              "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Length 12 >>\nstream\n{ 2 copy mul "
+              "}\nendstream");
+    std::string rows;
+    for (int y = 0; y < 9; y++) rows += static_cast<char>(y % 5) + noise.substr(static_cast<size_t>(y) * 60, 60);
+    Write("image", "predictor",
+          image(small,
+                "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors "
+                "3 /Columns 20 >>",
+                flate(rows)));
+    Write("image", "tiff",
+          image(small,
+                "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/A85 /Fl] /DecodeParms [null << /Predictor 2 "
+                "/Colors 3 /Columns 20 >>]",
+                "GhVa^!!!~>"));
+    Write("image", "soft-mask",
+          image(small, "/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 2 0 R", noise) + end +
+              image(small, gray + " /Matte [1 0.5 0]", noise));
+    Write("image", "finer-mask",
+          image("/Width 3 /Height 1", "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask 2 0 R", "abcdefghi") + end +
+              image("/Width 70 /Height 30", "/ImageMask true", noise));
+    Write("image", "key", image(small, "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask [0 99 20 255 0 200]", noise));
+    Write("image", "stencil", image("/W 200 /H 40", "/IM true /D [1 0]", noise));
+    for (const char* name : {"cmyk.jpg", "gray-progressive.jpg", "420-restart-rows.jpg"}) {
+        Write("image", name,
+              image("/Width 157 /Height 113", "/Filter /DCTDecode", Read(source / "tests/data/jpeg" / name)));
+    }
+}
+
+std::string StreamOf(const std::string& entries, const std::string& data) {
+    return "<< " + entries + " /Length " + std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream";
+}
+
+// A file of the objects 1..N, of which 1 is the catalog.
+template <size_t N>
+std::string PdfOf(const std::string (&bodies)[N]) {
+    std::string pdf = "%PDF-1.7\n", table = "0000000000 65535 f \n";
+    for (size_t i = 0; i < N; i++) {
+        char entry[32];
+        std::snprintf(entry, sizeof entry, "%010zu 00000 n \n", pdf.size());
+        table += entry;
+        pdf += std::to_string(i + 1) + " 0 obj\n" + bodies[i] + "\nendobj\n";
+    }
+    const std::string at = std::to_string(pdf.size()), size = std::to_string(N + 1);
+    return pdf + "xref\n0 " + size + "\n" + table + "trailer\n<< /Size " + size + " /Root 1 0 R >>\nstartxref\n" + at + "\n%%EOF\n";
+}
+
+// Pages with blend modes, soft masks and groups.
+void Groups() {
+    const char* const modes[] = {"Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn", "HardLight",
+                                 "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminosity"};
+    int number = 0;
+    for (const char* const mode : modes) {
+        const bool alpha = number % 2 == 1;
+        const std::string group = " /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /CS /DeviceRGB /I " +
+                                  std::string(number % 3 == 0 ? "true" : "false") + " /K " + (number % 5 == 4 ? "true" : "false") + " >>";
+        const std::string content = "0 1 0.5 rg 0 0 30 48 re f /B gs 1 0.2 0 rg 4 4 24 40 re B /M gs /X Do /N gs 9 9 20 20 re W f "
+                                    "/B gs BT /F 20 Tf 5 5 Td (fj) Tj ET /S sh";
+        const std::string bodies[] = {
+            "<< /Pages 2 0 R >>", "<< /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /MediaBox [0 0 48 48] /Contents 4 0 R /Resources 5 0 R >>", StreamOf("", content),
+            "<< /ExtGState << /B << /BM /" + std::string(mode) + " /ca 0.7 >> /N << /SMask /None /BM [/Normal] >> /M << /SMask << /S /" +
+                (alpha ? "Alpha" : "Luminosity") + " /G 6 0 R /BC [0.2 0.9 0.1] /TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> >> >> >> "
+                "/XObject << /X 7 0 R >> /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /Shading << /S << /ShadingType 2 "
+                "/Coords [0 0 48 0] /ColorSpace /DeviceGray /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >> >>",
+            StreamOf(group, "0.6 g 0 0 20 40 re f"), StreamOf(group + " /Resources 5 0 R", "/B gs 0 0 1 rg 8 8 30 30 re f")};
+        Write("pdf", "group-" + std::to_string(++number) + ".pdf", PdfOf(bodies));
+    }
+}
+
+// A shading of each type, alone and on a page, by itself and as a pattern.
+void Shadings() {
+    const std::string ramp = " /ColorSpace /DeviceRGB /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0.5 1] /N 1.7 >> ";
+    const std::string mesh = " /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 48 0 48 0 1]";
+    std::string triangles, lattice, coons, tensor;
+    for (const char* const vertex : {"\0\x10\x10\x20", "\0\xF0\x20\x90", "\0\x40\xE0\xF0", "\1\xF0\xF0\x10", "\2\x90\x90\x80"}) {
+        triangles.append(vertex, 4);
+    }
+    for (int i = 0; i < 9; i++) lattice += {static_cast<char>(i % 3 * 100), static_cast<char>(i / 3 * 100), static_cast<char>(i * 25)};
+    const char around[] = "\x20\x20\x10\x50\x30\x90\x20\xD0\x50\xF0\x90\xB0\xD0\xD0\xF0\x90\xB0\x50\xD0\x20\x90\x10\x50\x30";
+    const char next[] = "\x50\xF0\x90\xB0\xD0\xF8\xF0\x90\xB0\x50\xD0\x20\x90\x10\x50\x30";
+    coons = std::string(1, '\0') + std::string(around, 24) + "\x10\x60\xA0\xF0" + "\2" + std::string(next, 16) + "\x40\xE0";
+    tensor = std::string(1, '\0') + std::string(around, 24) + "\x50\x50\x50\xA0\xA0\xA0\xA0\x50" + "\x10\x60\xA0\xF0";
+    const std::string shadings[] = {
+        "<< /ShadingType 1 /Matrix [40 5 -5 40 4 2] /ColorSpace /DeviceGray /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1] >> >>",
+        "<< /ShadingType 2 /Coords [5 5 40 20] /Extend [true false] /Background [0 1 0]" + ramp + ">>",
+        "<< /ShadingType 3 /Coords [20 20 2 24 24 20] /Extend [true true] /BBox [4 4 44 40]" + ramp + ">>",
+        "<< /ShadingType 3 /Coords [10 20 4 36 24 9] /Extend [false true]" + ramp + ">>",
+        StreamOf("/ShadingType 4" + mesh, triangles),
+        StreamOf("/ShadingType 5 /VerticesPerRow 3" + mesh, lattice),
+        StreamOf("/ShadingType 6" + mesh, coons),
+        StreamOf("/ShadingType 7" + mesh, tensor),
+        StreamOf("/ShadingType 7" + mesh + " /Function << /FunctionType 2 /Domain [0 1] /N 2 >>", tensor),
+    };
+    int number = 0;
+    for (const std::string& shading : shadings) {
+        const std::string name = "shading-" + std::to_string(++number);
+        Write("color", name, shading);
+        const std::string content = "/S sh /Pattern cs /P scn 8 8 30 30 re f /Pattern CS /P SCN 3 w 0 0 m 48 48 l S";
+        const std::string bodies[] = {"<< /Pages 2 0 R >>", "<< /Kids [3 0 R] /Count 1 >>",
+                                      "<< /Type /Page /MediaBox [0 0 48 48] /Contents 4 0 R /Resources << /Shading << /S 5 0 R >> "
+                                      "/Pattern << /P << /PatternType 2 /Matrix [0.5 0 0 0.5 9 9] /Shading 5 0 R >> >> >> >>",
+                                      StreamOf("", content), shading};
+        Write("pdf", name + ".pdf", PdfOf(bodies));
+    }
+}
+
+// Pages with Type 3 glyphs, tiling patterns and text as a clip.
+void Tiles() {
+    const char* const steps[] = {"/XStep 9 /YStep 11", "/XStep -5 /YStep 4.5 /Matrix [0.8 0.6 -0.6 0.8 3 1]",
+                                 "/XStep 0.3 /YStep 30 /Matrix [0 1 -1 0 0 0]"};
+    int number = 0;
+    for (const char* const step : steps) {
+        const std::string plain = number % 2 == 1 ? "2" : "1";
+        const std::string content = "/U cs 0 0.4 1 /P scn 0 0 48 30 re f /U CS 1 0 0 /P SCN 4 w 3 40 40 6 re S /M gs 0 0.5 0 rg BT /T 12 Tf "
+                                    "2 30 Td (abc) Tj 0.8 0.6 -0.6 0.8 9 4 Tm (ba) Tj ET BT 7 Tr /F 20 Tf 5 5 Td (fj) Tj ET 0 0 48 48 re f";
+        const std::string bodies[] = {
+            "<< /Pages 2 0 R >>", "<< /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /MediaBox [0 0 48 48] /Contents 4 0 R /Resources 5 0 R >>", StreamOf("", content),
+            "<< /Pattern << /P 6 0 R >> /ColorSpace << /U [/Pattern /DeviceRGB] >> /ExtGState << /M << /BM /Multiply /ca 0.8 >> >> "
+            "/Font << /T 7 0 R /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+            StreamOf("/PatternType 1 /TilingType 1 /BBox [0 0 9 9] /PaintType " + plain + " " + step + " /Resources 5 0 R",
+                     "1 0 0 rg 0 0 6 6 re f 0 1 0 RG 0 9 m 9 0 l S q BT /T 4 Tf 1 1 Td (a) Tj ET"),
+            "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FontBBox [0 0 1000 900] /FirstChar 97 /Widths [1000 900 500] "
+            "/Encoding << /Differences [97 /a /b /c] >> /CharProcs << /a 8 0 R /b 9 0 R /c 8 0 R >> /Resources 5 0 R >>",
+            StreamOf("", "1000 0 0 0 800 800 d1 1 0 0 rg 0 0 800 800 re 200 200 400 400 re f*"),
+            StreamOf("", "900 0 d0 0 0 700 500 re f 0.2 0.9 0 rg 100 100 300 900 re f /Pattern cs /P scn 0 0 90 90 re f")};
+        Write("pdf", "tiles-" + std::to_string(++number) + ".pdf", PdfOf(bodies));
     }
 }
 
@@ -410,6 +706,11 @@ void Packages(const fs::path& source) {
     if (TinyPdf::BuildDocx(markdown, TinyPdf::PdfOptions(), bytes).Ok()) Write("package", "small.docx", bytes);
 
     CopyDir("picture", source / "tests/data/jpeg", ".jpg");
+    // A photo held on its side: an EXIF segment after the start of the image.
+    const std::string photo = Read(source / "tests/data/jpeg/444.jpg");
+    for (const int orientation : {3, 6}) {
+        Write("picture", "turned-" + std::to_string(orientation) + ".jpg", rgui::test::WithOrientation(photo, orientation));
+    }
     static constexpr int kKinds[][2] = {{0, 1}, {0, 8}, {0, 16}, {2, 8}, {2, 16}, {3, 2}, {3, 8}, {4, 8}, {6, 8}, {6, 16}};
     for (const auto& kind : kKinds) {
         for (const bool interlaced : {false, true}) {
@@ -437,6 +738,15 @@ void Epubs(const fs::path& source) {
         if (entry.name == "OEBPS/style.css") css = entry.Bytes();
     }
     Write("css", "engine.css", css);
+    // Text from the right, and the style sheet of such a book; formulas, tables that are too wide.
+    const std::string turned = Read(source / "tests/corpus/from_right.md"), blocks = Read(source / "tests/corpus/blocks.md");
+    Write("epub", "from-right.md", ' ' + turned);
+    Write("epub", "corpus-blocks.md", ' ' + blocks);
+    std::vector<TinyPdf::Internal::PackageEntry> others;
+    TinyPdf::Internal::BuildEpubEntries(turned, TinyPdf::PdfOptions(), others);
+    for (const auto& entry : others) {
+        if (entry.name == "OEBPS/style.css") Write("css", "engine-turned.css", entry.Bytes());
+    }
     for (const auto& entry : entries) {
         const std::string& text = entry.Bytes();
         const size_t body = text.find("<body>");
@@ -449,6 +759,12 @@ void Epubs(const fs::path& source) {
         "src:url(f.ttf)}table{border-collapse:collapse;border:2px solid rgb(1,2,3)}td~td,b:hover{color:red}"
         "div.m{margin:1em;width:50%}[epub|type~=note]{display:block;background:#abc8;white-space:pre-wrap}li{list-style:square}";
     Write("css", "foreign.css", foreign);
+    std::string siblings;
+    for (int i = 0; i < 63; i++) {
+        for (int k = 0; k < 40 + i; k++) siblings += ".a";
+        siblings += "+p{color:red}";
+    }
+    Write("css", "siblings.css", siblings);
     Write("epub", "foreign.xhtml",
           "#<div class=\"m\">a<p class=\"a\" id=\"i\">b&nbsp;<a href=\"#n\" epub:type=\"noteref\">1</a><br/></p>c</div><font size=\"+1\" color=\"red\">d</font>"
           "<table border=\"1\" cellpadding=\"2\"><caption>t</caption><tr><td rowspan=\"3\">e</td><td colspan=\"2\">f</td></tr><tr><td>g</td></tr></table>"
@@ -462,6 +778,8 @@ void Epubs(const fs::path& source) {
 void Docxs(const fs::path& source) {
     const std::string tester = Read(source / "external/rayomd/tester.md");
     Write("docx", "tester.md", ' ' + tester);
+    Write("docx", "from-right.md", ' ' + Read(source / "tests/corpus/from_right.md"));
+    Write("docx", "corpus-blocks.md", ' ' + Read(source / "tests/corpus/blocks.md") + "\n\nIn $$x$$ a sentence $$y$$\n");
     Write("docx", "blocks.md",
           "\"# A\n\ntext[^1] **b** `c` <u>u</u>\n\n- a\n  1. b\n- [x] c\n\n> [!NOTE]\n> q\n\n> - l\n\n```diff\n+a\n-b\n```\n\n"
           "| a | b |\n|:-:|--:|\n| $x$ | y |\n\n$$\nx^2\n$$\n\n\\pagebreak\n\n[to](#a) [TOC]\n\n[TOC]\n\n[^1]: note\n");
@@ -503,6 +821,17 @@ int main(int argc, char** argv) {
         const std::string bytes = Read(font);
         if (!bytes.empty()) Write("font", fs::path(font).filename().string(), bytes);
     }
+    Colors();
+    PdfFonts();
+    Images(source);
+    Ccitt();
+    Jbig2();
+    Jpx(source);
+    Shadings();
+    Tiles();
+    Groups();
+    Write("emoji", "layers", rgui::test::EmojiFontBytes(rgui::test::UseEmojiFont::Kind::Layers));
+    Write("emoji", "pictures", rgui::test::EmojiFontBytes(rgui::test::UseEmojiFont::Kind::Pictures));
     Packages(source);
     Themes(source);
     CopyDir("fontconf", source / "tests/data/text", ".conf");
@@ -514,12 +843,19 @@ int main(int argc, char** argv) {
     Write("markdown", "typing.md",
           "---\ntitle: x\n---\n# One ##\n\n- a\n  - [ ] b\n    1. c\n> > [!NOTE]\n> - d\n```py\n# no\n```\n"
           "~~~~\n~~~\n## Two\n\t3) e\n- - -\n```\n[[#One]] [[\n");
+    Write("markdown", "pictures.md",
+          "![a](b.png \"t\") [![c](<d e.svg>)](u) <img width=\"9\" src='f.jpg'>\n![g][h] ![h]\n[h]: i.pdf#page=2 'x'\n"
+          "[^1]: n\n![[j.png|300x200]] ![k](l.pdf#pages=2-)\n![[note#part|m]]\n![n](../o.png) ![](https://x.y/z.png)\n");
+    Write("markdown", "names.md",
+          "# M {#sec:m}\n![The *rig*, 2.1](a.png){#fig:rig width=50%}\n: Runs {#tbl:r}\n$$x$$ {#eq:x}\n```{#lst:c .c caption=\"C\"}\n```\n"
+          "a@fig:rig [@fig:rig; -@tbl:r] `{#fig:no}`\n");
     // The highlighter's: a text, a NUL, then edits of five bytes (position, removed bytes,
     // inserted bytes, budget) and their inserted bytes.
     const std::string syntax =
         "---\ntitle: x\n---\n# H *a* `b` [l](u \"t\") ![i](p) [[w|x]] $m$ <https://x> www.y.z\n"
         "Title\n===\na | b\n--|--\nc | `|`\n> [!NOTE]\n> q **s** ~~t~~ _u_ \\* [^1]\n"
-        "```js\nx = *1*\n```\n$$\nx^2\n$$\n\\[ y \\]\n- [ ] t\n1. o\n[r]: /u\n<!-- c -->\n";
+        "```js\nx = *1*\n```\n$$\nx^2\n$$\n\\[ y \\]\n- [ ] t\n1. o\n[r]: /u\n<!-- c -->\n"
+        "@fig:a [see @Fig:b, p; -@eq:e] ![c](d){#fig:b width=5%}\n$$\ny\n$$ {#eq:e}\n```{#lst:l .c}\n```\n# S {#sec:s}\n";
     Write("highlight", "syntax.md", syntax);
     Write("highlight", "edits.md",
           syntax + std::string(1, '\0') + std::string("\x01\x00\x00\x04\x10```\n", 9) +

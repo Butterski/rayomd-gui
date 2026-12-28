@@ -2,8 +2,8 @@
 // The document loader: one thread opens files for the UI thread (Document::Open: reading up to
 // 128 MiB of text and its CRLF pass, or a reversible PDF's recovery, up to 256 MiB through
 // PdfSource::Inspect) and counts the words and lines, so the window keeps drawing while a file
-// opens; an EPUB or DOCX is converted to Markdown on it. It also copies the images dropped on a saved
-// document into the `images` folder beside it (CopyImageBeside), the pictures of a converted document
+// opens; an EPUB or DOCX is converted to Markdown on it. It also copies the images and PDF files dropped on a
+// saved document into the `images` folder beside it (CopyImageBeside), the pictures of a converted document
 // when it is saved (CopyMedia), and lists the note names under a folder for `[[` completion
 // (ListNoteNames).
 // Results go back through Platform::PostToUi.
@@ -41,8 +41,11 @@ struct DocumentLoaded {
 
 struct ImageCopied {
     uint64_t id = 0;            // the CopyImage call's
+    std::string path;           // the file, as requested (UTF-8)
     std::string documentPath;   // as requested (UTF-8)
     bool ok = false;
+    // A PDF that holds its Markdown: nothing was copied, it opens as a document.
+    bool holdsMarkdown = false;
     // On success the image's Markdown, `![name](images/name.png)`.
     std::string markdown;
     // `Copied <file> into images/` (`... as <name>` when renamed), or why it was not.
@@ -61,16 +64,23 @@ struct NotesListed {
     std::vector<std::string> names;   // ListNoteNames of it
 };
 
-// The largest image CopyImageBeside copies.
-constexpr size_t kMaxDroppedImageBytes = size_t(64) << 20;
+// The largest image CopyImageBeside copies: the engine shows no larger one.
+constexpr size_t kMaxDroppedImageBytes = size_t(32) << 20;
+
+// What dropping an image on a document without a place says.
+inline constexpr const char kSaveFirst[] = "Save the document first: its images go into the images folder beside it";
 
 // Copies the image at `source` into the `images` folder beside `document` (made when missing):
 // read with ReadRegularFile (at most kMaxDroppedImageBytes), written with WriteMode::NewFile under
 // its name made safe for a Markdown link (ASCII letters, digits, `.`, `-`, `_` and well-formed
 // UTF-8 kept, any other byte `-`, the extension in lower case), as `name-2.png`, `name-3.png` and on
 // when the name is taken; an existing file is never replaced. An image that is already in that
-// folder under that name is linked as it is. Fills `copied` (not its id or documentPath).
-void CopyImageBeside(const std::filesystem::path& source, const std::filesystem::path& document, ImageCopied& copied);
+// folder under that name is linked as it is. Of a PDF file the pages are linked, `images/name.pdf#pages=1-`, when they
+// are few (kMaxPagesLinked), else the first; `slides`: always the first, as a slide shows one page an image. One that
+// holds its Markdown (PdfSource) is not copied, and one whose first page cannot be shown neither. Fills `copied` (not its
+// id, path or documentPath). Without a `document` only a PDF that holds its Markdown is of use.
+void CopyImageBeside(const std::filesystem::path& source, const std::filesystem::path& document, ImageCopied& copied,
+                     bool slides = false);
 
 class DocumentLoader {
 public:
@@ -95,8 +105,8 @@ public:
     uint64_t Load(std::string path, std::filesystem::path mediaCache = {});
     // Copies `source` beside `documentPath` (both UTF-8) on the thread, after the copies asked for
     // before it; the open waits for them. Returns the id its ImageCopied carries, or 0 when
-    // kMaxPendingCopies are waiting already.
-    uint64_t CopyImage(std::string source, std::string documentPath);
+    // kMaxPendingCopies are waiting already. `slides`: the document is a deck.
+    uint64_t CopyImage(std::string source, std::string documentPath, bool slides = false);
     // Copies the pictures of a converted document beside `documentPath` (UTF-8), in turn with the images.
     // Returns the id its MediaCopied carries.
     uint64_t CopyMediaOf(std::shared_ptr<const MediaFolder> media, std::string documentPath);
@@ -109,6 +119,7 @@ private:
         uint64_t id = 0;
         std::string path;
         std::string documentPath;   // a copy's
+        bool slides = false;        // a copy's
         std::shared_ptr<const MediaFolder> media;   // copied whole, in place of `path`
         std::filesystem::path mediaCache;           // an open's
     };

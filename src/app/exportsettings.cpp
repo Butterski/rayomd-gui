@@ -55,6 +55,8 @@ const char* const ExportSettings::kEmbedsNames[kEmbedsCount] = {"Content", "Link
 const char* const ExportSettings::kLinkedNotesNames[kLinkedNotesCount] = {"Off", "1 link deep", "2 links deep",
                                                                           "3 links deep"};
 const char* const ExportSettings::kFormatNames[kFormatCount] = {"PDF", "EPUB", "DOCX"};
+const char* const ExportSettings::kPdfUaNames[kPdfUaCount] = {"Off", "PDF/UA-1", "PDF/UA-2"};
+const char* const ExportSettings::kPhotosNames[kPhotosCount] = {"Original", "96 dpi", "150 dpi", "220 dpi", "300 dpi"};
 
 void ExportSettings::Load(const ui::SettingsFile& file) {
     const ExportSettings defaults;
@@ -84,7 +86,10 @@ void ExportSettings::Load(const ui::SettingsFile& file) {
     compress = Bool(file, "compress", defaults.compress);
     fastImages = Bool(file, "fastImages", defaults.fastImages);
     pdfa = Bool(file, "pdfa", defaults.pdfa);
-    pdfua = Bool(file, "pdfua", defaults.pdfua);
+    // Until 2.0.0 a switch: true is PDF/UA-1.
+    pdfua = Index(file, "pdfua", Bool(file, "pdfua", false) ? kUa1 : defaults.pdfua, kPdfUaCount);
+    photos = Index(file, "photos", defaults.photos, kPhotosCount);
+    colorEmoji = Bool(file, "colorEmoji", defaults.colorEmoji);
     embedSource = Bool(file, "embedSource", defaults.embedSource);
     highlightCode = Bool(file, "highlightCode", defaults.highlightCode);
     diagrams = Bool(file, "diagrams", defaults.diagrams);
@@ -122,7 +127,9 @@ void ExportSettings::Store(ui::SettingsFile& file) const {
     file.SetBool(Key("compress"), compress);
     file.SetBool(Key("fastImages"), fastImages);
     file.SetBool(Key("pdfa"), pdfa);
-    file.SetBool(Key("pdfua"), pdfua);
+    file.SetInt(Key("pdfua"), pdfua);
+    file.SetInt(Key("photos"), photos);
+    file.SetBool(Key("colorEmoji"), colorEmoji);
     file.SetBool(Key("embedSource"), embedSource);
     file.SetBool(Key("highlightCode"), highlightCode);
     file.SetBool(Key("diagrams"), diagrams);
@@ -192,9 +199,12 @@ TinyPdf::PdfOptions ExportSettings::ToPdfOptions(const std::string& sourcePath, 
     options.compress = forPreview ? false : compress;
     options.fastImages = fastImages;
     options.pdfa = pdfa;
-    options.pdfua = pdfua;
+    options.pdfua = pdfua != kUaOff;
+    options.pdfua2 = pdfua == kUa2;
+    options.imageDpi = forPreview ? 0 : kPhotoDpi[photos];
     options.highlightCode = highlightCode;
     options.diagrams = diagrams;
+    if (colorEmoji) options.emoji = TinyPdf::EmojiStyle::Color;
     options.toc = toc;
     options.tocDepth = tocDepth;
     options.numberHeadings = numberHeadings ? numberDepth : 0;

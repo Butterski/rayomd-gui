@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Rasterized glyphs: 8-bit coverage bitmaps keyed by font, glyph, size and horizontal phase,
+// Rasterized glyphs: 8-bit coverage bitmaps keyed by font, glyph, size and phase,
 // evicted least recently used beyond a byte budget.
 #pragma once
 
@@ -23,7 +23,7 @@ namespace rgui::text {
 struct GlyphKey {
     uint32_t source = 0;   // GlyphSource::SourceId()
     uint16_t glyph = 0;
-    uint8_t phase = 0;     // horizontal pen phase in quarter pixels, 0..3
+    uint8_t phase = 0;     // of the pen in quarter pixels: to the right, 0..3, and 4 times that down
     uint32_t size64 = 0;   // size in 1/64 px (the em in device pixels)
 
     bool operator==(const GlyphKey& o) const {
@@ -143,8 +143,8 @@ private:
 };
 
 // Rasterizes one glyph (what GlyphCache::Get does on a miss), paying `budget` (nullptr: free):
-// the bitmap's pixels, the segments and the swept pixels.
-void RasterizeGlyph(const GlyphSource& source, uint16_t glyph, float sizePx, float phasePx, GlyphBitmap& out,
+// the bitmap's pixels, the segments and the swept pixels. `phase` is GlyphKey's.
+void RasterizeGlyph(const GlyphSource& source, uint16_t glyph, float sizePx, uint8_t phase, GlyphBitmap& out,
                     gfx::WorkBudget* budget = nullptr);
 
 } // namespace rgui::text

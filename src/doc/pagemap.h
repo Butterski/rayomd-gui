@@ -9,9 +9,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 namespace rgui::doc {
+
+class ReferenceWriter;
 
 inline constexpr size_t kNoSource = static_cast<size_t>(-1);
 
@@ -47,12 +50,15 @@ struct Ghost {
 
 class PageMap {
 public:
-    explicit PageMap(std::shared_ptr<const Layout> layout, Ghost ghost = {});
+    // `references`: the names of the document's build, nullptr without any.
+    explicit PageMap(std::shared_ptr<const Layout> layout, Ghost ghost = {},
+                     std::shared_ptr<const ReferenceWriter> references = nullptr);
 
     const Layout& Of() const { return *layout_; }
     const std::shared_ptr<const Layout>& Shared() const { return layout_; }
     const Chunk& ChunkOf(const TextPosition& p) const { return *layout_->parts[p.part]->chunk; }
     const Paragraph& ParagraphOf(const TextPosition& p) const { return ChunkOf(p).paragraphs[p.paragraph]; }
+    const ReferenceWriter* References() const { return references_.get(); }
 
     // ---- on the page ----
     // The line `p` is on; at the end of a wrapped line that is the next one.
@@ -74,6 +80,8 @@ public:
     TextPosition Anchor(std::string_view name) const;
 
     // ---- in reading order ----
+    // What is written as one thing may be several characters on the page: a reference, "fig. 1" for "@fig:rig", or the
+    // words of a missing picture. None of the positions these functions and At give lies in one.
     // The position a character on or back; the next paragraph's start, the one before's end past the ends
     // of a paragraph. `p` itself at the ends of the document. Paragraphs without a place on a page are
     // passed over.
@@ -113,6 +121,10 @@ private:
         uint32_t page = 0;
     };
 
+    enum class Side : uint8_t { Begin, End, Near };
+    // `p`, or the side of the thing it lies in.
+    TextPosition Outside(TextPosition p, Side side) const;
+    TextPosition NearestTo(uint32_t page, float x, float y, bool* exact) const;
     size_t BaseOf(const TextPosition& p) const;
     size_t WithoutGhost(size_t built) const;
     size_t WithGhost(size_t source) const;
@@ -124,6 +136,7 @@ private:
 
     std::shared_ptr<const Layout> layout_;
     Ghost ghost_;
+    std::shared_ptr<const ReferenceWriter> references_;
     std::vector<uint32_t> partStart_;    // of each part's entries, by item and line; then the end
     std::vector<Entry> entries_;
 };

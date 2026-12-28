@@ -56,15 +56,15 @@ GlyphKey GlyphCache::KeyFor(const GlyphSource& source, uint16_t glyph, float siz
     return key;
 }
 
-void RasterizeGlyph(const GlyphSource& source, uint16_t glyph, float sizePx, float phasePx, GlyphBitmap& out,
+void RasterizeGlyph(const GlyphSource& source, uint16_t glyph, float sizePx, uint8_t phase, GlyphBitmap& out,
                     gfx::WorkBudget* budget) {
     out = GlyphBitmap();
     if (!(sizePx > 0)) return;
     gfx::Path path;
-    if (!source.GlyphPath(glyph, path) || path.Empty()) return;
+    if (!source.GlyphPath(glyph, path, budget) || path.Empty()) return;
     const gfx::Matrix m = source.UnitsToEm(glyph)
                               .Multiply(gfx::Matrix::Scale(sizePx, -sizePx))
-                              .Multiply(gfx::Matrix::Translate(phasePx, 0));
+                              .Multiply(gfx::Matrix::Translate((phase & 3) / 4.0, (phase >> 2) / 4.0));
     const gfx::RectF b = path.Bounds();
     double minX = 0, minY = 0, maxX = 0, maxY = 0;
     const double cx[4] = {b.x, b.x + b.w, b.x, b.x + b.w};
@@ -119,7 +119,7 @@ const GlyphBitmap* GlyphCache::Get(const GlyphSource& source, const GlyphKey& ke
     entry.key = key;
     entry.frame = frame_;
     if (!store_ || !store_->Find(key, entry.bitmap)) {
-        RasterizeGlyph(source, key.glyph, static_cast<float>(key.size64 / 64.0), static_cast<float>(key.phase / 4.0),
+        RasterizeGlyph(source, key.glyph, static_cast<float>(key.size64 / 64.0), key.phase,
             entry.bitmap, budget);
         if (store_ && !(budget && budget->Stopped())) store_->Put(key, entry.bitmap);
     }

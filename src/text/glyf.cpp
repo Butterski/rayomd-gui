@@ -36,7 +36,7 @@ struct Budget {
 
 class GlyfReader {
 public:
-    explicit GlyfReader(const FontFace& face) : face_(face) {}
+    GlyfReader(const FontFace& face, gfx::WorkBudget* work) : face_(face), work_(work) {}
 
     // The glyph's bytes within glyf; false when loca is out of range.
     bool Locate(uint16_t glyph, uint32_t& start, uint32_t& end) const {
@@ -85,7 +85,7 @@ private:
         at += contours * 2;
         const uint32_t points = static_cast<uint32_t>(previous) + 1;
         budget_.points += points;
-        if (budget_.points > kMaxPoints) return false;
+        if (budget_.points > kMaxPoints || !PayGlyphBytes(work_, points)) return false;
         if (size - at < 2) return false;
         const size_t instructions = U16(p + at);
         at += 2;
@@ -201,7 +201,7 @@ private:
         if (depth >= kMaxDepth) return false;
         size_t at = 10;
         for (;;) {
-            if (++budget_.components > kMaxComponents) return false;
+            if (++budget_.components > kMaxComponents || !PayGlyphBytes(work_, 0)) return false;
             if (size - at < 4) return false;
             const uint16_t flags = U16(p + at);
             const uint16_t component = U16(p + at + 2);
@@ -240,7 +240,7 @@ private:
             if ((flags & kArgsAreXy) != 0) {
                 const gfx::Matrix local{a, b, c, d, dx, dy};
                 // The component's own point arrays are reused, so decode it with a fresh reader.
-                GlyfReader child(face_);
+                GlyfReader child(face_, work_);
                 child.budget_ = budget_;
                 if (!child.Emit(component, local.Multiply(m), depth + 1, out)) return false;
                 budget_ = child.budget_;
@@ -251,6 +251,7 @@ private:
     }
 
     const FontFace& face_;
+    gfx::WorkBudget* const work_;
     Budget budget_;
     std::vector<uint16_t> endPoints_;
     std::vector<uint8_t> flags_;
@@ -260,17 +261,17 @@ private:
 
 } // namespace
 
-bool GlyphOutline(const FontFace& face, uint16_t glyph, gfx::Path& out) {
+bool GlyphOutline(const FontFace& face, uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget) {
     out.Clear();
     if (!face.IsOpen() || glyph >= face.GlyphCount()) return false;
     bool ok = false;
     if (face.OutlineFormat() == FontFace::Outlines::TrueType) {
-        GlyfReader reader(face);
+        GlyfReader reader(face, budget);
         ok = reader.Emit(glyph, gfx::Matrix(), 0, out);
     } else {
         const double upem = face.UnitsPerEm();
         const gfx::Matrix toUnits = face.Cff().GlyphMatrix(glyph).Multiply(gfx::Matrix::Scale(upem, upem));
-        ok = face.Cff().Outline(glyph, out, toUnits);
+        ok = face.Cff().Outline(glyph, out, toUnits, nullptr, budget);
     }
     if (!ok) out.Clear();
     return ok;

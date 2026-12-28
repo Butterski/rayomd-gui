@@ -2,6 +2,8 @@
 #include "ui/ui.h"
 
 #include "common/exact_math.h"
+#include "text/emoji.h"
+#include "ui/emojipictures.h"
 
 #include <algorithm>
 
@@ -151,6 +153,11 @@ Context::~Context() = default;
 void Context::SetFonts(const text::FontSet* fonts) {
     fonts_ = fonts;
     shapes_.clear();
+}
+
+void Context::SetEmoji(EmojiPictures* pictures) {
+    if ((pictures != nullptr) != (emoji_ != nullptr)) shapes_.clear();
+    emoji_ = pictures;
 }
 
 void Context::SetTokens(const Tokens* tokens) { tokens_ = tokens; }
@@ -609,7 +616,7 @@ const text::GlyphRun& Context::Shape(std::string_view textValue, float size, boo
         entry.text.assign(textValue.data(), textValue.size());
         entry.size64 = size64;
         entry.bold = bold;
-        text::ShapeRun(textValue, *fonts_, size64 / 64.0f, bold, entry.run);
+        text::ShapeRun(textValue, *fonts_, size64 / 64.0f, bold, emoji_ != nullptr, entry.run);
     }
     entry.lastFrame = frame_ ? frame_ : 1;
     return entry.run;
@@ -621,13 +628,23 @@ void Context::DrawText(std::string_view textValue, float x, float baseline, floa
     const float ox = static_cast<float>(Round(x * scale_));
     const float by = static_cast<float>(Round(baseline * scale_));
     const float s = static_cast<float>(scale_);
+    const uint32_t ink = Color(color);
     glyphScratch_.clear();
-    for (const text::PositionedGlyph& g : run.glyphs) {
-        if (!g.face) continue;
-        glyphScratch_.push_back({g.face, g.glyph, ox + g.x * s, by});
+    for (size_t i = 0; i < run.glyphs.size(); i++) {
+        const text::PositionedGlyph& g = run.glyphs[i];
+        if (g.face) {
+            glyphScratch_.push_back({g.face, g.glyph, ox + g.x * s, by});
+            continue;
+        }
+        const size_t end = i + 1 < run.glyphs.size() ? run.glyphs[i + 1].byteOffset : textValue.size();
+        const std::string_view emoji = textValue.substr(g.byteOffset, end - g.byteOffset);
+        if (emoji_->Draw(List(), emoji, ox + g.x * s, by, size * s, g.advance * s, ink)) continue;
+        const text::FontSet::Resolved text = fonts_->Resolve(text::FirstCharacter(emoji), bold);
+        const float free = g.advance - text::GlyphAdvance(*text.face, text.glyph, size);
+        glyphScratch_.push_back({text.face, text.glyph, ox + (g.x + free / 2) * s, by});
     }
     if (glyphScratch_.empty()) return;
-    List().Glyphs(glyphScratch_.data(), glyphScratch_.size(), size * s, Color(color));
+    List().Glyphs(glyphScratch_.data(), glyphScratch_.size(), size * s, ink);
 }
 
 float Context::CenteredBaseline(float top, float height, float size, bool bold) const {

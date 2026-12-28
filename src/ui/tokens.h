@@ -112,6 +112,7 @@ struct DerivedColors {
     Rgba syntaxMath;            // magenta
     Rgba syntaxInfo;            // yellow
     Rgba syntaxComment;         // mutedText
+    Rgba syntaxFault;           // red
 };
 
 // The contrast every syntax colour keeps with the background (WCAG 2's ratio for large text and

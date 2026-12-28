@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doc/fonts.h"
 
+#include "text/emoji.h"
 #include "text/mapped_file.h"
 
 #include <algorithm>
@@ -101,9 +102,9 @@ bool Invisible(uint32_t cp) {
 
 // ---- Face -------------------------------------------------------------------------------------------
 
-bool Face::GlyphPath(uint16_t glyph, gfx::Path& out) const {
+bool Face::GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget) const {
     out.Clear();
-    if (!font_ || !font_->GlyphPath(glyph, out)) return false;
+    if (!font_ || !font_->GlyphPath(glyph, out, budget)) return false;
     if (heavier_) {
         // The outline a second time, a little to the right: filled together, its stems are thicker.
         const float shift = font_->UnitsPerEm() * 0.03f;
@@ -159,6 +160,10 @@ struct FontLibrary::Impl {
     std::vector<Candidate> candidates;
     bool candidatesRead = false;
     Face none;
+    std::atomic<bool> emoji{false};
+    std::mutex emojiMutex;
+    std::unique_ptr<text::EmojiFace> emojiFace;   // guarded by emojiMutex, as is whether it was sought
+    bool emojiSought = false;
 
     const OpenFont* Open(const text::FontEntry& entry) {
         const auto key = std::make_pair(entry.path, entry.faceIndex);
@@ -341,11 +346,28 @@ const Typeface& FontLibrary::Get(std::string_view families, bool bold, bool ital
     return *impl.typefaces.emplace(std::move(key), std::move(typeface)).first->second;
 }
 
+void FontLibrary::SetEmoji(bool on) { impl_->emoji.store(on, std::memory_order_relaxed); }
+bool FontLibrary::Emoji() const { return impl_->emoji.load(std::memory_order_relaxed); }
+
+float FontLibrary::EmojiAdvance(std::string_view emoji) {
+    Impl& impl = *impl_;
+    const std::lock_guard<std::mutex> lock(impl.emojiMutex);
+    if (!impl.emojiSought) impl.emojiFace = text::EmojiFace::Open();
+    impl.emojiSought = true;
+    return impl.emojiFace ? impl.emojiFace->Advance(emoji) : 0;
+}
+
 // ---- Typeface ---------------------------------------------------------------------------------------
 
 const Glyph Typeface::blank_[256] = {};
 
 Typeface::~Typeface() { delete[] high_.load(std::memory_order_relaxed); }
+
+float Typeface::Width(std::string_view text) const {
+    float width = 0;
+    for (size_t i = 0, length = 1; i < text.size(); i += length) width += Find(CharacterAt(text, i, length)).advance;
+    return width;
+}
 
 // Every character of the page from the family's faces, then from the usual fallbacks; the rest is
 // sought when a text has it (Seek), as most pages hold characters no font has.

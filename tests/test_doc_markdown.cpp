@@ -430,6 +430,12 @@ std::string Around(const std::string& text, size_t at, size_t before, size_t aft
 
 bool ReadsFormulas() { return !OmmlToTex("<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>").empty(); }
 
+// Without the widths of tables' columns: the engine measures cells as they are written, "&nbsp;" and "````" too.
+std::string WithoutGrids(std::string xml) {
+    for (size_t at = 0; (at = xml.find("<w:tblGrid>", at)) != std::string::npos;) xml.erase(at, xml.find("</w:tblGrid>", at) - at);
+    return xml;
+}
+
 // Markdown to DOCX or EPUB, that as Markdown, and that to the format again: the same markup.
 std::string RoundTrip(const std::string& name, const std::string& markdown, const std::string& path, bool epub) {
     const Parts first = Built(markdown, path, epub);
@@ -441,7 +447,7 @@ std::string RoundTrip(const std::string& name, const std::string& markdown, cons
         const bool compared = epub ? part.first.compare(0, 7, "OEBPS/c") == 0 && part.first != "OEBPS/content.opf"
                                    : part.first == "word/document.xml" || part.first == "word/endnotes.xml" || part.first == "word/footnotes.xml";
         if (!compared) continue;
-        const std::string again = Joined(PartOf(second, part.first)), before = Joined(part.second);
+        const std::string again = WithoutGrids(Joined(PartOf(second, part.first))), before = WithoutGrids(Joined(part.second));
         if (again == before) continue;
         const size_t at = static_cast<size_t>(std::mismatch(again.begin(), again.begin() + static_cast<std::ptrdiff_t>(std::min(again.size(), before.size())), before.begin()).first - again.begin());
         const std::string text = document.text.size() > 6000 ? document.text.substr(0, 0) : document.text;
@@ -473,7 +479,7 @@ RGUI_TEST("doc.markdown.round_trips") {
     };
     for (const auto& document : documents) RoundTrip(document.first, document.second, path, false);
     if (ReadsFormulas()) {
-        RoundTrip("formulas", "Inline $a^2 + \\frac{b}{c}$ and $x$.\n\n$$\n\\sum_{i=1}^{n} i\n$$\n\nIn $$\\int x$$ text.\n\n$y$\n\n| $a$ | b |\n|---|---|\n| $\\alpha$ | c |\n", path, false);
+        RoundTrip("formulas", "Inline $a^2 + \\frac{b}{c}$ and $x$.\n\n$$\n\\sum_{i=1}^{n} i\n$$\n\nIn $$\\int x$$ text, $$y$$, and\n\n$$z$$ after\n\n- a $$b$$\n- $$c$$ d\n\n$y$\n\n| $a$ | b |\n|---|---|\n| $\\alpha$ | c |\n", path, false);
     }
 }
 

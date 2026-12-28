@@ -265,6 +265,7 @@ private:
     // Events.
     void OnRegistry(uint32_t, uint16_t opcode, const rgui_wl_arg* args);
     void OnSeat(uint32_t, uint16_t opcode, const rgui_wl_arg* args);
+    void CreateSeatDevices();
     void OnOutput(uint32_t id, uint16_t opcode, const rgui_wl_arg* args);
     void OnSurface(uint32_t, uint16_t opcode, const rgui_wl_arg* args);
     void OnWmBase(uint32_t, uint16_t opcode, const rgui_wl_arg* args);
@@ -522,7 +523,6 @@ bool WaylandWindowImpl::Init(const WindowOptions& options) {
         rgui_wl_global global;
     } required[] = {{compositor_, RGUI_WL_GLOBAL_COMPOSITOR},
                     {shm_, RGUI_WL_GLOBAL_SHM},
-                    {seat_, RGUI_WL_GLOBAL_SEAT},
                     {wmBase_, RGUI_WL_GLOBAL_XDG_WM_BASE}};
     for (const auto& r : required) {
         if (r.id) continue;
@@ -535,15 +535,7 @@ bool WaylandWindowImpl::Init(const WindowOptions& options) {
         }
         return false;
     }
-    if (dataDeviceManager_) {
-        dataDevice_ = Create(dataDeviceManager_, WL_DATA_DEVICE_MANAGER_R_GET_DATA_DEVICE, &rgui_wl_data_device_interface,
-                             &Trampoline<&WaylandWindowImpl::OnDataDevice>, {O(seat_)});
-    }
-    if (textInputManager_) {
-        textInput_ = Create(textInputManager_, ZWP_TEXT_INPUT_MANAGER_V3_R_GET_TEXT_INPUT,
-                            &rgui_zwp_text_input_v3_interface, &Trampoline<&WaylandWindowImpl::OnTextInput>,
-                            {O(seat_)});
-    }
+    CreateSeatDevices();
     // Seat capabilities, output scales.
     if (rgui_wl_roundtrip(conn_, &rgui_wl_callback_interface, 5000) != 0) {
         fprintf(stderr, "rayomd-gui: the Wayland compositor does not answer: %s\n", rgui_wl_connection_error(conn_));
@@ -692,9 +684,25 @@ void WaylandWindowImpl::OnRegistry(uint32_t, uint16_t opcode, const rgui_wl_arg*
             // Bound once, during startup (a later global of the same kind is not used).
             *slot = Bind(name, iface, version, dispatcher);
             if (*slot) info.bound = version;
+            if (g == RGUI_WL_GLOBAL_SEAT && surface_) CreateSeatDevices();
         }
     }
     advertised_.push_back(std::move(info));
+}
+
+// The clipboard, drops and text input of the seat. A compositor may have no seat (a headless one) or announce it only
+// with its first input device.
+void WaylandWindowImpl::CreateSeatDevices() {
+    if (!seat_) return;
+    if (dataDeviceManager_ && !dataDevice_) {
+        dataDevice_ = Create(dataDeviceManager_, WL_DATA_DEVICE_MANAGER_R_GET_DATA_DEVICE, &rgui_wl_data_device_interface,
+                             &Trampoline<&WaylandWindowImpl::OnDataDevice>, {O(seat_)});
+    }
+    if (textInputManager_ && !textInput_) {
+        textInput_ = Create(textInputManager_, ZWP_TEXT_INPUT_MANAGER_V3_R_GET_TEXT_INPUT,
+                            &rgui_zwp_text_input_v3_interface, &Trampoline<&WaylandWindowImpl::OnTextInput>,
+                            {O(seat_)});
+    }
 }
 
 void WaylandWindowImpl::OnWmBase(uint32_t, uint16_t opcode, const rgui_wl_arg* args) {

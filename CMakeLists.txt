@@ -51,6 +51,11 @@ else()
     add_link_options("$<$<CONFIG:Release>:-Wl,-z,relro,-z,now;-Wl,-z,noexecstack>")
 endif()
 
+# No multiply-add fused into one operation with one rounding, as GCC makes them by itself where the CPU it builds for has
+# them (-march=native, a compiler set to x86-64-v3): the kernels then give the pixels of the C++ they are held to in every
+# build. Plain x86-64 has no such operation: its code is the same with and without the flag.
+add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off>")
+
 # libFuzzer harnesses of the app's readers of outside data (tests/fuzz, preset linux-fuzz): every
 # object, the engine's included, gets coverage instrumentation, ASan and UBSan (any finding aborts).
 option(RGUI_FUZZ "Build the libFuzzer harnesses of tests/fuzz (Clang on Linux)" OFF)
@@ -64,13 +69,16 @@ if(RGUI_FUZZ)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_subdirectory(external/rayomd EXCLUDE_FROM_ALL)   # RAYOMD_USE_CURL stays OFF: libc only on Linux
+# The formats the app shows and exports; the engine's others (PPTX, ODT, HTML, PNG) would only make it larger.
+set(RAYOMD_FORMATS "pdf;epub;docx" CACHE STRING "Output formats of the engine")
+# RAYOMD_USE_CURL stays OFF: libc only on Linux. With RAYOMD_EMOJI=OFF the app is without emoji in colour too, and has no tests.
+add_subdirectory(external/rayomd EXCLUDE_FROM_ALL)
 add_subdirectory(src)
 if(RGUI_FUZZ)
     add_subdirectory(tests/fuzz)
 endif()
 
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND RAYOMD_EMOJI)
     add_subdirectory(tests)
 endif()

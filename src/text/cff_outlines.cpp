@@ -5,7 +5,7 @@
 #include "text/cff_outlines.h"
 
 #include <algorithm>
-#include <string>
+#include <iterator>
 #include <string_view>
 
 namespace rgui::text {
@@ -15,7 +15,7 @@ namespace Cff = TinyPdf::Internal::Cff;
 
 constexpr size_t kMaxDictEntries = 64;
 constexpr int kMaxStack = 48;
-constexpr uint32_t kMaxOperators = 65536;
+constexpr int kMaxSubrDepth = 10;
 
 uint16_t U16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0] << 8 | p[1]);
@@ -24,22 +24,15 @@ uint16_t U16(const uint8_t* p) {
 // The Standard encoding's SID of every code (Appendix B), 0 for codes it leaves out.
 uint16_t StandardEncodingSid(uint8_t code) {
     if (code >= 32 && code <= 126) return static_cast<uint16_t>(code - 31);
-    static constexpr struct {
-        uint8_t code;
-        uint8_t sid;
-    } kHigh[] = {
-        {161, 96}, {162, 97}, {163, 98}, {164, 99}, {165, 100}, {166, 101}, {167, 102}, {168, 103},
-        {169, 104}, {170, 105}, {171, 106}, {172, 107}, {173, 108}, {174, 109}, {175, 110}, {177, 111},
-        {178, 112}, {179, 113}, {180, 114}, {182, 115}, {183, 116}, {184, 117}, {185, 118}, {186, 119},
-        {187, 120}, {188, 121}, {189, 122}, {191, 123}, {193, 124}, {194, 125}, {195, 126}, {196, 127},
-        {197, 128}, {198, 129}, {199, 130}, {200, 131}, {202, 132}, {203, 133}, {205, 134}, {206, 135},
-        {207, 136}, {208, 137}, {225, 138}, {227, 139}, {232, 140}, {233, 141}, {234, 142}, {235, 143},
-        {241, 144}, {245, 145}, {248, 146}, {249, 147}, {250, 148}, {251, 149},
+    constexpr uint8_t kFirst = 161;
+    static constexpr uint8_t kHigh[] = {
+        96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 0, 111, 112, 113, 114, 0, 115,
+        116, 117, 118, 119, 120, 121, 122, 0, 123, 0, 124, 125, 126, 127, 128, 129, 130, 131, 0, 132, 133, 0,
+        134, 135, 136, 137, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 138, 0, 139, 0, 0, 0, 0, 140, 141,
+        142, 143, 0, 0, 0, 0, 0, 144, 0, 0, 0, 145, 0, 0, 146, 147, 148, 149,
     };
-    for (const auto& entry : kHigh) {
-        if (entry.code == code) return entry.sid;
-    }
-    return 0;
+    const size_t at = static_cast<size_t>(code) - kFirst;
+    return at < std::size(kHigh) ? kHigh[at] : uint16_t(0);
 }
 
 // A FontMatrix DICT entry's six operands, when they make an invertible, finite matrix.
@@ -59,16 +52,39 @@ bool ParseMatrix(std::string_view entryBytes, gfx::Matrix& out) {
     return true;
 }
 
-// Runs one desubroutinized charstring.
+// An accented letter as its charstring's endchar names it: two glyphs by their codes in the Standard
+// encoding, the accent moved by (dx, dy).
+struct Accented {
+    double dx = 0, dy = 0;
+    uint8_t base = 0, accent = 0;
+};
+
+// Runs one charstring.
 class Interpreter {
 public:
-    Interpreter(gfx::Path* path, const gfx::Matrix& m) : path_(path), m_(m) {}
+    Interpreter(const Cff::CffFont& font, const Cff::FontDict& dict, gfx::Path* path, const gfx::Matrix& m,
+                gfx::WorkBudget* budget)
+        : font_(font), dict_(dict), path_(path), m_(m), budget_(budget) {}
 
-    bool Run(std::string_view code) {
+    // False for a malformed charstring, one without an end included.
+    bool Run(std::string_view code) { return Execute(code, 0) && ended_; }
+    // Whether the glyph is an accented letter, of which Run has drawn nothing.
+    bool Composite(Accented& out) const {
+        if (composite_) out = accented_;
+        return composite_;
+    }
+
+    bool HasWidth() const { return hasWidth_; }
+    double Width() const { return width_; }
+
+private:
+    // The charstring or a subroutine of it, up to its end, its return or the glyph's endchar.
+    bool Execute(std::string_view code, int depth) {
         const uint8_t* const bytes = reinterpret_cast<const uint8_t*>(code.data());
         const size_t size = code.size();
+        if (size > left_ || !PayGlyphBytes(budget_, size)) return false;
+        left_ -= size;
         size_t at = 0;
-        uint32_t operators = 0;
         while (at < size) {
             const uint8_t b0 = bytes[at];
             if (b0 == 28 || b0 >= 32) {
@@ -96,20 +112,19 @@ public:
                 stack_[count_++] = value;
                 continue;
             }
-            if (++operators > kMaxOperators) return false;
             at++;
             switch (b0) {
             case 1:      // hstem
             case 3:      // vstem
             case 18:     // hstemhm
             case 23:     // vstemhm
-                TakeWidth((count_ & 1) != 0);
+                if (!TakeWidth((count_ & 1) != 0)) return true;
                 stems_ += static_cast<uint32_t>(count_) / 2;
                 count_ = 0;
                 break;
             case 19:     // hintmask
             case 20: {   // cntrmask
-                TakeWidth((count_ & 1) != 0);
+                if (!TakeWidth((count_ & 1) != 0)) return true;
                 stems_ += static_cast<uint32_t>(count_) / 2;
                 count_ = 0;
                 const size_t maskBytes = (stems_ + 7) / 8;
@@ -118,19 +133,19 @@ public:
                 break;
             }
             case 21:     // rmoveto
-                TakeWidth(count_ > 2);
+                if (!TakeWidth(count_ > 2)) return true;
                 if (count_ < 2) return false;
                 MoveTo(stack_[0], stack_[1]);
                 count_ = 0;
                 break;
             case 22:     // hmoveto
-                TakeWidth(count_ > 1);
+                if (!TakeWidth(count_ > 1)) return true;
                 if (count_ < 1) return false;
                 MoveTo(stack_[0], 0);
                 count_ = 0;
                 break;
             case 4:      // vmoveto
-                TakeWidth(count_ > 1);
+                if (!TakeWidth(count_ > 1)) return true;
                 if (count_ < 1) return false;
                 MoveTo(0, stack_[0]);
                 count_ = 0;
@@ -204,9 +219,19 @@ public:
                 count_ = 0;
                 break;
             }
+            case 10:     // callsubr
+            case 29:     // callgsubr
+                if (b0 == 29 ? !Call(font_.globalSubrs, true, depth) : !Call(dict_.localSubrs, dict_.hasLocalSubrs, depth)) {
+                    return false;
+                }
+                if (ended_) return true;
+                break;
+            case 11:     // return
+                return depth > 0;
             case 14:     // endchar
-                TakeWidth(count_ > 0);
-                if (count_ > 0) return false;    // seac never survives Desubroutinize
+                if (!TakeWidth(count_ == 1 || count_ == 5)) return true;
+                if (count_ == 4) composite_ = ReadAccented();
+                if (count_ > 0 && !composite_) return false;
                 ClosePath();
                 ended_ = true;
                 return true;
@@ -217,21 +242,34 @@ public:
                 count_ = 0;
                 break;
             }
-            default:     // subroutine calls are inlined; everything else is reserved
+            default:     // reserved
                 return false;
             }
         }
-        return false;   // no endchar
+        return depth > 0;   // a subroutine may end without a return
     }
 
-    bool Ended() const { return ended_; }
-    bool HasWidth() const { return hasWidth_; }
-    double Width() const { return width_; }
+    // The subroutine whose biased number is on the stack.
+    bool Call(const Cff::Index& subrs, bool present, int depth) {
+        if (!present || count_ < 1 || depth >= kMaxSubrDepth) return false;
+        const double bias = subrs.count < 1240 ? 107 : subrs.count < 33900 ? 1131 : 32768;
+        const double number = stack_[--count_] + bias;
+        if (!(number >= 0 && number < subrs.count)) return false;
+        const std::string_view code = Cff::IndexItem(font_.data, subrs, static_cast<uint32_t>(number));
+        return code.data() != nullptr && Execute(code, depth + 1);
+    }
 
-private:
-    // At the first stack-clearing operator, an extra leading operand is the width.
-    void TakeWidth(bool present) {
-        if (widthChecked_) return;
+    bool ReadAccented() {
+        const double base = stack_[2], accent = stack_[3];
+        if (!(base >= 0 && base <= 255 && accent >= 0 && accent <= 255)) return false;
+        accented_ = {stack_[0], stack_[1], static_cast<uint8_t>(base), static_cast<uint8_t>(accent)};
+        return true;
+    }
+
+    // At the first stack-clearing operator, an extra leading operand is the width. False when that was all
+    // there is to find.
+    bool TakeWidth(bool present) {
+        if (widthChecked_) return true;
         widthChecked_ = true;
         if (present && count_ > 0) {
             hasWidth_ = true;
@@ -240,6 +278,8 @@ private:
             for (int i = 1; i < count_; i++) stack_[i - 1] = stack_[i];
             count_--;
         }
+        ended_ = path_ == nullptr;
+        return !ended_;
     }
 
     void Emit(bool move, double px, double py) {
@@ -332,8 +372,14 @@ private:
         }
     }
 
+    const Cff::CffFont& font_;
+    const Cff::FontDict& dict_;
     gfx::Path* path_;
     const gfx::Matrix& m_;
+    gfx::WorkBudget* budget_;
+    size_t left_ = kMaxGlyphBytes;
+    Accented accented_;
+    bool composite_ = false;
     double stack_[kMaxStack] = {};
     int count_ = 0;
     uint32_t stems_ = 0;
@@ -350,10 +396,10 @@ private:
 
 bool CffCharset::Read(const uint8_t* data, size_t size, uint32_t offset, uint16_t glyphCount) {
     ids_.assign(glyphCount, 0);
-    byId_.clear();
+    glyphs_.clear();
     if (offset <= 2) {
-        // The predefined charsets: ISOAdobe maps glyph i to SID i (the Expert ones read the same).
-        for (uint32_t glyph = 0; glyph < glyphCount; glyph++) ids_[glyph] = static_cast<uint16_t>(glyph);
+        // The predefined charsets: ISOAdobe maps glyph i to SID i, those of Expert fonts are not known here.
+        for (uint32_t glyph = 0; glyph < glyphCount && offset == 0; glyph++) ids_[glyph] = static_cast<uint16_t>(glyph);
     } else {
         if (offset >= size) return false;
         const uint8_t format = data[offset];
@@ -377,15 +423,11 @@ bool CffCharset::Read(const uint8_t* data, size_t size, uint32_t offset, uint16_
             return false;
         }
     }
-    byId_.reserve(glyphCount);
-    for (uint32_t glyph = 0; glyph < glyphCount; glyph++) byId_.emplace_back(ids_[glyph], static_cast<uint16_t>(glyph));
-    std::sort(byId_.begin(), byId_.end());
+    if (glyphCount == 0) return true;
+    glyphs_.assign(*std::max_element(ids_.begin(), ids_.end()) + size_t(1), 0);
+    // From the back, so that the first glyph of an id counts.
+    for (uint32_t i = glyphCount; i-- > 0;) glyphs_[ids_[i]] = static_cast<uint16_t>(i);
     return true;
-}
-
-uint16_t CffCharset::GlyphFor(uint16_t id) const {
-    const auto it = std::lower_bound(byId_.begin(), byId_.end(), std::make_pair(id, static_cast<uint16_t>(0)));
-    return it != byId_.end() && it->first == id ? it->second : 0;
 }
 
 bool CffEncoding::Read(const uint8_t* data, size_t size, uint32_t offset, uint16_t glyphCount,
@@ -398,7 +440,7 @@ bool CffEncoding::Read(const uint8_t* data, size_t size, uint32_t offset, uint16
         }
         return true;
     }
-    if (offset == 1) return true;   // Expert: nothing RayoMD's fonts use
+    if (offset == 1) return true;   // Expert: maps nothing
     if (offset >= size) return false;
     const uint8_t format = data[offset];
     size_t at = static_cast<size_t>(offset) + 1;
@@ -447,7 +489,7 @@ bool CffOutlines::Open(const uint8_t* data, size_t size, uint16_t glyphCount) {
     Cff::Index names, topDicts;
     size_t next = 0;
     if (!Cff::ReadIndex(data, size, headerSize, names, next) || !Cff::ReadIndex(data, size, next, topDicts, next) ||
-        topDicts.count == 0) {
+        topDicts.count == 0 || !Cff::ReadIndex(data, size, next, strings_, next)) {
         return false;
     }
     const std::string_view top = Cff::IndexItem(data, topDicts, 0);
@@ -505,6 +547,11 @@ bool CffOutlines::Open(const uint8_t* data, size_t size, uint16_t glyphCount) {
     return true;
 }
 
+std::string_view CffOutlines::String(uint16_t sid) const {
+    if (sid < kCffStandardStringCount) return {};
+    return Cff::IndexItem(font_.data, strings_, static_cast<uint32_t>(sid - kCffStandardStringCount));
+}
+
 gfx::Matrix CffOutlines::GlyphMatrix(uint16_t glyph) const {
     if (font_.cidKeyed && glyph < font_.glyphCount) {
         const uint8_t fd = font_.FdFor(glyph);
@@ -515,36 +562,37 @@ gfx::Matrix CffOutlines::GlyphMatrix(uint16_t glyph) const {
     return topMatrix_;
 }
 
-bool CffOutlines::Outline(uint16_t glyph, gfx::Path& out, const gfx::Matrix& m, double* advance) const {
+bool CffOutlines::Draw(uint16_t glyph, gfx::Path* out, const gfx::Matrix& m, double* advance, bool part,
+    gfx::WorkBudget* budget) const {
     if (!IsOpen() || glyph >= font_.glyphCount) return false;
-    std::string code;
-    if (!Cff::Desubroutinize(font_, glyph, code)) return false;
-    Interpreter interpreter(&out, m);
+    const std::string_view code = Cff::IndexItem(font_.data, font_.charStrings, glyph);
+    const uint8_t dict = font_.FdFor(glyph);
+    if (code.data() == nullptr || dict >= font_.fds.size()) return false;
+    Interpreter interpreter(font_, font_.fds[dict], out, m, budget);
     if (!interpreter.Run(code)) return false;
-    if (advance != nullptr) {
-        const uint8_t fd = font_.FdFor(glyph);
-        const FdInfo& info = fds_[fd < fds_.size() ? fd : 0];
-        *advance = interpreter.HasWidth() ? info.nominalWidthX + interpreter.Width() : info.defaultWidthX;
-    }
-    return true;
+    const FdInfo& info = fds_[dict];
+    if (advance) *advance = interpreter.HasWidth() ? info.nominalWidthX + interpreter.Width() : info.defaultWidthX;
+    Accented letter;
+    if (!interpreter.Composite(letter) || !out) return true;
+    // Its two glyphs are no composites themselves.
+    const uint16_t base = charset_.GlyphFor(StandardEncodingSid(letter.base));
+    const uint16_t accent = charset_.GlyphFor(StandardEncodingSid(letter.accent));
+    return !part && Draw(base, out, m, nullptr, true, budget) &&
+        Draw(accent, out, gfx::Matrix::Translate(letter.dx, letter.dy).Multiply(m), nullptr, true, budget);
 }
 
-bool CffOutlines::Advance(uint16_t glyph, double& width) const {
-    if (!IsOpen() || glyph >= font_.glyphCount) return false;
-    std::string code;
-    if (!Cff::Desubroutinize(font_, glyph, code)) return false;
-    const gfx::Matrix identity;
-    Interpreter interpreter(nullptr, identity);
-    if (!interpreter.Run(code)) return false;
-    const uint8_t fd = font_.FdFor(glyph);
-    const FdInfo& info = fds_[fd < fds_.size() ? fd : 0];
-    width = interpreter.HasWidth() ? info.nominalWidthX + interpreter.Width() : info.defaultWidthX;
-    return true;
+bool CffOutlines::Outline(uint16_t glyph, gfx::Path& out, const gfx::Matrix& m, double* advance,
+    gfx::WorkBudget* budget) const {
+    return Draw(glyph, &out, m, advance, false, budget);
 }
 
-bool CffOutlines::GlyphPath(uint16_t glyph, gfx::Path& out) const {
+bool CffOutlines::Advance(uint16_t glyph, double& width, gfx::WorkBudget* budget) const {
+    return Draw(glyph, nullptr, gfx::Matrix(), &width, false, budget);
+}
+
+bool CffOutlines::GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* budget) const {
     out.Clear();
-    if (Outline(glyph, out, gfx::Matrix())) return true;
+    if (Outline(glyph, out, gfx::Matrix(), nullptr, budget)) return true;
     out.Clear();
     return false;
 }

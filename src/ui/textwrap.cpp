@@ -2,6 +2,7 @@
 #include "ui/textwrap.h"
 
 #include "common/text_utils.h"
+#include "text/emoji.h"
 #include "text/unicode.h"
 
 #include <algorithm>
@@ -44,6 +45,16 @@ struct LineBytes {
         for (size_t k = i; k < Size() && n < 4; k++) bytes[n++] = k < head.size() ? head[k] : tail[k - head.size()];
         return DecodeAt(std::string_view(bytes, n), 0, len);
     }
+    // text::EmojiLength at i.
+    size_t Emoji(size_t i) const {
+        if (i >= head.size()) return text::EmojiLength(tail, i - head.size());
+        if (head.size() - i >= text::kEmojiWindow || tail.empty()) return text::EmojiLength(head, i);
+        char bytes[text::kEmojiWindow];
+        const std::string_view first = head.substr(i), rest = tail.substr(0, sizeof(bytes) - first.size());
+        std::copy(first.begin(), first.end(), bytes);
+        std::copy(rest.begin(), rest.end(), bytes + first.size());
+        return text::EmojiLength(std::string_view(bytes, first.size() + rest.size()), 0);
+    }
 };
 
 LineBytes BytesOf(const TextBuffer& buffer, size_t line) {
@@ -60,8 +71,8 @@ LineBytes BytesOf(const TextBuffer& buffer, size_t line) {
 // A row's end depends only on the text from its start up to the start of the row after the
 // next one at most (the code point that did not fit lies before it), and the state at a row's
 // start is always the same (column 0, no space seen): OnEdit relies on both.
-template <class OnBreak>
-uint32_t WrapRows(const LineBytes& line, size_t begin, int wrapCells, OnBreak&& onBreak) {
+template <bool kEmoji, class OnBreak>
+uint32_t WrapRowsAs(const LineBytes& line, size_t begin, int wrapCells, OnBreak& onBreak) {
     const size_t npos = static_cast<size_t>(-1);
     const size_t size = line.Size();
     CellCursor cursor;
@@ -70,7 +81,13 @@ uint32_t WrapRows(const LineBytes& line, size_t begin, int wrapCells, OnBreak&& 
     for (size_t i = begin; i < size;) {
         size_t len;
         const uint32_t cp = line.Decode(i, len);
-        const int w = cursor.Width(cp);
+        int w = cursor.Width(cp);
+        if constexpr (kEmoji) {
+            if (const size_t whole = line.Emoji(i)) {
+                len = whole;
+                w = text::kEmojiCells;
+            }
+        }
         const bool space = cp == ' ' || cp == '\t';
         size_t brk = npos;
         if (i - rowStart >= kMaxRowBytes) {
@@ -92,6 +109,13 @@ uint32_t WrapRows(const LineBytes& line, size_t begin, int wrapCells, OnBreak&& 
     return static_cast<uint32_t>(std::min<long>(cursor.col, kMaxCells));
 }
 
+template <class OnBreak>
+uint32_t WrapRows(const LineBytes& line, size_t begin, int wrapCells, bool emoji, OnBreak&& onBreak) {
+    // A long line is not read through for each of its edits.
+    emoji = emoji && (line.Size() > kMaxRowBytes || text::MayHaveEmoji(line.head) || text::MayHaveEmoji(line.tail));
+    return emoji ? WrapRowsAs<true>(line, begin, wrapCells, onBreak) : WrapRowsAs<false>(line, begin, wrapCells, onBreak);
+}
+
 } // namespace
 
 int CellCursor::Width(uint32_t cp) const {
@@ -101,10 +125,10 @@ int CellCursor::Width(uint32_t cp) const {
     return w == 0 && zeroRun >= kMaxZeroWidthRun ? 1 : w;
 }
 
-uint32_t WrapLine(std::string_view text, int wrapCells, std::vector<uint32_t>& breaks) {
+uint32_t WrapLine(std::string_view text, int wrapCells, std::vector<uint32_t>& breaks, bool emoji) {
     breaks.clear();
     const LineBytes line{text, {}};
-    const uint32_t cells = WrapRows(line, 0, std::max(1, wrapCells), [&](size_t brk) {
+    const uint32_t cells = WrapRows(line, 0, std::max(1, wrapCells), emoji, [&](size_t brk) {
         breaks.push_back(static_cast<uint32_t>(brk));
         return false;
     });
@@ -112,7 +136,12 @@ uint32_t WrapLine(std::string_view text, int wrapCells, std::vector<uint32_t>& b
     CellCursor cursor;
     for (size_t i = 0; i < text.size();) {
         size_t len;
-        cursor.Advance(cursor.Width(line.Decode(i, len)));
+        int w = cursor.Width(line.Decode(i, len));
+        if (const size_t whole = emoji ? line.Emoji(i) : 0) {
+            len = whole;
+            w = text::kEmojiCells;
+        }
+        cursor.Advance(w);
         i += len;
     }
     return static_cast<uint32_t>(cursor.col);
@@ -199,7 +228,7 @@ void WrapLayout::WrapWhole(const TextBuffer& buffer, size_t line, std::vector<ui
     const size_t start = buffer.LineStart(line);
     uint32_t cells = 0;
     if (buffer.LineEnd(line) > start) {
-        cells = WrapRows(BytesOf(buffer, line), 0, wrapCells_, [&](size_t brk) {
+        cells = WrapRows(BytesOf(buffer, line), 0, wrapCells_, emoji_, [&](size_t brk) {
             breaks.push_back(static_cast<uint32_t>(brk));
             return false;
         });
@@ -256,6 +285,12 @@ void WrapLayout::Reset(const TextBuffer& buffer, int wrapCells) {
     }
     arena_.shrink_to_fit();
     RebuildFrom(0);
+}
+
+void WrapLayout::SetEmoji(const TextBuffer& buffer, bool on) {
+    if (on == emoji_) return;
+    emoji_ = on;
+    Reset(buffer, wrapCells_);
 }
 
 void WrapLayout::SetWrapCells(const TextBuffer& buffer, int wrapCells) {
@@ -331,7 +366,7 @@ void WrapLayout::EditLine(const TextBuffer& buffer, const Edit& edit) {
     bool synced = false, cut = false;
     uint32_t cells = 0;
     if (buffer.LineEnd(line) > start) {
-        cells = WrapRows(BytesOf(buffer, line), begin, wrapCells_, [&](size_t brk) {
+        cells = WrapRows(BytesOf(buffer, line), begin, wrapCells_, emoji_, [&](size_t brk) {
             fresh.push_back(static_cast<uint32_t>(brk));
             if (brk < editEnd) return false;
             const size_t was = brk + edit.removed - edit.inserted;
@@ -383,7 +418,7 @@ bool WrapLayout::Settle(const TextBuffer& buffer, size_t bytes) {
     bool synced = false, cut = false;
     uint32_t cells = 0;
     if (buffer.LineEnd(line) > buffer.LineStart(line)) {
-        cells = WrapRows(BytesOf(buffer, line), begin, wrapCells_, [&](size_t brk) {
+        cells = WrapRows(BytesOf(buffer, line), begin, wrapCells_, emoji_, [&](size_t brk) {
             fresh.push_back(static_cast<uint32_t>(brk));
             while (next < count && old[next] < brk) next++;
             // Past the last cut, every row is what wrapping from its start makes: a break in
@@ -476,7 +511,7 @@ void WrapLayout::OnEdit(const TextBuffer& buffer, const Edit& edit) {
         bool synced = false;
         uint32_t cells = 0;
         if (buffer.LineEnd(line) > start) {
-            cells = WrapRows(BytesOf(buffer, line), begin, wrapCells_, [&](size_t brk) {
+            cells = WrapRows(BytesOf(buffer, line), begin, wrapCells_, emoji_, [&](size_t brk) {
                 breaks.push_back(static_cast<uint32_t>(brk));
                 const size_t abs = start + brk;
                 if (!last || abs < editEndNew) return false;

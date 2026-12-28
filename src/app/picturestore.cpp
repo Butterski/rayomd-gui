@@ -55,7 +55,7 @@ void PictureStore::BeginFrame() {
         const auto found = entries_.find(*it);
         Entry& entry = found->second;
         if (entry.frame == frame_ || entry.pending || !entry.image) continue;
-        bytes_ -= entry.image->pixels.size() * sizeof(uint32_t);
+        bytes_ -= gfx::HeldBytes(entry.image->pixels);
         entries_.erase(found);
         it = recent_.erase(it);
     }
@@ -97,6 +97,7 @@ const gfx::Image* PictureStore::Picture(const doc::Media& media, int width, int 
             job.bytes = media.bytes;
             job.width = width;
             job.height = height;
+            job.turn = media.turn;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 queue_.push_back(std::move(job));
@@ -124,7 +125,7 @@ void PictureStore::Run() {
         const std::shared_ptr<const std::string>& vector =
             job.svg ? job.svg : doc::TypeOf(*job.bytes) == doc::PictureType::Svg ? job.bytes : job.svg;
         const bool drawn = vector ? DrawSvg(*vector, job.width, job.height, image) || (job.svg && job.bytes && doc::DecodePicture(*job.bytes, job.width, job.height, image))
-                                  : doc::DecodePicture(*job.bytes, job.width, job.height, image);
+                                  : doc::DecodePicture(*job.bytes, job.width, job.height, image, job.turn);
         std::shared_ptr<const gfx::Image> made;
         if (drawn) {
             image.id = g_nextImage.fetch_add(1, std::memory_order_relaxed);
@@ -141,12 +142,12 @@ void PictureStore::Delivered(const Job& job, std::shared_ptr<const gfx::Image> i
     if (found == entries_.end()) return;
     Entry& entry = found->second;
     entry.pending = false;
-    if (entry.image) bytes_ -= entry.image->pixels.size() * sizeof(uint32_t);
+    if (entry.image) bytes_ -= gfx::HeldBytes(entry.image->pixels);
     entry.failed = !image;
     entry.image = std::move(image);
     entry.width = job.width;
     entry.height = job.height;
-    if (entry.image) bytes_ += entry.image->pixels.size() * sizeof(uint32_t);
+    if (entry.image) bytes_ += gfx::HeldBytes(entry.image->pixels);
     if (onReady_) onReady_();
 }
 

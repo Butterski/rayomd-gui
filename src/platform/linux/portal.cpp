@@ -92,6 +92,10 @@ std::vector<Filter> FiltersFor(FileDialog kind) {
         return {{"Word document", {"*.docx"}}};
     case FileDialog::ChooseTheme:
         return {{"Theme files", {"*.theme", "*.txt"}}, {"All files", {"*"}}};
+    case FileDialog::InsertPicture:
+        // Cameras write IMG_0001.JPG, and the globs know the case.
+        return {{"Images and PDF files",
+                 {"*.png", "*.jpg", "*.jpeg", "*.svg", "*.pdf", "*.PNG", "*.JPG", "*.JPEG", "*.SVG", "*.PDF"}}};
     case FileDialog::ChooseVault:
         return {};
     }
@@ -107,6 +111,7 @@ const char* TitleFor(FileDialog kind) {
     case FileDialog::ExportDocx: return "Export DOCX";
     case FileDialog::ChooseTheme: return "Choose PDF theme file";
     case FileDialog::ChooseVault: return "Choose vault folder";
+    case FileDialog::InsertPicture: return "Insert an image or PDF file";
     }
     return "";
 }

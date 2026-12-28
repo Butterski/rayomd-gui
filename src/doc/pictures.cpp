@@ -2,8 +2,11 @@
 #include "doc/pictures.h"
 
 #include "core/form_raster.h"
+#include "core/image_info.h"
 #include "core/inflate.h"
 #include "core/png_filter.h"
+#include "gfx/kernels.h"
+#include "pdf/bigendian.h"
 #include "pdf/images.h"
 #include "pdf/jpeg.h"
 
@@ -17,6 +20,9 @@
 namespace rgui::doc {
 namespace {
 
+using pdf::Be16;
+using pdf::Be32;
+
 constexpr std::string_view kPngSignature("\x89PNG\r\n\x1A\n", 8);
 constexpr size_t kPngHeaderEnd = 33;        // the signature and IHDR with its CRC
 constexpr uint32_t kEnginePngSide = 16384;  // DecodePngPixels refuses a longer side
@@ -24,10 +30,6 @@ constexpr uint32_t kEnginePngSide = 16384;  // DecodePngPixels refuses a longer 
 constexpr uint64_t kMaxDeflateRatio = 1032;
 
 const uint8_t* Bytes(std::string_view text) { return reinterpret_cast<const uint8_t*>(text.data()); }
-uint32_t Be16(const uint8_t* p) { return static_cast<uint32_t>(p[0] << 8 | p[1]); }
-uint32_t Be32(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 8 | p[3];
-}
 bool IsSpace(char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; }
 bool StartsWith(std::string_view text, std::string_view with) { return text.substr(0, with.size()) == with; }
 
@@ -181,10 +183,12 @@ bool PutPngRow(const PngHeader& header, const PngChunks& chunks, const uint8_t* 
             if (header.color == 3) {
                 if (value >= chunks.paletteSize) return false;
                 *out = chunks.palette[value];
-            } else if (!chunks.key || value != chunks.keys[0]) {
+            } else if (chunks.key && value == chunks.keys[0]) {
+                *out = 0;
+            } else {
                 const uint8_t grey = static_cast<uint8_t>(value * 255 / max);
                 *out = gfx::PackArgb(255, grey, grey, grey);
-            }   // else transparent, as the image was made
+            }
         }
         return true;
     }
@@ -202,7 +206,10 @@ bool PutPngRow(const PngHeader& header, const PngChunks& chunks, const uint8_t* 
                 const uint32_t value = depth == 8 ? row[c] : Be16(row + 2 * c);
                 same = same && value == chunks.keys[c];
             }
-            if (same) continue;
+            if (same) {
+                *out = 0;
+                continue;
+            }
         }
         const bool colour = channels >= 3;
         const uint8_t alpha = channels == 2 || channels == 4 ? row[(channels - 1) * bytes] : 255;
@@ -236,7 +243,7 @@ bool DecodePngHere(std::string_view bytes, const PngHeader& header, gfx::Image& 
     if (!reader.Start(Bytes(chunks.data), chunks.data.size(), total, rowBytes(width) + 1)) return false;
     image.width = static_cast<int>(width);
     image.height = static_cast<int>(height);
-    image.pixels.assign(width * height, 0);
+    image.pixels.resize(width * height);   // PutPngRow writes each
     const size_t bpp = std::max<size_t>(1, header.Bits() / 8);
     std::vector<uint8_t> row(rowBytes(width)), up(rowBytes(width));
     for (size_t p = 0; p < passCount; p++) {
@@ -279,6 +286,33 @@ bool DecodePng(std::string_view bytes, gfx::Image& image) {
     return static_cast<uint32_t>(image.width) == header.width && static_cast<uint32_t>(image.height) == header.height;
 }
 
+// `image` as the EXIF orientation `turn` shows it, 2 to 8.
+gfx::Image Turned(const gfx::Image& image, uint8_t turn) {
+    const gfx::Kernels& kernels = gfx::ActiveKernels();
+    const size_t width = static_cast<size_t>(image.width), height = static_cast<size_t>(image.height);
+    gfx::Image out;
+    out.width = SwapsSides(turn) ? image.height : image.width;
+    out.height = SwapsSides(turn) ? image.width : image.height;
+    out.opaque = image.opaque;
+    out.pixels.resize(width * height);
+    const uint32_t* const from = image.pixels.data();
+    uint32_t* const to = out.pixels.data();
+    if (SwapsSides(turn)) {
+        // 5 is the plain transpose; the rows of the file are read upwards for 6 and 7, those shown written upwards for 7 and 8.
+        const bool readUp = turn == 6 || turn == 7, writeUp = turn == 7 || turn == 8;
+        const ptrdiff_t across = static_cast<ptrdiff_t>(width), down = static_cast<ptrdiff_t>(height);
+        kernels.transposePixels(readUp ? from + (height - 1) * width : from, readUp ? -across : across,
+                                writeUp ? to + (width - 1) * height : to, writeUp ? -down : down, width, height);
+        return out;
+    }
+    for (size_t y = 0; y < height; y++) {
+        const uint32_t* const row = from + (turn == 2 ? y : height - 1 - y) * width;
+        if (turn == 4) std::memcpy(to + y * width, row, width * sizeof(uint32_t));
+        else kernels.reversePixels(to + y * width, row, width);
+    }
+    return out;
+}
+
 } // namespace
 
 PictureType TypeOf(std::string_view bytes) {
@@ -289,7 +323,13 @@ PictureType TypeOf(std::string_view bytes) {
     return IsSvg(bytes) ? PictureType::Svg : PictureType::Unknown;
 }
 
-bool PictureSize(std::string_view bytes, int& width, int& height) {
+uint8_t PictureTurn(std::string_view bytes) {
+    uint32_t width = 0, height = 0;
+    uint8_t turn = 1;
+    return TinyPdf::Internal::ImagePixelSize(bytes, width, height, turn) ? turn : 1;
+}
+
+bool PictureSize(std::string_view bytes, int& width, int& height, uint8_t turn) {
     switch (TypeOf(bytes)) {
     case PictureType::Png: {
         PngHeader header;
@@ -301,8 +341,8 @@ bool PictureSize(std::string_view bytes, int& width, int& height) {
     case PictureType::Jpeg: {
         pdf::JpegInfo info;
         if (!pdf::ReadJpegInfo(Bytes(bytes), bytes.size(), info, nullptr)) return false;
-        width = info.width;
-        height = info.height;
+        width = SwapsSides(turn) ? info.height : info.width;
+        height = SwapsSides(turn) ? info.width : info.height;
         return true;
     }
     case PictureType::Gif: {
@@ -318,9 +358,9 @@ bool PictureSize(std::string_view bytes, int& width, int& height) {
     }
 }
 
-bool DecodePicture(std::string_view bytes, int width, int height, gfx::Image& image) {
+bool DecodePicture(std::string_view bytes, int width, int height, gfx::Image& image, uint8_t turn) {
     int fullWidth = 0, fullHeight = 0;
-    if (!PictureSize(bytes, fullWidth, fullHeight)) return false;
+    if (!PictureSize(bytes, fullWidth, fullHeight, turn)) return false;
     if (static_cast<uint64_t>(fullWidth) * static_cast<uint64_t>(fullHeight) > kMaxPicturePixels) return false;
     const int level = width > 0 && height > 0 ? pdf::ImageLevel(fullWidth, fullHeight, width, height) : 0;
     int reduced = 0;   // by the decoder already
@@ -339,6 +379,7 @@ bool DecodePicture(std::string_view bytes, int width, int height, gfx::Image& im
     default: return false;
     }
     if (level > reduced) decoded = pdf::ReduceImage(decoded, level - reduced);
+    if (turn > 1) decoded = Turned(decoded, turn);
     decoded.id = image.id;
     decoded.version = image.version;
     image = std::move(decoded);

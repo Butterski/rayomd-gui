@@ -10,9 +10,9 @@
 
 #include "app/previewpages.h"
 #include "common/file_io.h"
-#include "core/flate.h"
 #include "pdf/images.h"
 #include "pdf/jpeg.h"
+#include "pdf/lru.h"
 #include "pdf/reader.h"
 #include "pdf/renderer.h"
 #include "text/glyphcache.h"
@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -36,17 +37,13 @@ using rgui::pdf::RenderLimits;
 using rgui::pdf::RenderPage;
 using rgui::pdf::RenderStats;
 using rgui::pdftest::MakePdf;
+using rgui::pdftest::Compress;
+using rgui::pdftest::NoHelvetica;
 using rgui::pdftest::PagePdf;
 using rgui::pdftest::Stream;
 using rgui::pdftest::TestEnvironment;
+using rgui::test::kSlow;
 using Clock = std::chrono::steady_clock;
-
-// Time bounds are for optimized builds; sanitizers run about ten times slower.
-#if defined(__SANITIZE_ADDRESS__)
-constexpr double kSlow = 10;
-#else
-constexpr double kSlow = 1;
-#endif
 
 double MsSince(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -72,41 +69,23 @@ void Print(const char* what, const RenderStats& stats, double ms) {
     std::string unknown;
     for (const std::string& u : stats.unknown) unknown += " " + u;
     std::printf("%s: %.1f ms, %u ops, %u glyphs (%u culled, %u outlines), geometry %llu, pixels %llu, dashes %llu, "
-                "images %llu bytes, masks %llu bytes, glyph cache %llu bytes%s%s\n",
+                "decoded %llu, masks %llu bytes, glyph cache %llu bytes%s%s\n",
                 what, ms, stats.operators, stats.glyphs, stats.glyphsCulled, stats.glyphOutlines,
                 static_cast<unsigned long long>(stats.geometry), static_cast<unsigned long long>(stats.pixels),
-                static_cast<unsigned long long>(stats.dashes), static_cast<unsigned long long>(stats.imageBytes),
+                static_cast<unsigned long long>(stats.dashes), static_cast<unsigned long long>(stats.decoded),
                 static_cast<unsigned long long>(stats.maskBytes), static_cast<unsigned long long>(stats.glyphCacheBytes),
                 unknown.empty() ? "" : ", unknown:", unknown.c_str());
-}
-
-std::string Compress(const std::string& data) {
-    std::vector<uint8_t> out(RayoMd::Flate::ZlibBound(data.size()));
-    RayoMd::Flate::Scratch scratch;
-    const size_t n = RayoMd::Flate::ZlibCompress(data, out.data(), scratch);
-    return std::string(reinterpret_cast<const char*>(out.data()), n);
 }
 
 const char kHelvetica[] = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
                           "/Encoding /WinAnsiEncoding >> >> >>";
 
-bool NoHelvetica(const char* test) {
-    RenderStats stats;
-    double ms = 0;
-    Render(PagePdf("BT /F1 10 Tf (H) Tj ET", kHelvetica), 20, stats, ms);
-    if (Has(stats, "font:no-substitute:Helvetica")) {
-        std::printf("skip %s: no face for Helvetica (Liberation Sans, Arimo, ...)\n", test);
-        return true;
-    }
-    return false;
-}
-
-// The page of 30 half-transparent page-size fills at 4000 px: ~0.5 G blended pixels, within the
-// pixel limit, slow on purpose.
+// A page slow on purpose, whatever the machine: three fills of the page, half-transparent and in the mode that takes longest,
+// 48 M pixels at 4000 across, near the pixel limit.
 std::string HeavyPage() {
     std::string content;
-    for (int i = 0; i < 30; i++) content += "q /G gs 0." + std::to_string(10 + i) + " g 0 0 100 100 re f Q\n";
-    return PagePdf(content, "<< /ExtGState << /G << /ca 0.5 >> >> >>");
+    for (const char* red : {"0.1", "0.5", "0.9"}) content += "q /G gs " + std::string(red) + " 0.2 0.7 rg 0 0 100 100 re f Q\n";
+    return PagePdf(content, "<< /ExtGState << /G << /ca 0.5 /BM /Saturation >> >> >>");
 }
 
 // A Flate-compressed DeviceGray image of `size` x `size` pixels of value `gray`.
@@ -213,16 +192,21 @@ RGUI_TEST("pdf.page_key_walk_order") {
     CHECK(after->PageKey(0) != alone);
 }
 
-// Cache keys are compared in full: two keys with the same low half are different images.
-RGUI_TEST("pdf.image_cache_full_key") {
-    rgui::pdf::ImageCache cache;
-    auto image = std::make_shared<Image>();
-    image->width = image->height = 1;
-    image->pixels = {0xFF000000u};
-    CHECK(cache.Insert(PdfHash{1, 2}, 0, image));
-    CHECK(cache.Find(PdfHash{1, 2}, 0) == image);
-    CHECK(cache.Find(PdfHash{1, 3}, 0) == nullptr);
-    CHECK(cache.Find(PdfHash{1, 2}, 1) == nullptr);
+// Cache keys are compared in full: two keys with the same low half are different values.
+RGUI_TEST("pdf.cache_full_key") {
+    rgui::pdf::LruCache<PdfHash, std::string, rgui::pdf::PdfHashHasher> cache(300);
+    const auto value = std::make_shared<const std::string>("one");
+    bool kept = false;
+    CHECK(cache.Insert(PdfHash{1, 2}, value, 100, &kept) == value && kept);
+    CHECK(cache.Find(PdfHash{1, 2}) == value);
+    CHECK(cache.Find(PdfHash{1, 3}) == nullptr);
+    // The first kept under a key stays; the least recently used goes when the budget is passed.
+    CHECK(cache.Insert(PdfHash{1, 2}, std::make_shared<const std::string>("two"), 100) == value);
+    cache.Insert(PdfHash{5, 5}, value, 1000, &kept);
+    CHECK(!kept && cache.Find(PdfHash{5, 5}) == nullptr);
+    cache.Insert(PdfHash{1, 3}, value, 100);
+    CHECK_EQ(cache.Count(), size_t(1));
+    CHECK(cache.Find(PdfHash{1, 2}) == nullptr);
     // Keys of real values use both halves.
     const auto file = PdfFile::Parse(PagePdf("0 0 10 10 re f"), nullptr);
     CHECK(file != nullptr);
@@ -249,6 +233,27 @@ RGUI_TEST("pdf.limits_glyph_sizes") {
     };
     RenderStats stats;
     double ms = 0;
+    // In a form a letter is kept at 16 places in a pixel, not 4: four times the bytes, within the same bound.
+    const auto letters = [](double size, bool form) {
+        std::string content = "BT /F1 " + std::to_string(size) + " Tf ";
+        for (int i = 0; i < 16; i++) {
+            content += "1 0 0 1 " + std::to_string(5 + i % 4 / 4.0) + " " + std::to_string(5 + 5 * i + i / 4 / 4.0) +
+                       " Tm (ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz) Tj ";
+        }
+        const std::string own = "/Subtype /Form /BBox [0 0 900 100] /Resources ";
+        return form ? PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 900, 100, {Stream(content + "ET", " " + own + kHelvetica)})
+                    : PagePdf(content + "ET", kHelvetica, 900, 100);
+    };
+    const auto kept = [&](double size, bool form) {
+        const uint64_t before = stats.glyphCacheBytes;
+        Render(letters(size, form), 900, stats, ms);
+        return stats.glyphCacheBytes - before;
+    };
+    kept(5, false);
+    const uint64_t onRows = kept(11.5, false), between = kept(11.75, true);
+    std::printf("52 letters at a size: %llu bytes on rows, %llu between\n", static_cast<unsigned long long>(onRows),
+                static_cast<unsigned long long>(between));
+    CHECK(onRows > 0 && between > 3 * onRows && between < 5 * onRows);
     Render(page("10 50"), 1200, stats, ms);
     Print("on page", stats, ms);
     CHECK(Has(stats, "budget"));
@@ -263,6 +268,17 @@ RGUI_TEST("pdf.limits_glyph_sizes") {
     CHECK(off.unknown.empty());
     CHECK(off.pixels < 1000);
     CHECK(ms < 1000 * kSlow);
+
+    std::string sizes;
+    for (int i = 0; i < 20000; i++) {
+        char op[96];
+        std::snprintf(op, sizeof op, "BT /F1 %.3f Tf 10 %.2f Td (W) Tj ET\n", 1.0 + i * 0.001, 50 + i % 4 / 4.0);
+        sizes += op;
+    }
+    const std::string form = Stream(sizes, std::string(" /Subtype /Form /BBox [0 0 100 100] /Resources ") + kHelvetica);
+    Render(PagePdf("/F Do", "<< /XObject << /F 5 0 R >> >>", 100, 100, {form}), 1200, stats, ms);
+    Print("in a form", stats, ms);
+    CHECK(Has(stats, "budget") && stats.glyphCacheBytes <= 2 * rgui::text::GlyphCache::kDefaultBudget);
 
     // Above 256 px per em a glyph is filled as an outline, not cached.
     RenderStats big;
@@ -298,7 +314,7 @@ RGUI_TEST("pdf.limits_tester_margin") {
         CHECK(stats.geometry < RenderLimits::kGeometry / 4);
         CHECK(stats.dashes < RenderLimits::kDashes / 4);
         CHECK(stats.pixels < (RenderLimits::kPixelsPerPagePixel * pixels + RenderLimits::kPixelsBase) / 4);
-        CHECK(stats.imageBytes < RenderLimits::kImageBytes / 4);
+        CHECK(stats.decoded < RenderLimits::kDecode / 4);
         CHECK(stats.maskBytes < RenderLimits::kMaskPerPagePixel * pixels / 4);
     }
 }
@@ -373,8 +389,9 @@ RGUI_TEST("pdf.limits_dashes") {
 // masks at the page's mask limit.
 RGUI_TEST("pdf.limits_clip_stack") {
     const uint64_t page = 1200ull * 1200ull;
+    const std::string clip = "0.37 0.41 m 99.47 0.41 l 99.47 98.71 l 0.37 98.7 l h W n\n";  // no rectangle, quite
     std::string flat;
-    for (int i = 0; i < 300; i++) flat += "0.37 0.41 99.1 98.3 re W n\n";
+    for (int i = 0; i < 300; i++) flat += clip;
     flat += "0 0 1 rg 0 0 100 100 re f\n";
     // At 1200 px each clip rasterizes 1.2 M pixels: the page stops at its pixel limit, holding
     // one mask (300 before).
@@ -385,7 +402,7 @@ RGUI_TEST("pdf.limits_clip_stack") {
     CHECK(stats.maskBytes <= page);
     CHECK(ms < 1000 * kSlow);
     std::string few;
-    for (int i = 0; i < 30; i++) few += "0.37 0.41 99.1 98.3 re W n\n";
+    for (int i = 0; i < 30; i++) few += clip;
     few += "0 0 1 rg 0 0 100 100 re f\n";
     RenderStats small;
     const Image image = Render(PagePdf(few), 300, small, ms);
@@ -394,7 +411,7 @@ RGUI_TEST("pdf.limits_clip_stack") {
     CHECK((image.pixels[150 * 300] & 0xFFFFFF) == 0xFFFFFF);  // left of x = 0.37 pt
 
     std::string deep;
-    for (int i = 0; i < 100; i++) deep += "q 0.37 0.41 99.1 98.3 re W n\n";
+    for (int i = 0; i < 100; i++) deep += "q " + clip;
     deep += "0 0 1 rg 0 0 100 100 re f\n";
     for (int i = 0; i < 100; i++) deep += "Q\n";
     deep += "1 0 0 rg 0 0 100 100 re f\n";  // every clip restored
@@ -411,12 +428,79 @@ RGUI_TEST("pdf.limits_clip_stack") {
     CHECK(shallow.maskBytes <= RenderLimits::kClipDepth * 300 * 300);
     CHECK((after.pixels[2] & 0xFFFFFF) == 0xFF0000);
 
+    // Word clips every run of its text to the page, whose edges fall between pixels: rectangles
+    // make no masks and cost no pixels.
+    std::string runs;
+    const std::string twice = "q 0.37 0.41 99.1 98.3 re W n q 0.37 0.41 99.1 98.3 re W n ";
+    for (int i = 0; i < 3000; i++) runs += twice + "0 0 1 rg 50 50 1 1 re f Q Q\n";
+    RenderStats boxed;
+    Render(PagePdf(runs), 1200, boxed, ms);
+    Print("6000 rectangle clips", boxed, ms);
+    CHECK(boxed.unknown.empty());
+    CHECK_EQ(boxed.maskBytes, uint64_t(0));
+    CHECK(boxed.pixels <= 3000 * 14 * 14);
+    CHECK(ms < 200 * kSlow);
+
     // Two clips at one level: the intersection, as when they were pushed.
     RenderStats two;
     const Image both = Render(PagePdf("0 0 50.3 100 re W n 25.2 0 50 100 re W n 0 0 1 rg 0 0 100 100 re f"), 100, two, ms);
     CHECK((both.pixels[50 * 100 + 10] & 0xFFFFFF) == 0xFFFFFF);
     CHECK((both.pixels[50 * 100 + 40] & 0xFFFFFF) == 0x0000FF);
     CHECK((both.pixels[50 * 100 + 60] & 0xFFFFFF) == 0xFFFFFF);
+}
+
+// ---- what is read or computed again ------------------------------------------------------
+
+// Small files whose work is all in what one page repeats: each stops at its budget in about its second.
+RGUI_TEST("pdf.limits_repeated_work") {
+    const auto times = [](int count, const std::string& what) {
+        std::string out;
+        for (int i = 0; i < count; i++) out += what;
+        return out;
+    };
+    const auto stops = [](const char* what, const std::string& pdf) {
+        rgui::pdf::StreamCache streams;
+        rgui::pdf::RenderEnvironment cached = TestEnvironment();
+        cached.streams = &streams;
+        RenderStats stats;
+        double ms = 0;
+        const std::clock_t start = std::clock();
+        Render(pdf, 100, stats, ms, cached);
+        ms = 1000.0 * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;  // whatever else the machine does
+        Print(what, stats, ms);
+        CHECK(Has(stats, "budget"));
+        CHECK(ms < 1500 * kSlow);
+    };
+    // A form of blanks: it has no operators to count.
+    const std::string blank =
+        Stream(Compress(std::string(size_t(12) << 20, ' ')), " /Subtype /Form /BBox [0 0 9 9] /Filter /FlateDecode");
+    stops("a form of 12 MiB of blanks, drawn again and again",
+          PagePdf(times(1000, "/F Do "), "<< /XObject << /F 5 0 R >> >>", 100, 100, {blank}));
+    // Colours through long programs.
+    const std::string space = "<< /ColorSpace << /S [/Separation /Spot /DeviceGray 5 0 R] >> >>";
+    for (const char* const step : {"0.9 exp ", "90 7 roll ", "7 atan ", "dup pop "}) {
+        const std::string fill = step[0] == '9' ? times(90, "0 ") : "";
+        const std::string program =
+            Stream("{ " + fill + times(1300, step) + "}", " /FunctionType 4 /Domain [0 1] /Range [0 1]");
+        stops(step, PagePdf("/S cs " + times(1 << 18, "1 sc "), space, 100, 100, {program}));
+    }
+    // Resources by the name of the last of many, and one with many entries.
+    std::string names;
+    for (int i = 0; i < 100000; i++) names += "/G" + std::to_string(i) + " 5 0 R ";
+    const std::string states = times(1 << 16, "/Z gs ");
+    stops("the last of 100,000 names",
+          PagePdf(states, "<< /ExtGState << " + names + " /Z 5 0 R >> >>", 100, 100, {"<< /ca 1 >>"}));
+    stops("a state of 100,000 entries",
+          PagePdf(states, "<< /ExtGState << /Z 5 0 R >> >>", 100, 100, {"<< " + names + " >>"}));
+    // TIFF's predictor over single bits.
+    std::vector<std::string> bits;
+    for (int i = 0; i < 3; i++) {
+        bits.push_back(Stream(Compress(std::string(size_t(16) << 20, static_cast<char>(i))),
+                              " /Subtype /Form /BBox [0 0 9 9] /Filter /FlateDecode "
+                              "/DecodeParms << /Predictor 2 /BitsPerComponent 1 /Columns 80000 >>"));
+    }
+    stops("single bits through a predictor",
+          PagePdf("/A Do /B Do /C Do", "<< /XObject << /A 5 0 R /B 6 0 R /C 7 0 R >> >>", 100, 100, bits));
 }
 
 // ---- images ------------------------------------------------------------------------------
@@ -434,7 +518,7 @@ RGUI_TEST("pdf.limits_images") {
                               1200, stats, ms, environment);
     Print("4096^2 image drawn at 600 px", stats, ms);
     CHECK(stats.unknown.empty());
-    CHECK_EQ(stats.imageBytes, uint64_t(4) * 4096 * 4096);
+    CHECK(stats.decoded >= 4096 * 4096 && stats.decoded < uint64_t(8) * 4096 * 4096);
     CHECK_EQ(images.Count(), size_t(1));
     CHECK(images.Bytes() <= 1024 * 1024 * 4 + 4096);  // level 2: 1024^2, not 4096^2 x 4 bytes
     CHECK((page.pixels[600 * 1200 + 600] & 0xFF) == 0x80);
@@ -445,45 +529,50 @@ RGUI_TEST("pdf.limits_images") {
     const Image second = Render(PagePdf("q 50 0 0 50 25 25 cm /I Do Q", "<< /XObject << /I 5 0 R >> >>", 100, 100,
                                         {GrayImage(4096, 0x80)}),
                                 1200, again, ms, environment);
-    CHECK_EQ(again.imageBytes, uint64_t(0));
+    CHECK_EQ(again.decoded, uint64_t(0));
     CHECK_EQ(again.imagesReused, uint32_t(1));
     CHECK(second.pixels == page.pixels);
     std::printf("again: %.1f ms\n", ms);
 
-    // Nine distinct images of 64 MiB decode cost: eight fit the page's 512 MiB.
+    // 17 distinct images of 2^26 units each, three for a byte inflated and one for a pixel made, and what a row and an
+    // image take: 15 fit the page's 2^30.
     std::string content, resources = "<< /XObject <<";
     std::vector<std::string> objects;
-    for (int i = 0; i < 9; i++) {
-        content += "q 10 0 0 10 " + std::to_string(i * 10) + " 0 cm /I" + std::to_string(i) + " Do Q\n";
+    for (int i = 0; i < 17; i++) {
+        content += "q 10 0 0 10 " + std::to_string(i * 5) + " 0 cm /I" + std::to_string(i) + " Do Q\n";
         resources += " /I" + std::to_string(i) + " " + std::to_string(5 + i) + " 0 R";
         objects.push_back(GrayImage(4096, 10 + i));
     }
     resources += " >> >>";
     RenderStats many;
     Render(PagePdf(content, resources, 100, 100, objects), 1200, many, ms, environment);
-    Print("nine 4096^2 images", many, ms);
+    Print("17 4096^2 images", many, ms);
     CHECK(Has(many, "budget"));
-    CHECK(many.imageBytes <= RenderLimits::kImageBytes);
-    CHECK_EQ(many.images, uint32_t(8));
+    CHECK(many.decoded <= RenderLimits::kDecode);
+    CHECK_EQ(many.images, uint32_t(15));
     CHECK(ms < 10000 * kSlow);
 
-    // DecodeImage itself: over its budget it spends nothing.
+    // DecodeImage itself: every row is paid for, and nothing comes of an image that is not paid whole.
     const auto file = PdfFile::Parse(PagePdf("", "<< >>", 100, 100, {GrayImage(64, 1)}), nullptr);
     CHECK(file != nullptr);
     if (file) {
+        const rgui::pdf::ImageSource source{&file->Object(5), nullptr, {}, false};
         Image out;
         std::string reason;
-        uint64_t budget = 1000;
-        CHECK(!rgui::pdf::DecodeImage(*file, file->Object(5), out, &reason, 0, &budget));
+        rgui::pdf::PageWork work;
+        work.decode = 1000;
+        CHECK(!rgui::pdf::DecodeImage(*file, source, out, &reason, 0, work));
         CHECK_EQ(reason, std::string("budget"));
-        CHECK_EQ(budget, uint64_t(1000));
-        budget = 4 * 64 * 64;
-        CHECK(rgui::pdf::DecodeImage(*file, file->Object(5), out, &reason, 3, &budget));
-        CHECK_EQ(budget, uint64_t(0));
+        CHECK(work.stop == rgui::pdf::PageWork::Stop::Decode && out.pixels.empty());
+        rgui::pdf::PageWork enough;
+        enough.decode = 10000 + 50000 + 64 * (4 * 64 + 100);  // the image, its stream, its rows
+        CHECK(rgui::pdf::DecodeImage(*file, source, out, &reason, 3, enough));
+        CHECK_EQ(enough.decode, uint64_t(0));
         CHECK(out.width == 8 && out.height == 8 && (out.pixels[0] & 0xFF) == 1);
     }
 
-    // A JPEG soft mask whose header claims 8192 x 8192 fails on its size, before decoding.
+    // A JPEG soft mask whose header claims 8192 x 8192, more blocks than its data can code, is refused before
+    // room is made for them; the image is drawn without it.
     std::string gray;
     CHECK(RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(std::string(rgui::test::SourceDir()) + "/tests/data/jpeg/gray.jpg"), 1u << 20, gray));
     for (size_t i = 2; i + 9 < gray.size(); i++) {
@@ -500,13 +589,16 @@ RGUI_TEST("pdf.limits_images") {
                     Stream(gray, " /Type /XObject /Subtype /Image /Width 8192 /Height 8192 /ColorSpace /DeviceGray "
                                  "/BitsPerComponent 8 /Filter /DCTDecode")}),
            100, masked, ms, environment);
-    CHECK(Has(masked, "image:size"));
+    CHECK(Has(masked, "image:smask"));
+    CHECK_EQ(masked.images, uint32_t(1));
 }
 
 // A JPEG drawn small is decoded at 1/2, 1/4 or 1/8 of its size: the mean of each square.
-RGUI_TEST("jpeg.scaled") {
+// Letters in colour are where a chroma reduced twice would show.
+static void CheckScaled(const std::string& name, const double (&most)[4]) {
     std::string jpeg;
-    CHECK(RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(std::string(rgui::test::SourceDir()) + "/tests/corpus/photo.jpg"), 1u << 22, jpeg));
+    CHECK(RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(std::string(rgui::test::SourceDir()) + "/tests/" + name),
+                                1u << 22, jpeg));
     const uint8_t* data = reinterpret_cast<const uint8_t*>(jpeg.data());
     Image full;
     std::string reason;
@@ -524,8 +616,83 @@ RGUI_TEST("jpeg.scaled") {
             }
         }
         const double mad = sum / (3.0 * scaled.pixels.size());
-        std::printf("photo.jpg at 1/%d: MAD %.3f against the reduced full decode\n", 1 << shift, mad);
-        CHECK(mad < 2.0);
+        std::printf("%s at 1/%d: MAD %.3f against the reduced full decode\n", name.c_str(), 1 << shift, mad);
+        CHECK(mad < most[shift]);
+    }
+}
+
+RGUI_TEST("jpeg.scaled") {
+    CheckScaled("corpus/photo.jpg", {0, 0.1, 0.2, 0.2});
+    CheckScaled("corpus/photo-progressive.jpg", {0, 0.1, 0.2, 0.2});
+    CheckScaled("data/jpeg/letters.jpg", {0, 2, 3, 3.5});
+    CheckScaled("data/jpeg/letters-progressive.jpg", {0, 2, 3, 3.5});
+}
+
+// A gray JPEG of blocks with nothing but a first coefficient, every one whose samples are not clamped: sequential,
+// whose flat blocks are not transformed, or progressive, where they are.
+std::vector<uint8_t> FlatBlocks(bool progressive) {
+    constexpr int kAcross = 64, kDown = 32;
+    std::string jpeg = "\xFF\xD8" + Segment(0xDB, std::string(1, '\0') + std::string(64, '\x01'));
+    jpeg += Segment(progressive ? 0xC2 : 0xC0, std::string("\x08\x01\x00\x02\x00\x01\x01\x11\x00", 9));
+    // Of DC sizes 0 to 11 codes of four bits, of AC one of one bit, the end of a block.
+    jpeg += Segment(0xC4, std::string("\x00\0\0\0\x0C\0\0\0\0\0\0\0\0\0\0\0\0", 17) +
+                              std::string("\0\1\2\3\4\5\6\7\x08\x09\x0A\x0B", 12));
+    jpeg += Segment(0xC4, std::string("\x10\1\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 17) + std::string(1, '\0'));
+    jpeg += Segment(
+        0xDA, std::string("\x01\x01\x00\x00", 4) + (progressive ? std::string(2, '\0') : std::string("\x3F\0", 2)));
+    JpegBits bits;
+    int before = 0;
+    for (int i = 0; i < kAcross * kDown; i++) {
+        const int dc = (i & 1 ? -1 : 1) * (i / 2) + (i & 1 ? -1 : 0), difference = dc - before;
+        before = dc;
+        int size = 0;
+        while (std::abs(difference) >> size) size++;
+        bits.Put(static_cast<uint32_t>(size), 4);
+        if (size > 0) bits.Put(static_cast<uint32_t>(difference < 0 ? difference + (1 << size) - 1 : difference), size);
+        if (!progressive) bits.Put(0, 1);
+    }
+    bits.Finish();
+    jpeg += bits.out + "\xFF\xD9";
+    return std::vector<uint8_t>(jpeg.begin(), jpeg.end());
+}
+
+// What is left out of a block without other coefficients changes no sample; nor does what a scan of others says at 1/8.
+RGUI_TEST("jpeg.flat_blocks") {
+    const std::vector<uint8_t> sequential = FlatBlocks(false), progressive = FlatBlocks(true);
+    for (int shift = 0; shift <= 3; shift++) {
+        Image a, b;
+        std::string reason;
+        CHECK(rgui::pdf::DecodeJpeg(sequential.data(), sequential.size(), a, &reason, shift));
+        CHECK(rgui::pdf::DecodeJpeg(progressive.data(), progressive.size(), b, &reason, shift));
+        CHECK(a.width == 512 >> shift && a.pixels == b.pixels);
+        if (shift < 3) continue;
+        bool means = true;
+        for (size_t i = 0; i < a.pixels.size(); i++) {
+            const int half = static_cast<int>(i / 2), dc = i & 1 ? -half - 1 : half;
+            means = means && static_cast<int>(a.pixels[i] & 255) == std::clamp(((dc + 4) >> 3) + 128, 0, 255);
+        }
+        CHECK(means);
+    }
+}
+
+// What is held of a JPEG that is not decoded row by row has a bound in bytes, which one drawn small stays under.
+RGUI_TEST("jpeg.held_bytes") {
+    std::vector<uint8_t> jpeg = FlatBlocks(true);
+    for (size_t i = 0; i + 9 < jpeg.size(); i++) {
+        if (jpeg[i] != 0xFF || jpeg[i + 1] != 0xC2) continue;
+        jpeg[i + 5] = jpeg[i + 7] = 0x34;  // 13,312 + n pixels wide and high: 2.8 million blocks, 354 MB
+        break;
+    }
+    jpeg.resize(jpeg.size() - 2);
+    jpeg.resize(jpeg.size() + 400000);  // zeros: every code for no difference
+    std::string reason;
+    for (const int shift : {0, 3}) {
+        rgui::pdf::PageWork work;
+        rgui::pdf::JpegUse use;
+        use.scaleShift = shift;
+        const auto rows = rgui::pdf::OpenJpeg(jpeg.data(), jpeg.size(), use, work, &reason);
+        CHECK((rows != nullptr) == (shift == 3));
+        if (shift == 0) CHECK_EQ(reason, std::string("jpeg-too-large"));
     }
 }
 
@@ -549,7 +716,8 @@ RGUI_TEST("jpeg.too_much_work") {
 
 // ---- cancellation ------------------------------------------------------------------------
 
-// A render whose cancel flag is set stops within milliseconds and returns false.
+// A render whose cancel flag is set stops within milliseconds and returns false: in one of three attempts, as the machine may
+// have had other work just then.
 RGUI_TEST("pdf.render_cancel") {
     const auto file = PdfFile::Parse(HeavyPage(), nullptr);
     CHECK(file != nullptr);
@@ -557,23 +725,25 @@ RGUI_TEST("pdf.render_cancel") {
     rgui::pdf::RenderEnvironment environment = TestEnvironment();
     std::atomic<bool> cancel{false};
     environment.cancel = &cancel;
-    RenderStats stats;
     Image image;
-    bool ok = true;
-    Clock::time_point cancelled, finished;
-    std::thread render([&] {
-        ok = RenderPage(*file, 0, 4000, image, &stats, environment);
-        finished = Clock::now();
-    });
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    cancelled = Clock::now();
-    cancel = true;
-    render.join();
-    const double after = std::chrono::duration<double, std::milli>(finished - cancelled).count();
-    std::printf("render cancelled after %u operators, returned %.2f ms after the flag\n", stats.operators, after);
-    CHECK(!ok);
-    CHECK(stats.cancelled);
-    CHECK(image.pixels.empty());
+    double after = 1e9;
+    for (int attempt = 0; attempt < 3 && after >= 100 * kSlow; attempt++) {
+        RenderStats stats;
+        bool ok = true;
+        Clock::time_point finished;
+        cancel = false;
+        std::thread render([&] {
+            ok = RenderPage(*file, 0, 4000, image, &stats, environment);
+            finished = Clock::now();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const Clock::time_point cancelled = Clock::now();
+        cancel = true;
+        render.join();
+        after = std::chrono::duration<double, std::milli>(finished - cancelled).count();
+        std::printf("render cancelled after %u operators, returned %.2f ms after the flag\n", stats.operators, after);
+        CHECK(!ok && stats.cancelled && image.pixels.empty());
+    }
     CHECK(after < 100 * kSlow);
     // Uncancelled, the same page completes.
     cancel = false;

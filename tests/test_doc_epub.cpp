@@ -198,8 +198,8 @@ RGUI_TEST("doc.epub.engine_blocks") {
     CHECK_EQ(ShownBuilt("# One *two*\n\n## Two\n\nText **bold** *it* ~~no~~ `code` <u>un</u> <mark>mark</mark> x<sup>2</sup> y<sub>1</sub>.  \nNext\n"),
              "h1(One two) h2(Two) p(Text *bold* /it/ -no- `code` _un_ =mark= x^2^ y,1,.\nNext)");
     CHECK_EQ(ShownBuilt("- a\n- b\n  - c\n    - d\n- [ ] t\n- [x] u\n\n3. x\n4. y\n   1. z\n"),
-             "box[p{\xE2\x80\xA2}(a) p{\xE2\x80\xA2}(b) p{\xE2\x97\xA6}(c) p{\xE2\x96\xAA}(d)] box[p{}(\xE2\x98\x90 t) p{}(\xE2\x98\x91 u)] "
-             "box[p{3}(x) p{3}(y) p{1}(z)]");
+             "box[p{\xE2\x80\xA2}(a) box[p{\xE2\x80\xA2}(b) box[p{\xE2\x97\xA6}(c) p{\xE2\x96\xAA}(d)]] p{}({- \xE2\x98\x90}t) p{}({- \xE2\x98\x91}u)] "
+             "box[p{3}(x) box[p{3}(y) p{1}(z)]]");
     CHECK_EQ(ShownBuilt("> a\n>\n> - b\n>\n> > c\n"), "quote[p(a) p{\xE2\x80\xA2}(b) quote[p(c)]]");
     CHECK_EQ(ShownBuilt("> [!WARNING]\n> Take care\n"), "alert4[p(*Warning*) p(Take care)]");
     CHECK_EQ(ShownBuilt("```\na  b\n\n\tc\n```\n"), "pre[code(a  b\n\n\tc)]");
@@ -219,6 +219,74 @@ RGUI_TEST("doc.epub.engine_blocks") {
     CHECK_EQ(ShownBuilt("a &amp; b < c\n"), "p(a & b < c)");
 }
 
+// Names, captions and references: a reference leads to what it names, in another chapter too.
+RGUI_TEST("doc.epub.engine_names") {
+    const auto flow = ReadParts(Built("# One {#sec:a}\n\nSee [@tbl:t; @eq:e] and @sec:b.\n\n![Words](assets/rayomd.png){#fig:x}\n\n: Cells {#tbl:t}\n\n| a |\n|---|\n| @fig:x |\n\n"
+                                      "$$ x $$ {#eq:e}\n\n\\pagebreak\n\n# Two {#sec:b}\n\n@fig:x\n"));
+    std::string outline = OutlineOf(*flow);
+    for (size_t at = outline.find("\xC2\xA0"); at != std::string::npos; at = outline.find("\xC2\xA0")) outline.replace(at, 2, "~");
+    CHECK_EQ(outline, "h1(One) p(See <#OEBPS/c0001.xhtml#a2:tbl.~1>, <#OEBPS/c0001.xhtml#a3:eq.~1> and <#OEBPS/c0002.xhtml#a4:sec.~2>.) "
+                      "p({OEBPS/img/i0.png Words}) p(Figure~1: Words) p(Table~1: Cells) table[head(p(*a*)) row(p(<#OEBPS/c0001.xhtml#a1:fig.~1>))] "
+                      "p({{- x \\tag{1}}}) / h1(Two) p(<#OEBPS/c0001.xhtml#a1:fig.~1>)");
+    // Every link has its place.
+    std::string anchors = "|";
+    for (const auto& chunk : flow->chunks) {
+        for (const Anchor& anchor : chunk->anchors) anchors += std::string(chunk->Text(anchor.begin, anchor.end)) + "|";
+    }
+    size_t links = 0;
+    for (const auto& chunk : flow->chunks) {
+        for (const Link& link : chunk->links) {
+            links++;
+            CHECK(anchors.find("|" + std::string(chunk->Text(link.begin, link.end)).substr(1) + "|") != std::string::npos);
+        }
+    }
+    CHECK_EQ(links, 5u);
+}
+
+// What the engine's sheet says by the elements around one: of the first and last in a quote, of those after another, of
+// a table by the width its words need, of a row of pictures.
+RGUI_TEST("doc.epub.engine_sheet") {
+    const auto quote = ReadParts(Built("> # H\n>\n> a\n>\n> b\n\n- x\n- y\n\n---\n\n## I\n"));
+    CHECK_EQ(OutlineOf(*quote), "quote[h1(H) p(a) p(b)] box[p{\xE2\x80\xA2}(x) p{\xE2\x80\xA2}(y)] rule h2(I)");
+    CHECK_NEAR(StyleOf(*quote, 0).before, 0, 1e-6);
+    CHECK_NEAR(StyleOf(*quote, 1).after, 9, 1e-4);
+    CHECK_NEAR(StyleOf(*quote, 2).after, 0, 1e-6);
+    CHECK_NEAR(StyleOf(*quote, 3).before, 0, 1e-6);
+    CHECK_NEAR(StyleOf(*quote, 4).before, 2.4, 1e-4);
+    CHECK_NEAR(StyleOf(*quote, 5).before, 0, 1e-6);
+    // Formulas by their labels, as large as the text they are in; those of before 6.1 by their pictures' texts.
+    CHECK_EQ(Shown("<p>a <svg class=\"mi w\" aria-label=\"x &lt; 1\"><path d=\"\"/></svg>, <img class=\"mi\" src=\"math/m3.svg\" alt=\"b\"/></p>"
+                   "<p class=\"math\"><svg class=\"mi\" aria-label=\"c\"/></p><p><svg class=\"mi\"/></p>"
+                   "<p><svg aria-label=\"d\"><rect/></svg></p>").substr(0, 38), "p(a {- x < 1}, {- b}) p({{- c}}) p({in");
+    // A table whose words need more than the page has smaller letters, one with a long word cuts it.
+    const std::string word(20, 'w');
+    std::string row = "|";
+    for (int i = 0; i < 6; i++) row += word + "|";
+    const auto table = ReadParts(Built(row + "\n|-|-|-|-|-|-|\n" + row + "\n\n| a | b |\n|---|---|\n| " + std::string(60, 'l') + " | x |\n"));
+    const Chunk& chunk = *table->chunks[0];
+    const auto sizeOf = [&](size_t paragraph) { return table->styles->chars[chunk.runs[chunk.paragraphs[paragraph].runBegin].style].size; };
+    CHECK(sizeOf(0) < 0.75f * 12 && sizeOf(0) >= 6);
+    CHECK_NEAR(sizeOf(13), 0.9 * 12, 1e-4);
+    CHECK(chunk.cells[0].cuts && chunk.cells[0].least > 50 && chunk.cells[6].cuts && chunk.cells[6].least == 0);
+    CHECK(chunk.cells[14].cuts);
+    CHECK_NEAR(chunk.cells[14].most, 24 * 0.9 * 12, 1e-3);
+    // Code no line is broken in.
+    const auto code = ReadParts(Built("a `b-c` `d`\n"));
+    const Paragraph& p = code->chunks[0]->paragraphs[0];
+    const auto styleOf = [&](uint32_t run) { return code->styles->chars[code->chunks[0]->runs[p.runBegin + run].style]; };
+    CHECK(!styleOf(0).keep && styleOf(1).keep && !styleOf(3).keep);
+    // Pictures side by side.
+    const auto pictures = ReadParts(Built("![a](assets/rayomd.png) ![b](assets/rayomd.png)\n\n<img src=\"assets/rayomd.png\" width=\"30\" height=\"60\">\n"));
+    const std::vector<Object>& objects = pictures->chunks[0]->objects;
+    CHECK_EQ(objects.size(), 3u);
+    if (objects.size() == 3) {
+        CHECK_NEAR(objects[0].left, 0, 1e-6);
+        CHECK_NEAR(objects[1].left, 6, 1e-4);
+        CHECK_NEAR(objects[2].width, 22.5, 1e-3);
+        CHECK_NEAR(objects[2].height, 45, 1e-3);
+    }
+}
+
 RGUI_TEST("doc.epub.engine_styles") {
     const auto flow = ReadParts(Built("---\ntitle: The Title\n---\n# H\n\ntext `c`\n\n- item\n\n![x](assets/rayomd.png)\n\n$a_b$\n\n| a | A |\n|---|---|\n| b | B |\n| c | C |\n"));
     CHECK_EQ(flow->title, "The Title");
@@ -230,18 +298,19 @@ RGUI_TEST("doc.epub.engine_styles") {
     CHECK_NEAR(headingText.size, 2.26 * 12, 1e-3);
     CHECK(heading.rule == LineRule::Css);
     CHECK_NEAR(heading.line, 1.2, 1e-6);
-    CHECK_NEAR(heading.before, 2.26 * 12, 1e-3);
+    CHECK_NEAR(heading.before, 1.1 * 2.26 * 12, 1e-3);
     CHECK_NEAR(heading.after, 0.45 * 2.26 * 12, 1e-3);
     CHECK(heading.keepNext);
     CHECK_NEAR(StyleOf(*flow, 1).line, 1.35, 1e-6);
-    CHECK_NEAR(StyleOf(*flow, 1).after, 5.4, 1e-4);
+    CHECK_NEAR(StyleOf(*flow, 1).after, 9, 1e-4);
     const CharStyle& code = flow->styles->chars[chunk.runs[chunk.paragraphs[1].runBegin + 1].style];
     CHECK(code.code && code.fill != 0);
     CHECK_EQ(flow->styles->families[code.family], "monospace");
-    CHECK_NEAR(code.size, 12, 1e-6);
+    CHECK_NEAR(code.size, 0.9 * 12, 1e-4);
     // An item stands an indent in, the list's margins around it.
     CHECK_NEAR(StyleOf(*flow, 2).left, 30, 1e-6);
-    CHECK_NEAR(StyleOf(*flow, 2).before, 12, 1e-6);
+    CHECK_NEAR(StyleOf(*flow, 2).before, 0, 1e-6);
+    CHECK_NEAR(StyleOf(*flow, 2).after, 9, 1e-4);
     CHECK_NEAR(chunk.lists[0].levels[0].indent, 30, 1e-6);
     CHECK(StyleOf(*flow, 3).align == Align::Center);
     // A formula of RayoMD's is typeset from its TeX, not shown as the picture of it.
@@ -252,7 +321,7 @@ RGUI_TEST("doc.epub.engine_styles") {
     CHECK_EQ(chunk.tables.size(), 1u);
     CHECK(chunk.tables[0].automatic);
     CHECK_EQ(chunk.cells.size(), 6u);
-    CHECK_NEAR(chunk.cells[0].borders.top.width, 0.04 * 0.83 * 12, 1e-4);
+    CHECK_NEAR(chunk.cells[0].borders.top.width, 0.04 * 0.9 * 12, 1e-4);
     CHECK_NEAR(chunk.cells[0].borders.bottom.width, 0, 1e-6);
     CHECK(chunk.cells[2].borders.top.width > 0);
     CHECK(chunk.cells[4].borders.bottom.width > 0);
@@ -445,7 +514,7 @@ RGUI_TEST("doc.epub.notes") {
 
     const auto built = ReadParts(Built("a[^x] b[^y]\n\n[^x]: one\n[^y]: two\n\n    three\n"), true);
     CHECK_EQ(OutlineOf(*built), "p(a{note 1} b{note 2})");
-    if (built->notes.size() == 2) CHECK_EQ(OutlineOf(*built, *built->notes.at(2)), "p(two) p(three)");
+    if (built->notes.size() == 2) CHECK_EQ(OutlineOf(*built, *built->notes.at(2)), "box[p(two) p(three)]");
 }
 
 RGUI_TEST("doc.epub.package") {
@@ -657,6 +726,13 @@ RGUI_TEST("doc.epub.hostile") {
     for (int i = 0; i < 20000; i++) css += "div div div p,.c" + std::to_string(i) + " p{color:red}";
     for (int i = 0; i < 20000; i++) body += "<p class=\"c" + std::to_string(i) + "\">x</p>";
     ReadParts(BookOf({repeat("<div>", 300) + body + repeat("</div>", 300)}, css));
+    // Long selectors before a '+', each asked of every element.
+    std::string siblings, plain;
+    for (int i = 0; i < 63; i++) siblings += repeat(".a", 8000 + static_cast<size_t>(i)) + "+p{color:red}";
+    for (int i = 0; i < 2000; i++) plain += "<p class=\"a b" + std::to_string(i) + "\">x</p>";
+    const auto asked = std::chrono::steady_clock::now();
+    ReadParts(BookOf({plain}, siblings));
+    CHECK(Milliseconds(asked) < 5000);   // 0.1 s; without a budget 21 s
     ReadParts(BookOf({"<p>" + repeat("<i id=\"a\"/>", 100000) + repeat("<br/>", 100000) + repeat(" ", 100000) + "</p>"}));
     ReadParts(BookOf({repeat("<a href=\"#x\"><p>y</p></a>", 20000)}));
     ReadParts(BookOf({repeat("<li id=\"n\" epub:type=\"footnote\"><a epub:type=\"noteref\" href=\"#n\">1</a></li>", 20000)}), true);
@@ -700,7 +776,7 @@ RGUI_TEST("bench.doc_epub") {
         }
         double first = 1e9, second = 1e9;
         const size_t middle = chapter->find("</", chapter->size() / 2);
-        for (int run = 0; run < 15; run++) {
+        for (int run = 0; run < static_cast<int>(20 / rgui::test::kSlow); run++) {
             EpubReader reader;
             Package package = PackageOf(parts);
             auto start = std::chrono::steady_clock::now();

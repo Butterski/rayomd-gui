@@ -1,8 +1,8 @@
 # Maintainer: RayoMD contributors
-# Builds the working tree this file sits in: the repository is private, so there is no source to
-# download. Run makepkg here (linux/pkgbuild) with the submodule checked out.
+# Builds the working tree this file sits in, for CI, the release and a clone of one's own: run makepkg
+# here (linux/pkgbuild) with the submodule checked out.
 pkgname=rayomd-gui
-pkgver=2.0.0
+pkgver=2.1.0
 pkgrel=1
 pkgdesc='RayoMD desktop app: write Markdown, see and export PDF, EPUB and DOCX (Omarchy-native, Wayland)'
 arch=('x86_64')
@@ -11,7 +11,8 @@ license=('Apache-2.0')
 depends=('glibc' 'hicolor-icon-theme')
 optdepends=('xdg-desktop-portal-gtk: system file dialogs'
             'ttf-liberation: preview of the standard PDF fonts'
-            'ttf-jetbrains-mono-nerd: the Omarchy interface font')
+            'ttf-jetbrains-mono-nerd: the Omarchy interface font'
+            'noto-fonts-emoji: emoji in colour')
 makedepends=('cmake' 'git' 'python')
 source=()
 # The binary is stripped by its own link (-s): a debug package would be empty.
@@ -40,6 +41,7 @@ package() {
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
   install -Dm644 third_party/omarchy/LICENSE "$pkgdir/usr/share/licenses/$pkgname/omarchy-LICENSE"
+  install -Dm644 third_party/adobe/AGL-LICENSE.txt "$pkgdir/usr/share/licenses/$pkgname/AGL-LICENSE.txt"
   install -Dm644 external/rayomd/third_party/tex-gyre/GUST-FONT-LICENSE.txt \
     "$pkgdir/usr/share/licenses/$pkgname/GUST-FONT-LICENSE.txt"
 }

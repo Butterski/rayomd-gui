@@ -2,6 +2,7 @@
 #include "runner.h"
 
 #include "ui/markdownedit.h"
+#include "ui/markdownnames.h"
 #include "ui/textbuffer.h"
 #include "ui/texteditor.h"
 #include "ui/textwrap.h"
@@ -1210,6 +1211,12 @@ RGUI_TEST("ui.markdown_completion") {
     CHECK(md::CompletionTrigger("see ![[", true) == Completion::WikiLink);
     CHECK(md::CompletionTrigger("![[", false) == Completion::None);
     CHECK(md::CompletionTrigger("[[[", true) == Completion::None);
+    // A reference: '@' at a word's start and a letter, that just typed.
+    for (const char* line : {"@f", "see @f", "([@t", "[@fig:a; @t", "see [-@F", "`a` @f"}) CHECK(md::CompletionTrigger(line, false) == Completion::Reference);
+    for (const char* line : {"@", "me@f", "\\@f", "@ f", "`x @f", "@f)", "@fi"}) CHECK(md::CompletionTrigger(line, false) == Completion::None);
+    CHECK(md::CompletionTrigger("see @fig", false, 4) == Completion::Reference);
+    CHECK(md::FilterValid(Completion::Reference, "fig:the-rig.2"));
+    CHECK(!md::FilterValid(Completion::Reference, "fig:a]"));
     CHECK(md::FilterValid(Completion::Fence, "c++"));
     CHECK(!md::FilterValid(Completion::Fence, "py thon"));
     CHECK(!md::FilterValid(Completion::Fence, "`"));
@@ -1253,6 +1260,63 @@ RGUI_TEST("ui.markdown_inside_fence") {
     while (many.size() < (1u << 20)) many += "```\n";
     CHECK(!md::InsideFence(many));
     CHECK(md::InsideFence(many + "```\n"));
+}
+
+RGUI_TEST("ui.markdown_names") {
+    namespace md = rgui::ui::markdown;
+    const auto names = [](std::string_view text) {
+        std::string out;
+        for (const md::DocumentName& name : md::DocumentNames(text)) out += name.name + "=" + name.caption + "|";
+        return out;
+    };
+    CHECK_EQ(names("---\nx: {#fig:no}\n---\n# A *b* {#sec:a} ##\nSet\ntext {#sec:b}\n===\ntext {#sec:c}\n"), "sec:a=A *b*|sec:b=text|");
+    CHECK_EQ(names("![The rig](a.png){#fig:rig width=5cm}\n\n- [![In](a.png)](u){.x #fig:l}\n\n> ![](a.png){#fig:e}\n"), "fig:rig=The rig|fig:l=In|fig:e=|");
+    CHECK_EQ(names(": Runs {#tbl:r}\n\nTable: More {#tbl:m}\n\nListing: C {#lst:c}\n\n```c\n: No {#tbl:n}\n```\n"), "tbl:r=Runs|tbl:m=More|lst:c=C|");
+    CHECK_EQ(names("$$x$$ {#eq:x} and $$y$$ {#eq:y}\n\n$$\nz\n$$ {#eq:z}\n\n{#eq:no}\n"), "eq:x=|eq:y=|eq:z=|");
+    CHECK_EQ(names("```{#lst:a .c caption=\"An A\"}\nx\n```\n\n> ~~~ {#lst:b}\n> {#fig:no}\n> ~~~\n"), "lst:a=An A|lst:b=|");
+    // Not in code, not behind text, each once.
+    CHECK_EQ(names("`![a](b){#fig:a}`\n\n![a](b){#fig:a} x\n\n![a](b){#fig:b}\n![c](b){#fig:b}\n"), "fig:b=a|");
+    CHECK(md::DocumentNames("no { names } {#here} in {\"json\": {}}\n").empty());
+    // Bounded, and linear in what opens much.
+    std::string many;
+    for (int i = 0; i < 3000; i++) many += "![" + std::string(300, 'x') + "](a){#fig:" + std::to_string(i) + "}\n";
+    size_t total = 0;
+    for (const md::DocumentName& name : md::DocumentNames(many)) {
+        CHECK(name.caption.size() <= md::kMaxCaptionBytes);
+        total += name.caption.size();
+    }
+    CHECK(total > md::kMaxNamesTotal / 2 && total <= md::kMaxNamesTotal);
+    // The captions end, the names do not: a new one is never one that is given.
+    CHECK_EQ(md::DocumentNames(many).size(), 3000u);
+    const std::vector<std::string> free = md::ProposeNames("fig", "2999", "figure", md::DocumentNames(many));
+    CHECK(free.size() == 1 && free[0] == "fig:2999-2");
+    for (const char* piece : {"{", "{#fig:a", "{#fig:a}", "$${#eq:a}", "`{#fig:a}"}) {
+        std::string line;
+        while (line.size() < (1u << 20)) line += piece;
+        CHECK(md::DocumentNames(line + "\n![a](b){#fig:b}").size() <= 2);
+    }
+
+    // A name for a caption.
+    const std::vector<md::DocumentName> taken = {{"fig:rig", ""}, {"fig:test-rig", ""}, {"fig:test-rig-2", ""}};
+    using Names = std::vector<std::string>;
+    CHECK(md::ProposeNames("fig", "The test rig", "figure", {}) == (Names{"fig:test-rig", "fig:rig", "fig:test"}));
+    CHECK(md::ProposeNames("fig", "The test rig", "figure", taken) == (Names{"fig:test-rig-3", "fig:rig-2", "fig:test"}));
+    CHECK(md::ProposeNames("tbl", "Runs", "table", {}) == Names{"tbl:runs"});
+    CHECK(md::ProposeNames("tbl", " *?* ", "table", {}) == Names{"tbl:table"});
+    CHECK(md::ProposeNames("eq", "of the", "equation", {}) == (Names{"eq:of-the", "eq:the", "eq:of"}));
+    CHECK(md::ProposeNames("fig", "Zażółć (v2.1) `a_b`", "figure", {}) == (Names{"fig:zażółć-v2-1-b", "fig:b", "fig:zażółć"}));
+    for (const std::string& name : md::ProposeNames("fig", std::string(39, 'a') + "ąb " + std::string(100, 'c'), "figure", {})) CHECK(name.size() <= 4 + md::kMaxProposedBytes);
+
+    // A reference beside other text.
+    CHECK_EQ(md::ReferenceBetween("@fig:a", "see ", ", b"), "@fig:a");
+    CHECK_EQ(md::ReferenceBetween("@fig:a", "see", ""), "[@fig:a]");
+    CHECK_EQ(md::ReferenceBetween("@fig:a", "", "s"), "[@fig:a]");
+    CHECK_EQ(md::ReferenceBetween("@fig:a", "(", ".5"), "[@fig:a]");
+    CHECK_EQ(md::ReferenceBetween("[@fig:a; @fig:b]", "x", "y"), "[@fig:a; @fig:b]");
+    CHECK_EQ(md::ReferenceNameAt("see @Fig:ab, x", 7), "fig:ab");
+    CHECK_EQ(md::ReferenceNameAt("see @fig:ab, x", 11), "fig:ab");
+    CHECK_EQ(md::ReferenceNameAt("see @fig:ab, x", 12), "");
+    CHECK_EQ(md::ReferenceNameAt("see @fig:ab, x", 4), "");
 }
 
 RGUI_TEST("ui.markdown_place_block") {

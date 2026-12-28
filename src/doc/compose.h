@@ -3,6 +3,7 @@
 // else, so that its results are kept from build to build (layout.h). Private to the doc module.
 #pragma once
 
+#include "doc/direction.h"
 #include "doc/fonts.h"
 #include "doc/layout.h"
 #include "doc/math.h"
@@ -53,6 +54,8 @@ private:
 class Composer {
 public:
     Composer(const ComposeStyles& styles, FormulaCache& formulas) : styles_(styles), formulas_(formulas) {}
+    // Whose emoji are pictures (FontLibrary::EmojiAdvance) in what is composed from now on; nullptr, as at first: none.
+    void SetEmoji(FontLibrary* fonts) { emoji_ = fonts; }
 
     // Lays `chunk` out in `width`; pictures are at most `maxHeight` high.
     std::shared_ptr<ChunkLayout> Compose(const Flow& flow, const std::shared_ptr<const Chunk>& chunk, float width, float maxHeight,
@@ -71,6 +74,7 @@ private:
         uint32_t spaceCount = 0;
         Kind kind = Kind::Text;
         bool breakAfter = false;
+        bool kept = false;              // a line may end after it only where its CharStyle::keep cannot be had
         float ascent = 0;               // an object's
         float descent = 0;
     };
@@ -85,6 +89,7 @@ private:
         Segment::Kind kind = Segment::Kind::Text;
         float ascent = 0;
         float descent = 0;
+        uint8_t level = 0;              // odd: from the right
     };
     // Sets the blocks of a cell, or of a page in one, under each other.
     friend class Stacker;
@@ -98,12 +103,17 @@ private:
 
     void Measure(const Paragraph& paragraph, float width);
     void MeasureText(uint32_t run, const ComposeStyles::Font& font, uint32_t end);
+    // Notes the emoji at `at` of a run that ends at `end` (ChunkLayout::emoji); nullptr for other text, and for one without a picture.
+    const PlacedEmoji* TakeEmoji(uint32_t at, uint32_t end);
     void MeasureObject(uint32_t run, const ComposeStyles::Font& font, float width);
-    float Advance(const ComposeStyles::Font& font, std::string_view text) const;
+    float AdvanceAt(const ComposeStyles::Font& font, uint32_t at, size_t& length) const;
+    void Order(float start, bool last);
+    static bool Follows(const Span& span, const Piece& piece);
     void EndLine(const Paragraph& paragraph, const ParagraphStyle& style, float left, float right, float start, bool last, float& y);
 
     const ComposeStyles& styles_;
     FormulaCache& formulas_;
+    FontLibrary* emoji_ = nullptr;
     const Flow* flow_ = nullptr;
     const Chunk* c_ = nullptr;
     const ChunkNumbers* numbers_ = nullptr;
@@ -112,6 +122,13 @@ private:
     std::vector<Segment> segments_;
     std::vector<Piece> pieces_;
     uint32_t lineStart_ = 0;            // where the line being filled starts in the text
+    // Of the paragraph, where something in it runs from the right.
+    bool mixed_ = false;
+    bool anyFromRight_ = false;         // in the chunk
+    Direction direction_;
+    std::vector<uint8_t> levels_;
+    std::vector<uint32_t> order_;
+    std::vector<Piece> ordered_;
 };
 
 // The space between blocks set under each other in one column, and the boxes around them: the larger of
@@ -142,6 +159,7 @@ public:
         uint32_t part = 0;
         uint32_t box = 0;               // ChunkLayout::boxes
         float top = 0;
+        size_t rects = 0;               // how many there were: what it draws lies under those of the boxes in it
     };
     void Enter(const Box& box, Open open, float before);
     // Ends the innermost box; its bottom is `y` then, until Pop takes it off `boxes`.
@@ -177,7 +195,7 @@ private:
     bool taken_ = false;
 };
 
-// Appends the fill and borders of a box from `top` to `bottom`, its border's outer edges.
-void AppendBox(std::vector<Rect>& rects, const Box& box, const PlacedBox& placed, float top, float bottom);
+// Adds the fill and borders of a box from `top` to `bottom`, its border's outer edges, as rects[at] and on.
+void AddBox(std::vector<Rect>& rects, size_t at, const Box& box, const PlacedBox& placed, float top, float bottom);
 
 } // namespace rgui::doc

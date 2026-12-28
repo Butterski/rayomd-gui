@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doc/math.h"
 
-#include "common/text_utils.h"
+#include "core/cff.h"
 #include "core/math_layout.h"
 #include "gfx/path.h"
 #include "gfx/stroke.h"
@@ -40,16 +40,32 @@ gfx::Path Inked(const gfx::Path& path, bool filled, float stroke, bool round) {
     return out;
 }
 
+// The engine's outlines into a Path.
+class PathSink final : public Cff::OutlineSink {
+public:
+    explicit PathSink(gfx::Path& path) : path_(path) {}
+    void Move(double x, double y) override { path_.MoveTo(static_cast<float>(x), static_cast<float>(y)); }
+    void Line(double x, double y) override { path_.LineTo(static_cast<float>(x), static_cast<float>(y)); }
+    void Curve(double x1, double y1, double x2, double y2, double x3, double y3) override {
+        path_.CubicTo(static_cast<float>(x1), static_cast<float>(y1), static_cast<float>(x2), static_cast<float>(y2),
+                      static_cast<float>(x3), static_cast<float>(y3));
+    }
+    void Close() override { path_.Close(); }
+
+private:
+    gfx::Path& path_;
+};
+
 // A formula font's glyphs in one look, by their codes.
 class MathFace final : public text::GlyphSource {
 public:
     MathFace(int face, const MathGlyphLook& look) : face_(face), look_(look), id_(text::NewGlyphSourceId()) {}
     uint32_t SourceId() const override { return id_; }
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override {
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* = nullptr) const override {
         out.Clear();
-        std::string d;
         gfx::Path path;
-        if (glyph > 255 || !MathGlyphSvgPath(face_, glyph, d) || !gfx::ParseSvgPath(d, path)) return false;
+        PathSink sink(path);
+        if (glyph > 255 || !MathGlyphOutline(face_, glyph, sink)) return false;
         out = Inked(path, look_.filled, static_cast<float>(look_.stroke), false);
         return true;
     }
@@ -69,7 +85,7 @@ class ShapeFace final : public text::GlyphSource {
 public:
     ShapeFace() : id_(text::NewGlyphSourceId()) {}
     uint32_t SourceId() const override { return id_; }
-    bool GlyphPath(uint16_t glyph, gfx::Path& out) const override {
+    bool GlyphPath(uint16_t glyph, gfx::Path& out, gfx::WorkBudget* = nullptr) const override {
         std::lock_guard<std::mutex> lock(mutex_);
         out.Clear();
         if (glyph >= shapes_.size()) return false;
@@ -136,10 +152,8 @@ const MathFace& FaceOf(int face, const MathGlyphLook& look) {
 template <class Each>
 void EachGlyph(const Typeface& face, std::string_view text, Each&& each) {
     for (size_t i = 0; i < text.size();) {
-        uint32_t cp = static_cast<unsigned char>(text[i]);
         size_t length = 1;
-        if (cp >= 0x80 && !RayoMd::Text::DecodeUtf8(text, i, cp, length)) cp = 0xFFFD;
-        each(face.Find(cp));
+        each(face.Find(CharacterAt(text, i, length)));
         i += length;
     }
 }
@@ -190,9 +204,7 @@ std::shared_ptr<const Formula> FormulaCache::Get(std::string_view tex, float siz
     MathFallbackFont font;
     font.context = const_cast<Typeface*>(&fallback);
     font.measure = [](void* context, std::string_view text, double em) {
-        double width = 0;
-        EachGlyph(*static_cast<const Typeface*>(context), text, [&](const doc::Glyph& glyph) { width += glyph.advance; });
-        return width * em;
+        return static_cast<double>(static_cast<const Typeface*>(context)->Width(text)) * em;
     };
     font.emit = nullptr;
     font.ascent = 0.75;

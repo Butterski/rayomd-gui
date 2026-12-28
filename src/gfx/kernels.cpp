@@ -2,6 +2,9 @@
 // The C++ references of the kernels (definitions in kernels.h) and their dispatch.
 #include "gfx/kernels.h"
 
+#include "common/exact_math.h"
+#include "gfx/surface.h"
+
 namespace {
 
 inline uint32_t Mul255(uint32_t a, uint32_t b) {
@@ -19,6 +22,12 @@ inline uint32_t BlendPixel(uint32_t dst, uint32_t src, uint32_t cov) {
         out |= ((s + d) & 0xFF) << shift;
     }
     return out;
+}
+
+// `v` cut to [0, last], as an index; 0 for a NaN.
+inline int StepAt(float v, float last) {
+    v = v > 0 ? v : 0;
+    return static_cast<int>(v < last ? v : last);
 }
 
 // int32 arithmetic that wraps, as the vector code's does.
@@ -219,24 +228,114 @@ void rgui_blend_mask_scalar(uint32_t* dst, size_t dstStride, const uint8_t* mask
     for (size_t r = 0; r < h; r++) rgui_blend_solid_scalar(dst + r * dstStride, mask + r * maskStride, w, color);
 }
 
+void rgui_transpose_pixels_scalar(const uint32_t* src, ptrdiff_t srcStride, uint32_t* dst, ptrdiff_t dstStride, size_t w,
+                                  size_t h) {
+    for (size_t y = 0; y < h; y++) {
+        const uint32_t* const row = src + static_cast<ptrdiff_t>(y) * srcStride;
+        for (size_t x = 0; x < w; x++) dst[static_cast<ptrdiff_t>(x) * dstStride + static_cast<ptrdiff_t>(y)] = row[x];
+    }
+}
+
+void rgui_reverse_pixels_scalar(uint32_t* dst, const uint32_t* src, size_t n) {
+    for (size_t i = 0; i < n; i++) dst[i] = src[n - 1 - i];
+}
+
+void rgui_blend_over_scalar(uint32_t* dst, size_t n, uint32_t color) {
+    for (size_t i = 0; i < n; i++) dst[i] = BlendPixel(dst[i], color, 255);
+}
+
+void rgui_span_over_scalar(uint32_t* dst, const uint32_t* src, size_t n) {
+    for (size_t i = 0; i < n; i++) dst[i] = BlendPixel(dst[i], src[i], 255);
+}
+
+void rgui_rgb_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n) {
+    for (size_t i = 0; i < n; i++, src += 3) dst[i] = rgui::gfx::PackArgb(255, src[0], src[1], src[2]);
+}
+
+void rgui_cmyk_to_bgra_scalar(const uint8_t* src, uint32_t* dst, size_t n) {
+    const auto hi = [](uint32_t a, uint32_t b) { return a * b >> 16; };
+    const auto times = [](int factor, uint32_t share) { return (factor * static_cast<int>(share)) >> 16; };
+    for (size_t i = 0; i < n; i++, src += 4) {
+        const uint32_t c = 257u * src[0], m = 257u * src[1], y = 257u * src[2], k = 257u * src[3];
+        const uint32_t c1 = c >> 1, m1 = m >> 1, y1 = y >> 1;
+        const uint32_t my = hi(m, y1), cy = hi(c, y1), cm = hi(c, m1), cmy = hi(m, cy);
+        const uint32_t dark = hi(hi(hi(65535 - c, 65535 - m), 65535 - y), k), keep = 65535 - hi(k, 58982);
+        uint32_t pixel = 0xFF;
+        for (const rgui::gfx::InkCurve& curve : rgui::gfx::kInkCurves) {
+            const int p = curve.paper + times(curve.y, y1) + times(curve.m, m1) + times(curve.my, my) + times(curve.c, c1) +
+                          times(curve.cy, cy) + times(curve.cm, cm) + times(curve.cmy, cmy);
+            const uint32_t lit = hi(4 * static_cast<uint32_t>(p), keep);
+            pixel = pixel << 8 | (lit + hi(dark, static_cast<uint32_t>(curve.black)) + 118) >> 8;
+        }
+        dst[i] = pixel;
+    }
+}
+
+void rgui_mul_row_scalar(uint8_t* out, const uint8_t* a, const uint8_t* b, size_t n) {
+    for (size_t i = 0; i < n; i++) out[i] = static_cast<uint8_t>(Mul255(a[i], b[i]));
+}
+
+void rgui_mul_row_by_scalar(uint8_t* out, const uint8_t* a, uint8_t k, size_t n) {
+    for (size_t i = 0; i < n; i++) out[i] = static_cast<uint8_t>(Mul255(a[i], k));
+}
+
+void rgui_mul_row_by_alpha_scalar(uint8_t* out, const uint8_t* a, const uint32_t* p, size_t n) {
+    for (size_t i = 0; i < n; i++) out[i] = static_cast<uint8_t>(Mul255(a[i], p[i] >> 24));
+}
+
+void rgui_shade_line_scalar(uint32_t* dst, const uint32_t* steps, float last, float from, float by, int x, size_t n) {
+    for (size_t i = 0; i < n; i++) dst[i] = steps[StepAt(from + by * static_cast<float>(x + static_cast<int>(i)), last)];
+}
+
+void rgui_shade_circles_scalar(uint32_t* dst, const uint32_t* steps, float last, const rgui::gfx::CirclesRow* row, int x,
+                               size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        const float at = static_cast<float>(x + static_cast<int>(i));
+        const float u = row->u + row->du * at, v = row->v + row->dv * at, w = row->w + row->dw * at;
+        // In doubles and rounded again it is the root in floats.
+        const float root = static_cast<float>(RayoMd::ExactMath::Sqrt(static_cast<double>(u * u + v * v)));
+        dst[i] = steps[StepAt(w + row->sign * root, last)];
+    }
+}
+
+void rgui_shade_channels_scalar(uint32_t* dst, const float* from, const float* by, int x, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        const float at = static_cast<float>(x + static_cast<int>(i));
+        const auto channel = [&](int c) { return static_cast<uint8_t>(StepAt(from[c] + by[c] * at, 255)); };
+        dst[i] = rgui::gfx::PackArgb(channel(3), channel(2), channel(1), channel(0));
+    }
+}
+
 } // extern "C"
 
 namespace rgui::gfx {
 
 const Kernels& ScalarKernels() {
-    static const Kernels kernels{rgui_accumulate_row_scalar, rgui_blend_solid_scalar, rgui_blend_span_scalar,
+    static const Kernels kernels{rgui_accumulate_row_scalar, rgui_blend_solid_scalar,  rgui_blend_span_scalar,
                                  rgui_ycc_to_bgra_scalar,    rgui_bilinear_row_scalar, rgui_blend_mask_scalar,
-                                 "scalar"};
+                                 rgui_transpose_pixels_scalar, rgui_reverse_pixels_scalar,
+                                 rgui_blend_over_scalar,     rgui_rgb_to_bgra_scalar,  rgui_cmyk_to_bgra_scalar,
+                                 rgui_span_over_scalar,      rgui_mul_row_scalar,      rgui_mul_row_by_scalar,
+                                 rgui_mul_row_by_alpha_scalar, rgui_shade_line_scalar, rgui_shade_circles_scalar,
+                                 rgui_shade_channels_scalar, kImageScalar, &kBlendScalar, "scalar"};
     return kernels;
 }
 
 const Kernels& ActiveKernels() {
-    static const Kernels sse2{rgui_accumulate_row_sse2, rgui_blend_solid_sse2,   rgui_blend_span_sse2,
+    static const Kernels sse2{rgui_accumulate_row_sse2, rgui_blend_solid_sse2,  rgui_blend_span_sse2,
                               rgui_ycc_to_bgra_sse2,    rgui_bilinear_row_sse2, rgui_blend_mask_sse2,
-                              "sse2"};
-    static const Kernels avx2{rgui_accumulate_row_avx2, rgui_blend_solid_avx2,   rgui_blend_span_avx2,
+                              rgui_transpose_pixels_sse2, rgui_reverse_pixels_sse2,
+                              rgui_blend_over_sse2,     rgui_rgb_to_bgra_sse2,  rgui_cmyk_to_bgra_sse2,
+                              rgui_span_over_sse2,      rgui_mul_row_sse2,      rgui_mul_row_by_sse2,
+                              rgui_mul_row_by_alpha_sse2, rgui_shade_line_sse2, rgui_shade_circles_sse2,
+                              rgui_shade_channels_sse2, kImageSse2, &kBlendSse2, "sse2"};
+    static const Kernels avx2{rgui_accumulate_row_avx2, rgui_blend_solid_avx2,  rgui_blend_span_avx2,
                               rgui_ycc_to_bgra_avx2,    rgui_bilinear_row_avx2, rgui_blend_mask_avx2,
-                              "avx2"};
+                              rgui_transpose_pixels_avx2, rgui_reverse_pixels_avx2,
+                              rgui_blend_over_avx2,     rgui_rgb_to_bgra_avx2,  rgui_cmyk_to_bgra_avx2,
+                              rgui_span_over_avx2,      rgui_mul_row_avx2,      rgui_mul_row_by_avx2,
+                              rgui_mul_row_by_alpha_avx2, rgui_shade_line_sse2, rgui_shade_circles_avx2,
+                              rgui_shade_channels_avx2, kImageAvx2, &kBlendAvx2, "avx2"};
     // libgcc's check includes the OS saving the ymm state (OSXSAVE and XCR0).
     static const Kernels* const active = [] {
         __builtin_cpu_init();

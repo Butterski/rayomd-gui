@@ -23,8 +23,9 @@
 // kPreviewBudgetMs (status `Preview stopped: the document takes too long to build`; no retry
 // before the next change), and when the window goes. Cancelled results are dropped silently.
 // Files open on the document loader's thread, the status saying `Opening <name>…` meanwhile.
-// Images dropped on a saved document are copied beside it on that thread too, and their link goes
-// in at the caret when the copy is done.
+// Images and PDF files dropped on a saved document, or picked in the insert list, are copied beside it
+// on that thread too, and their link goes in at the caret when the copy is done; a PDF that holds its
+// Markdown opens instead.
 //
 // Typing helpers: the editor continues lists and quotes itself; the popup list at the caret
 // (EditorPopup: the insert list on Ctrl+I and the footer's button, the completions after ```,
@@ -33,8 +34,8 @@
 // a wiki-link completion lists the note names of the vault or the document's folder, listed on
 // the loader's thread and listed again when the completion opens kNotesMaxAgeMs after the last.
 //
-// Embedded notes (Obsidian's `![[note]]`): the worker stamps the notes a preview embeds; when one
-// changes on disk (checked on focus-in and every BuildWorker::kEmbedCheckMs while focused, on the
+// The files a preview shows (pictures, PDF files, Obsidian's embedded notes): the worker stamps them; when
+// one changes on disk (checked on focus-in and every BuildWorker::kFileCheckMs while focused, on the
 // worker's thread) the preview is built again. An export with linked notes is the book of the note
 // and the notes it links to (the worker); the preview stays the note.
 //
@@ -61,6 +62,7 @@
 #include "app/platform.h"
 #include "app/previewpages.h"
 #include "app/sourcemap.h"
+#include "ui/emojipictures.h"
 #include "ui/texteditor.h"
 #include "ui/ui.h"
 
@@ -119,8 +121,8 @@ public:
     MainWindow(const MainWindow&) = delete;
     MainWindow& operator=(const MainWindow&) = delete;
 
-    // The `ui.` (theme, editorZoom, previewZoom, splitRatio, optionsVisible, syncScroll,
-    // lastDirectory) and `export.` settings.
+    // The `ui.` (theme, editorZoom, previewZoom, splitRatio, optionsVisible, syncScroll, syntaxColors,
+    // colorEmoji, lastDirectory) and `export.` settings.
     void LoadSettings(const ui::SettingsFile& file);
     void StoreSettings(ui::SettingsFile& file) const;
 
@@ -136,9 +138,10 @@ public:
     // The window's close button, Ctrl+Q, the platform's close request: through the unsaved
     // prompt, then Hooks::quit.
     void RequestClose();
-    // A dropped file: .md .markdown .txt .pdf open through the unsaved prompt; .png .jpg .jpeg
-    // .svg on a saved document are copied into its `images` folder (CopyImageBeside, on the
-    // loader's thread) and linked at the caret; an unsaved document gets a status message.
+    // A dropped file: .md .markdown .txt .docx .epub, and a .pdf that holds its Markdown, open through the
+    // unsaved prompt; .png .jpg .jpeg .svg and any other .pdf on a saved document are copied into its
+    // `images` folder (CopyImageBeside, on the loader's thread) and linked at the caret; an unsaved
+    // document gets a status message.
     void DropFile(const std::string& path);
     // The status line; a preview's status gives way to the PDF theme's error and to the notice, and waits
     // kStatusHoldMs behind what the user's own action said.
@@ -151,6 +154,9 @@ public:
     // `ui.syncScroll`: scrolling one pane scrolls the other to the same place. Turning it on
     // brings the preview to the editor.
     void SetSyncScroll(bool on);
+    // `ui.colorEmoji`: emoji in the app's own text (the editor, EPUB and DOCX pages, labels) as pictures from
+    // the system's emoji font. Without such a font they stay text, and the status says what to install.
+    void SetColorEmoji(bool on);
     // `[[` completes the document's headings: on with the Obsidian dialect (`export.dialect`),
     // which the settings and the options panel set through it.
     void SetWikiLinks(bool on);
@@ -162,8 +168,8 @@ public:
     std::string ShownStatus(StatusKind* kind = nullptr) const;
     std::string Title() const;
     // The preview shows pages of the newest build, no build is pending, no file is opening, and
-    // every visible page shows its current image (snapshot mode's condition).
-    bool PreviewSettled() const { return settled_; }
+    // every visible page shows its current image, every emoji its picture (snapshot mode's condition).
+    bool PreviewSettled() const { return settled_ && (!emoji_ || emoji_->Settled()); }
     // A file is being opened.
     bool Loading() const { return loading_; }
     // Reloads started: the document's file changed on disk while it was unmodified.
@@ -187,6 +193,8 @@ public:
     // the gap after a page counting as its bottom; 0 without pages.
     double PageOfPreviewY(float y) const;
     bool SyncScroll() const { return syncScroll_; }
+    // Whether emoji are pictures now: SetColorEmoji, and a font for them.
+    bool ColorEmoji() const { return emoji_ != nullptr; }
     // The shown preview's source map (empty before the first preview and for fake builds).
     const SourceMap& Sources() const { return sourceMap_; }
     int RequestedGeneration() const { return requestedGeneration_; }
@@ -248,6 +256,10 @@ private:
         float viewY;   // at this y of the editor pane
     };
 
+    // Emoji in colour, or not, from this frame on, as the switch and the system's fonts say.
+    void TakeEmoji(ui::Context& ctx);
+    void SayEmojiMissing();
+
     // Frame parts.
     void ResizeEdges(ui::Context& ctx);
     void Header(ui::Context& ctx, ui::RectF rect);
@@ -276,6 +288,9 @@ private:
     void Proceed(Action action, const std::string& path);
     void NewDocument();
     void ShowOpenDialog();
+    // An image or PDF file for the document, as a drop brings it; the insert list asks which.
+    void PlacePicture(const std::string& path);
+    void AskPicture();
     // Saves to the document's path, else asks; `then` runs after a successful save.
     void Save(bool ask, std::function<void()> then = {});
     bool SaveTo(const std::string& path);
@@ -330,6 +345,13 @@ private:
     float EditorScrollForPreview(float offset) const;
     // A new document: no map, the editor leads, nothing pending.
     void ResetSourceSync();
+    // Forgets what builds told of the document before: headings, names, faults.
+    void ResetNames();
+    // The name the caret is at among the unknown ones; empty for none.
+    std::string TypedName() const;
+    // Marks the faults in the editor and shows the preview's status with them, but for the name being typed.
+    // Not `fresh`, after a move of the caret, it only takes the place of a preview's status.
+    void ShowFaults(bool fresh);
 
     Platform& platform_;
     Hooks hooks_;
@@ -348,6 +370,7 @@ private:
     float splitRatio_ = 0.5f;
     bool optionsVisible_ = false;
     bool syncScroll_ = true;
+    bool colorEmoji_ = false;       // in the app's own text; the export has its own (ExportSettings::colorEmoji)
     std::string lastDirectory_;
     bool omarchy_ = false;
     std::vector<std::string> themeItems_;
@@ -359,6 +382,11 @@ private:
     double statusHeldUntil_ = 0;    // the clock of Platform::NowMs
     std::string laterStatus_;       // a preview's, shown from then on
     std::string notice_;
+    // The last preview's status without its faults, the names it found given to nothing or twice, and the one of
+    // them the caret is at, which is still being typed.
+    std::string previewStatus_;
+    TinyPdf::ReferenceFaults faults_;
+    std::string typedName_;
 
     // Prompts and exports.
     UnsavedPrompt prompt_;
@@ -438,6 +466,9 @@ private:
     double flashUntil_ = 0;
     float previewContent_ = 0;                    // the last PreviewPane's content height and view
     float previewView_ = 0;
+
+    std::unique_ptr<ui::EmojiPictures> emoji_;    // while colorEmoji_ is on and there is a font for them
+    bool emojiMissing_ = false;                   // the system has none; asked once a process
 
     bool focusEditor_ = true;
     bool dirty_ = false;

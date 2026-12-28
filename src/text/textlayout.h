@@ -12,7 +12,7 @@
 namespace rgui::text {
 
 struct PositionedGlyph {
-    const FontFace* face = nullptr;
+    const FontFace* face = nullptr;   // nullptr: an emoji, all of the text up to the next glyph's
     uint16_t glyph = 0;
     float x = 0;            // pen x of the glyph's origin from the run's start, in px
     float advance = 0;      // in px
@@ -28,8 +28,9 @@ struct GlyphRun {
 // by hmtx scaled to `sizePx` per em. Bytes that are not UTF-8 show as U+FFFD, one per byte.
 // An unloaded FontSet gives an empty run.
 GlyphRun ShapeRun(std::string_view utf8, const FontSet& fonts, float sizePx, bool bold = false);
-// The same into `run` (cleared first), reusing its storage.
-void ShapeRun(std::string_view utf8, const FontSet& fonts, float sizePx, bool bold, GlyphRun& run);
+// The same into `run` (cleared first), reusing its storage. With `emoji` each emoji (EmojiLength) is one glyph without a face,
+// as wide as kEmojiCells letters, as in the editor.
+void ShapeRun(std::string_view utf8, const FontSet& fonts, float sizePx, bool bold, bool emoji, GlyphRun& run);
 
 // A glyph's advance in px at `sizePx` per em.
 float GlyphAdvance(const FontFace& face, uint16_t glyph, float sizePx);

@@ -1,10 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 list(APPEND RGUI_TEST_SOURCES
+    pdf_compare.cpp
     test_jpeg.cpp
+    test_ccitt.cpp
+    test_jbig2.cpp
+    test_jpx.cpp
+    test_pdf_bench.cpp
+    test_pdf_color.cpp
+    test_pdf_corpus.cpp
+    test_pdf_fonts.cpp
     test_pdf_golden.cpp
+    test_pdf_groups.cpp
+    test_pdf_images.cpp
     test_pdf_limits.cpp
     test_pdf_reader.cpp
-    test_pdf_render.cpp)
+    test_pdf_render.cpp
+    test_pdf_shading.cpp
+    test_pdf_tiles.cpp)
 
 # The JPEG decoder against libjpeg-turbo's djpeg.
 find_program(RGUI_DJPEG_PROGRAM djpeg)

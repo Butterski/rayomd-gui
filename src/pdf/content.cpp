@@ -151,7 +151,7 @@ void ContentLexer::ReadInlineImage(std::vector<PdfValue>& operands) {
 
     // One white-space byte separates "ID" from the data.
     const std::string_view bytes = c.data;
-    if (syntax::IsWhite(c.Peek())) c.pos++;
+    if (!c.AtEnd() && syntax::IsWhite(c.Peek())) c.pos++;
     const size_t start = c.pos;
     size_t end = std::string_view::npos;
     size_t resume = bytes.size();

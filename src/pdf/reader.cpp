@@ -756,13 +756,20 @@ bool PdfFile::Number(const PdfValue& value, double& out) const {
     return true;
 }
 
-bool PdfFile::Rect(const PdfValue& value, PdfRect& out) const {
-    const PdfValue& array = Resolve(value);
-    if (!array.IsArray() || array.Array().size() != 4) return false;
-    double v[4];
-    for (int i = 0; i < 4; i++) {
-        if (!Number(array.Array()[i], v[i]) || !Finite(v[i])) return false;
+bool PdfFile::Numbers(const PdfValue& array, double* out, size_t n) const {
+    const PdfSpan<PdfValue> items = Resolve(array).Array();
+    if (items.size() != n) return false;
+    double v = 0;
+    for (const PdfValue& item : items) {
+        if (!Number(item, v) || !Finite(v)) return false;
     }
+    for (size_t i = 0; i < n; i++) Number(items[i], out[i]);
+    return true;
+}
+
+bool PdfFile::Rect(const PdfValue& value, PdfRect& out) const {
+    double v[4];
+    if (!Numbers(value, v, 4)) return false;
     out = {std::min(v[0], v[2]), std::min(v[1], v[3]), std::max(v[0], v[2]), std::max(v[1], v[3])};
     return true;
 }

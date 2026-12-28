@@ -30,6 +30,10 @@ struct ExportSettings {
     // e-readers reflow, or a Word document (TinyPdf::BuildDocx) to edit further. The preview shows
     // the PDF either way.
     enum Format : int { kPdf, kEpub, kDocx, kFormatCount };
+    // The tagged PDF for assistive technology: none, ISO 14289-1, or 14289-2 in a PDF 2.0 file.
+    enum PdfUa : int { kUaOff, kUa1, kUa2, kPdfUaCount };
+    // JPEG photos as their files are, or reduced to this many pixels an inch (kPhotoDpi).
+    enum Photos : int { kPhotosWhole, kPhotos96, kPhotos150, kPhotos220, kPhotos300, kPhotosCount };
     static const char* const kStyleNames[kStyleCount];        // Elegant, Modern, Tech
     static const char* const kMarginNames[kMarginCount];      // Compact, Normal, Wide, Custom
     static const char* const kPageSizeNames[kPageSizeCount];  // A4, A3, A5, Letter, Legal, Custom
@@ -39,6 +43,9 @@ struct ExportSettings {
     static const char* const kEmbedsNames[kEmbedsCount];        // Content, Link
     static const char* const kLinkedNotesNames[kLinkedNotesCount];  // Off, 1, 2, 3
     static const char* const kFormatNames[kFormatCount];            // PDF, EPUB, DOCX
+    static const char* const kPdfUaNames[kPdfUaCount];              // Off, PDF/UA-1, PDF/UA-2
+    static const char* const kPhotosNames[kPhotosCount];            // Original, 96 dpi, ... 300 dpi
+    static constexpr int kPhotoDpi[kPhotosCount] = {0, 96, 150, 220, 300};
 
     static constexpr double kMinMarginInches = 0.25;
     static constexpr double kMaxMarginInches = 2.0;
@@ -78,8 +85,10 @@ struct ExportSettings {
     bool pageNumbers = false;
     bool compress = false;
     bool fastImages = false;
-    bool pdfa = false;
-    bool pdfua = false;
+    bool pdfa = false;       // PDF/A-3b; with kUa2 PDF/A-4
+    int pdfua = kUaOff;
+    int photos = kPhotosWhole;   // every format's export; the preview shows the files (ToPdfOptions)
+    bool colorEmoji = false;     // PDF only: emoji in the colours of the system's emoji font
     bool blackText = false;  // for printing: black text, fills in light greys
     bool embedSource = false;
     bool highlightCode = true;

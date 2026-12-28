@@ -245,7 +245,7 @@ bool EpubReader::Impl::ReadChapter(Chapter& chapter, Package& package, const Cha
     size_t count = 0;
     for (const Element* element : {&html, &body}) {
         if (element->tag.empty()) continue;
-        state = chapter.styles->Child(state, *element, spares[count++]);
+        state = chapter.styles->Child(state, *element, 0, spares[count++]);
         if (state->style.background != 0) background = state->style.background;
         shown = shown && state->kind != epub::Kind::Skip && !element->hidden;
     }

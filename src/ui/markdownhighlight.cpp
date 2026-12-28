@@ -2,15 +2,20 @@
 #include "ui/markdownhighlight.h"
 
 #include "common/text_utils.h"
+#include "core/label.h"
 #include "text/unicode.h"
 #include "ui/markdownedit.h"
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace rgui::ui {
 
 namespace {
+
+namespace engine = TinyPdf::Internal;
+using engine::Label;
 
 constexpr size_t kNpos = std::string_view::npos;
 
@@ -223,7 +228,7 @@ LineClass Classify(uint16_t s, std::string_view p, size_t n, bool frontOpen) {
 
     if (mode == kMath) {
         // As the engine's search for the closing line: a blank line or a fence ends the attempt,
-        // and so does a second `\[` or a `$$` with text after it; then the line is read anew.
+        // and so does a second `\[` or a `$$` with text after it but its name; then the line is read anew.
         const std::string_view t = Trim(p.substr(pre.markerEnd));
         bool ends = AllBlank(p) || isFence();
         if (!ends) {
@@ -239,7 +244,7 @@ LineClass Classify(uint16_t s, std::string_view p, size_t n, bool frontOpen) {
             } else {
                 const size_t close = FindDisplayClose(t);
                 if (close != kNpos) {
-                    if (!cut && AllBlank(t.substr(close + 2))) {
+                    if ((!cut && AllBlank(t.substr(close + 2))) || engine::LabelAt(t, SkipBlanks(t, close + 2)).kind == Label::Equation) {
                         c.kind = Kind::MathClose;
                         c.a = static_cast<size_t>(t.data() - p.data()) + close;
                         c.next = 0;
@@ -422,7 +427,7 @@ bool IsPunctCp(uint32_t cp) { return cp < 0x80 ? IsAsciiPunct(static_cast<unsign
 struct StopTable {
     bool stop[256] = {};
     constexpr StopTable() {
-        for (const char c : {'\\', '`', '$', '<', '!', '[', ']', '*', '_', '~', 'h'}) stop[static_cast<unsigned char>(c)] = true;
+        for (const char c : {'\\', '`', '$', '<', '!', '[', ']', '*', '_', '~', 'h', '@', '{'}) stop[static_cast<unsigned char>(c)] = true;
     }
 };
 constexpr StopTable kStops;
@@ -447,6 +452,8 @@ struct InlineScan {
     size_t tick = 0;              // the first backtick run not before the scan
     bool tables = false;          // parenClose_ and nextSpace_ made
     size_t inactiveBelow = 0;     // link openers below this index of brackets_ are inactive
+    uint32_t references = 0;      // found so far, and up to which one brackets have closed around them
+    uint32_t enclosed = 0;
     // Cached forward searches: where the last search started and what it found.
     struct Cache {
         size_t from = kNpos;
@@ -682,7 +689,73 @@ struct InlineScan {
         return end + 1;
     }
 
-    // `]` at `i`: a link or image with the innermost open bracket, or text.
+    static bool Has(const std::vector<std::string>& names, std::string_view name) {
+        return std::find(names.begin(), names.end(), name) != names.end();
+    }
+
+    // The label `{#fig:x width=50%}` at `i`: its end, or kNpos where it names nothing.
+    size_t NameLabel(size_t i) {
+        const Label label = engine::LabelAt(s.substr(0, to), i);
+        if (label.kind == Label::Equation) {
+            while (i > 0 && IsBlank(s[i - 1])) i--;
+            if (i < 2 || s.substr(i - 2, 2) != "$$") return kNpos;
+        } else if (label.kind == Label::None || !AllBlank(s.substr(label.end, to - label.end)) ||
+                   (label.kind == Label::Section && base != static_cast<uint8_t>(SyntaxRole::Heading))) {
+            return kNpos;
+        }
+        Fill(label.begin, label.end, SyntaxRole::Link);
+        if (Has(h.repeated_, label.name)) {
+            const size_t name = static_cast<size_t>(label.name.data() - s.data());
+            Fill(name - 1, name + label.name.size(), SyntaxRole::Fault);
+        }
+        return label.end;
+    }
+
+    // The reference `@fig:x` at `i`: its end, or kNpos.
+    size_t Reference(size_t i) {
+        const std::string_view text = s.substr(0, to);
+        bool capital = false;
+        if (!engine::ReferenceAt(text, i, true, &capital) || engine::WordBefore(text, i, true)) return kNpos;
+        std::string_view name = text.substr(i + 1, engine::NameEnd(text, i + 1, true) - i - 1);
+        bool unknown = false;
+        const auto look = [&] {
+            if (h.unknown_.empty()) return;
+            if (!capital) {
+                unknown = unknown || Has(h.unknown_, name);
+                return;
+            }
+            std::string lower(name);
+            lower[0] = static_cast<char>(lower[0] | 0x20);
+            unknown = unknown || Has(h.unknown_, lower);
+        };
+        look();
+        // "@fig:a<br>" and "_@fig:a_" are the name with more behind it.
+        name = name.substr(0, name.find_first_of("<&"));
+        while (name.back() == '_') name.remove_suffix(1);
+        look();
+        const size_t end = i + 1 + name.size();
+        Fill(i, end, unknown ? SyntaxRole::Fault : SyntaxRole::Link);
+        references++;
+        return end;
+    }
+
+    // The brackets from `open` to `close`, no link: a group when each of its parts has a reference and no
+    // bracket in it has one, so that no byte is read for two groups.
+    void Group(const MarkdownHighlighter::Bracket& open, size_t close) {
+        const bool holds = references > open.references && enclosed <= open.references && !open.image;
+        if (references > open.references) enclosed = references;
+        if (!holds) return;
+        bool found = false;
+        for (size_t k = open.pos + 1; k < close; k++) {
+            if (s[k] == '@') found = found || roles[k] == static_cast<uint8_t>(SyntaxRole::Link) || roles[k] == static_cast<uint8_t>(SyntaxRole::Fault);
+            if (s[k] != ';') continue;
+            if (!found) return;
+            found = false;
+        }
+        if (found) FillBase(open.pos, close + 1, SyntaxRole::Link);
+    }
+
+    // `]` at `i`: a link or image with the innermost open bracket, a group of references, or text.
     size_t CloseBracket(size_t i) {
         auto& stack = h.brackets_;
         if (stack.empty()) return i + 1;
@@ -690,7 +763,10 @@ struct InlineScan {
         const MarkdownHighlighter::Bracket b = stack.back();
         stack.pop_back();
         if (inactiveBelow > stack.size()) inactiveBelow = stack.size();
-        if (!b.active || (!b.image && index < inactiveBelow)) return i + 1;
+        if (!b.active || (!b.image && index < inactiveBelow)) {
+            Group(b, i);
+            return i + 1;
+        }
         size_t end = kNpos, destA = 0, destB = 0;
         size_t refA = 0, refB = 0;
         if (i + 1 < to && s[i + 1] == '(') {
@@ -705,7 +781,11 @@ struct InlineScan {
                 end = k + 1;
             }
         }
-        if (end == kNpos) return i + 1;
+        if (end == kNpos) {
+            Group(b, i);
+            return i + 1;
+        }
+        enclosed = references;
         const size_t text = b.pos + (b.image ? 2 : 1);
         // Emphasis inside the link text pairs up only there.
         ProcessEmphasis(b.delims);
@@ -919,7 +999,7 @@ struct InlineScan {
                             break;
                         }
                     }
-                    h.brackets_.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(h.delims_.size()), true, true});
+                    h.brackets_.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(h.delims_.size()), references, true, true});
                     i += 2;
                 } else {
                     i++;
@@ -943,13 +1023,23 @@ struct InlineScan {
                         break;
                     }
                 }
-                h.brackets_.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(h.delims_.size()), false, true});
+                h.brackets_.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(h.delims_.size()), references, false, true});
                 i++;
                 break;
             }
             case ']':
                 i = CloseBracket(i);
                 break;
+            case '@': {
+                const size_t end = Reference(i);
+                i = end != kNpos ? end : i + 1;
+                break;
+            }
+            case '{': {
+                const size_t end = NameLabel(i);
+                i = end != kNpos ? end : i + 1;
+                break;
+            }
             case '*':
             case '_':
             case '~':
@@ -1140,6 +1230,17 @@ void MarkdownHighlighter::SetWikiLinks(bool on) {
     for (ViewLine& v : view_) v.valid = false;
 }
 
+bool MarkdownHighlighter::InCode(size_t line) const {
+    return Known(line) && (states_[line] & kModeMask) != 0;
+}
+
+void MarkdownHighlighter::SetFaults(std::vector<std::string> unknown, std::vector<std::string> repeated) {
+    if (unknown == unknown_ && repeated == repeated_) return;
+    unknown_ = std::move(unknown);
+    repeated_ = std::move(repeated);
+    for (ViewLine& v : view_) v.valid = false;
+}
+
 void MarkdownHighlighter::Tokenize(const TextBuffer& buffer, size_t line, uint16_t state, uint16_t next,
                                    std::vector<SyntaxRun>& out) {
     size_t length;
@@ -1191,6 +1292,11 @@ void MarkdownHighlighter::Tokenize(const TextBuffer& buffer, size_t line, uint16
         markers();
         fill(c.a, c.b, SyntaxRole::Marker);
         fill(c.b, n, SyntaxRole::Info);
+        // ```{#lst:x .python caption="..."}
+        if (const Label label = engine::LabelAt(p, p.find('{', c.b)); label.kind == Label::Listing) {
+            const size_t name = static_cast<size_t>(label.name.data() - p.data());
+            fill(name - 1, name + label.name.size(), InlineScan::Has(repeated_, label.name) ? SyntaxRole::Fault : SyntaxRole::Link);
+        }
         break;
     case Kind::FenceBody: {
         const size_t from = (state & kQuoted) ? c.quoteEnd : 0;
@@ -1218,6 +1324,7 @@ void MarkdownHighlighter::Tokenize(const TextBuffer& buffer, size_t line, uint16
         fill(0, from, SyntaxRole::Marker);
         fill(from, c.a, SyntaxRole::Math);
         fill(c.a, c.a + 2, SyntaxRole::Marker);
+        inlineFrom = c.a + 2;   // `$$ {#eq:x}`
         break;
     }
     case Kind::MathLine:

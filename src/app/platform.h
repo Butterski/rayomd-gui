@@ -24,7 +24,7 @@ enum class Cursor : uint8_t { Arrow, IBeam, Hand, ResizeH, ResizeV, ResizeNWSE, 
 // The window edge or corner a client-side resize starts from.
 enum class Edge : uint8_t { Top, Bottom, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight };
 
-// ChooseVault picks a folder (the vault of Obsidian notes), the others a file.
+// ChooseVault picks a folder (the vault of Obsidian notes), the others a file; InsertPicture an image or PDF file.
 enum class FileDialog : uint8_t {
     OpenDocument,
     SaveMarkdown,
@@ -32,7 +32,8 @@ enum class FileDialog : uint8_t {
     ExportEpub,
     ExportDocx,
     ChooseTheme,
-    ChooseVault
+    ChooseVault,
+    InsertPicture
 };
 
 struct FileDialogResult {

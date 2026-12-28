@@ -235,6 +235,9 @@ DialogSpec DialogFor(FileDialog kind) {
                 nullptr, false};
     case FileDialog::ChooseVault:
         return {L"Choose vault folder", L"", nullptr, false};
+    case FileDialog::InsertPicture:
+        return {L"Insert an image or PDF file",
+                L"Images and PDF files (*.png;*.jpg;*.jpeg;*.svg;*.pdf)\0*.png;*.jpg;*.jpeg;*.svg;*.pdf\0", nullptr, false};
     }
     return {L"", L"All files (*.*)\0*.*\0", nullptr, false};
 }

@@ -33,9 +33,9 @@ using rgui::ui::WrapLayout;
 
 namespace {
 
-// One letter per role: . text, m marker, h heading, c code, l link, u url, $ math, i info, ! comment.
+// One letter per role: . text, m marker, h heading, c code, l link, u url, $ math, i info, ! comment, f fault.
 char Letter(SyntaxRole role) {
-    static const char kLetters[] = ".mhclu$i!";
+    static const char kLetters[] = ".mhclu$i!f";
     return kLetters[static_cast<int>(role)];
 }
 
@@ -219,6 +219,47 @@ RGUI_TEST("ui.highlight_wiki_links") {
     CHECK_EQ(Highlight("[[]] [[a", true), ".... ...");
 }
 
+RGUI_TEST("ui.highlight_names") {
+    // References, alone and in groups, by the engine's rules.
+    CHECK_EQ(Highlight("see @fig:x, @Tbl:a.b. me@fig:x @other @fig:"), "... llllll. llllllll. ........ ...... .....");
+    CHECK_EQ(Highlight("[@fig:a; @tbl:b] [see -@eq:e, p. 3]"), "llllllll lllllll llll lllllll ll ll");
+    CHECK_EQ(Highlight("[a; @fig:b] [x @fig:b [y]] [[@fig:a] b]"), "... llllll. ll llllll llll .llllllll ..");
+    CHECK_EQ(Highlight("*@fig:x* _@fig:x_ (@sec:a)"), "mllllllm mllllllm .llllll.");
+    CHECK_EQ(Highlight("\\@fig:x `@fig:x` $@fig:x$ <https://a/@fig:x> https://a/@fig:x"),
+             "m...... mccccccm m$$$$$$m uuuuuuuuuuuuuuuuuu uuuuuuuuuuuuuuuu");
+    CHECK_EQ(Highlight("[t @fig:x](u@fig:x)"), "ml llllllmmuuuuuuum");
+    CHECK_EQ(Highlight("| @fig:x | `@fig:x` |\n|--|--|"), "m llllll m mccccccm m\nmmmmmmm");
+    // Names, at a line's end or behind an equation.
+    CHECK_EQ(Highlight("![a](b){#fig:x width=50%}"), "mmlmmumlllllll llllllllll");
+    CHECK_EQ(Highlight(": Runs {#tbl:r}\n{#tbl:r} x {fig:x} {#fog:x}"), ". .... llllllll\n........ . ....... ........");
+    CHECK_EQ(Highlight("# H {#sec:h} ##\ntext {#sec:h}"), "m h llllllll mm\n.... ........");
+    CHECK_EQ(Highlight("H {#sec:h}\n---"), "h llllllll\nmmm");
+    CHECK_EQ(Highlight("$$ x $$ {#eq:e} so {#eq:f}"), "mm $ mm lllllll .. .......");
+    CHECK_EQ(Highlight("$$\nx\n$$ {#eq:e}\n*t*"), "mm\n$\nmm lllllll\nm.m");
+    CHECK_EQ(Highlight("```{#lst:c .python caption=\"C\"}\nx\n```\n`{#fig:x}`"), "mmmillllll iiiiiii iiiiiiiiiiii\nc\nmmm\nmccccccccm");
+    // What the engine found no place for, or two.
+    TextBuffer buffer;
+    buffer.SetText("@Fig:x [@fig:y; @fig:x_] {#eq:e}\n![a](b){#fig:y}\n```{#lst:c}");
+    MarkdownHighlighter h;
+    h.Reset(buffer);
+    while (h.Settle(buffer, MarkdownHighlighter::kFrameBudget)) {
+    }
+    h.PrepareView(buffer, 0, 2, MarkdownHighlighter::kViewBudget);
+    const auto line = [&](size_t index) {
+        h.PrepareView(buffer, 0, 2, MarkdownHighlighter::kViewBudget);
+        size_t count = 0;
+        const SyntaxRun* const runs = h.Runs(index, count);
+        return Letters(buffer.Copy(buffer.LineStart(index), buffer.LineEnd(index) - buffer.LineStart(index)), {runs, runs + count});
+    };
+    CHECK_EQ(line(0), "llllll llllllll llllllll .......");
+    h.SetFaults({"fig:x"}, {"fig:y", "lst:c"});
+    CHECK_EQ(line(0), "ffffff llllllll ffffffll .......");
+    CHECK_EQ(line(1), "mmlmmumlffffffl");
+    CHECK_EQ(line(2), "mmmiffffffi");
+    h.SetFaults({}, {});
+    CHECK_EQ(line(1), "mmlmmumllllllll");
+}
+
 RGUI_TEST("ui.highlight_unicode") {
     // Flanking reads code points: emphasis around non-ASCII words, after non-ASCII punctuation.
     CHECK_EQ(Highlight("*żółw* “*a*”"), "m.......m ...m.m...");
@@ -230,7 +271,7 @@ RGUI_TEST("ui.highlight_incremental_matches_fresh") {
     const std::vector<std::string> pieces = {
         "", "\n", "\n\n", "```", "```js\n", "~~~", "$$", "$$\n", "\\[\n", "\\]", "---", "---\n", "...\n", "===", "|",
         "a | b\n", "--|--\n", "# ", "> ", "- ", "1. ", "*", "**", "`", "[a](b)", "[[x]]", "$x$", "text ", "x\n",
-        "<!-- c -->", "\\", "[^1]", "    ",
+        "<!-- c -->", "\\", "[^1]", "    ", "@fig:x", "[@fig:a; @tbl:b]", " {#fig:x}", "$$ {#eq:e}\n", "```{#lst:l}\n",
     };
     std::mt19937 rng(20261020);
     for (int round = 0; round < 400; round++) {
@@ -347,6 +388,8 @@ RGUI_TEST("ui.highlight_limits") {
         Repeat("<!--", cap / 4), Repeat("[a](b \"", cap / 8), Repeat("_a*", cap / 3), Repeat("*a", cap / 2),
         Repeat("\\(", cap / 2), Repeat("$$a", cap / 3), Repeat("[", cap - 1) + Repeat("](x)", 1),
         Repeat("(", cap / 2) + Repeat(")", cap / 2), Repeat("[a](b(", cap / 6), Repeat("http://a", cap / 8),
+        Repeat("{", cap), Repeat("{#fig:a ", cap / 8), Repeat("{#fig:a}", cap / 8), Repeat("$${#eq:a}", cap / 9), Repeat("@fig:a", cap / 6),
+        Repeat("[@fig:a", cap / 7), Repeat("[@fig:a;", cap / 16) + Repeat("]", cap / 2), Repeat("_@", cap / 2), Repeat("_", cap - 6) + "@fig:a",
     };
     for (const std::string& line : hostile) {
         TextBuffer buffer;
@@ -361,8 +404,9 @@ RGUI_TEST("ui.highlight_limits") {
         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         CHECK(runs.size() <= MarkdownHighlighter::kMaxLineRuns);
         // Generous: a linear pass over 16 KiB takes well under a millisecond.
-        CHECK(ms < 50);
-        if (ms >= 50) std::printf("  %zu-byte line starting %.12s took %.1f ms\n", line.size(), line.c_str(), ms);
+        const double most = 50 * rgui::test::kSlow;
+        CHECK(ms < most);
+        if (ms >= most) std::printf("  %zu-byte line starting %.12s took %.1f ms\n", line.size(), line.c_str(), ms);
     }
     // A line over the inline cap keeps its block colours only and reads no more than the cap.
     {
@@ -480,7 +524,7 @@ RGUI_TEST("ui.syntax_colors_readable") {
         const rgui::ui::Tokens t = rgui::ui::BuildTokens(rgui::ui::BundledPalette(theme), rgui::ui::TokenSources{});
         const rgui::ui::DerivedColors& c = t.colors;
         for (const rgui::ui::Rgba color : {c.syntaxMarker, c.syntaxHeading, c.syntaxCode, c.syntaxLink, c.syntaxUrl,
-                                           c.syntaxMath, c.syntaxInfo, c.syntaxComment}) {
+                                           c.syntaxMath, c.syntaxInfo, c.syntaxComment, c.syntaxFault}) {
             const double contrast = rgui::ui::ContrastRatio(color, c.windowBackground);
             CHECK(contrast >= rgui::ui::kMinSyntaxContrast ||
                   contrast >= rgui::ui::ContrastRatio(c.text, c.windowBackground) - 1e-9);

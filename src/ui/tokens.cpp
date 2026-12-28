@@ -733,6 +733,7 @@ Tokens BuildTokens(const Palette& palette, const TokenSources& sources) {
     c.syntaxMath = syntax(palette.Magenta());                       // ours: ANSI magenta
     c.syntaxInfo = syntax(palette.Yellow());                        // ours: ANSI yellow
     c.syntaxComment = syntax(c.mutedText);                          // ours
+    c.syntaxFault = syntax(palette.Red());                          // ours: ANSI red
     return t;
 }
 

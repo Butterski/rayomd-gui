@@ -46,7 +46,8 @@ rgui_flags(rayomd_gui_core)
 # 54412): a ymm register spilled with an aligned move would fault. The assembler makes every
 # such move unaligned (binutils 2.38 and newer).
 if(MINGW)
-    set_source_files_properties(gfx/kernels_simd.cpp PROPERTIES COMPILE_OPTIONS "-Wa,-muse-unaligned-vector-move")
+    set_source_files_properties(gfx/kernels_simd.cpp gfx/kernels_color.cpp gfx/kernels_image.cpp pdf/eexec.cpp PROPERTIES
+        COMPILE_OPTIONS "-Wa,-muse-unaligned-vector-move")
 endif()
 
 # The Linux platform layer (platform/linux/sources.cmake sets RGUI_LINUX_SOURCES): a library the
